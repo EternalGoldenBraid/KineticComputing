@@ -17,3 +17,5 @@ Status vocabulary: **open**, **supported**, **refuted**, each linking to the exp
 | H1 | For fixed known (A, Q, H, R), iterative PC with enough iterations matches the smoother's means but not its covariances. | open | later |
 
 Long-horizon direction, not a research question yet: [personalized kinematic language](/research/long-term-vision).
+
+Current primary direction (proposal): [WP7 Kinetic interface](/research/kinetic-interface), pose state interpreted as intentional control.
