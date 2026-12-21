@@ -1,0 +1,32 @@
+---
+parent: index
+nav: Conventions
+order: 8
+---
+
+# Collaboration conventions
+
+**Status: proposal.**
+
+## Documents
+
+- `docs/` is the shared state. Every page starts with a status line from the vocabulary of its section.
+- Four kinds are kept apart: **proposal** (decisions, architecture), **accepted decision** (decisions/), **finding** (experiments/ results), **open question** (open-questions).
+- Decisions are numbered files in `docs/decisions/`; superseded ones stay, with a pointer.
+- Chat conclusions are written into the repository the same day.
+
+## Workflow
+
+- Work on branches, merge through pull requests; the PR description links the pages that changed.
+- Review through adr-docs: `adr docs --name kinetic` from the repo root. Comment threads are local (`docs/.adr-data/`, gitignored); resolved conclusions go into the page.
+- Aino reads via GitHub and proposes changes as PR comments or issues; Nicklas relays voice discussion outcomes.
+- `AGENTS.md` stays short: entry point and rules, never content that belongs in `docs/`.
+
+## Setup
+
+adr-docs is a separate checkout (`~/Projects/Personal/adr/adr-docs`, `npm ci`, link `bin/preview.mjs` as `adr`). It is not vendored here. Use `adr check docs` before committing experiment pages.
+
+## Code
+
+- `uv sync`, `uv run pytest`. Tests accompany each experiment's claims.
+- Model code does not import inference code.

@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.tmux-workspace/
+docs/.adr-data/
+docs/.adr-store
+docs/.vitepress/cache/
+node_modules/
+.playwright-mcp/
