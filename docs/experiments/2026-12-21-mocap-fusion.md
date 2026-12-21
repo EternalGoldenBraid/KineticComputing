@@ -4,6 +4,10 @@ nav: "Mocap fusion"
 owner: local-agent
 date: 2026-12-21
 status: done
+verdict:
+  result: supported
+  claim: "In this simulated setting on one recording, IMU accelerations plus bone-length constraints reduce held-out error versus raw camera; the time-shifted control removes the IMU gain."
+  confidence: hypothesis
 nodata: observations are simulated; the reference is a single public mocap recording kept outside the repository
 topic: multimodal
 question: "On one recorded motion sequence with simulated camera and IMU observations, does a factor-graph MAP estimate with spatial constraints beat raw observations and simple smoothing on held-out reference positions?"
@@ -59,6 +63,12 @@ Error is RMSE against the reference in units of mean bone length (u = 4.39 BVH u
 - The IMU stream carries the information that a gap removes. The shifted-IMU control gets worse than camera-only, so the gain comes from the timing alignment, not from extra constraints.
 - Bone constraints reduce length violations by about 40–100x and add a smaller accuracy gain; the two together give the largest gain.
 - Reconstruction inside the arm gap is still too small (the trajectory plot shows the hand peak undershot). The IMU noise is weak against the prior there.
+
+## What we learned
+
+- The factor-graph form (model separate from solver) was enough for this fusion problem: four factor types, one generic solver, no tracker.
+- Where observations are missing, an extra modality whose timing is aligned does the work; priors and smoothing alone do not.
+- This is a hypothesis-level result: simulated, idealized IMU, one recording, one subject.
 
 ## Limitations
 
