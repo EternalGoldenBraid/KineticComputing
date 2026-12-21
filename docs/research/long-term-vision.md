@@ -15,8 +15,8 @@ A person and the system acquire a shared, personal language of movement. The mea
 
 ## Four strands
 
-1. **Directional cues.** The user indicates intent through direction (reach, point, lean). These give weakly labelled anchors tying movement to outcomes.
-2. **Freely chosen bodily expressions.** The user invents their own gestures. The system must accept novel, idiosyncratic movements and not a closed vocabulary.
+1. **Directional cues.** The computer provides a directional cue. The cue is weak supervision: it says roughly where to go, not how.
+2. **Freely chosen bodily expressions.** The human freely invents the movement trajectory in response. The system must accept novel, idiosyncratic movements and not a closed vocabulary.
 3. **Cross-modal representation learning.** A shared latent space across IMU, camera and other modalities, so a gesture has one representation whichever sensor sees it. WP5's common representation is the first concrete step.
 4. **Continual adaptation.** The mapping from movement to control changes as the person's movement, the body and the sensor placement change, without forgetting what was learned.
 

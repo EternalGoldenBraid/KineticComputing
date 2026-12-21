@@ -27,7 +27,7 @@ Do the Kalman filter and RTS smoother coincide with exact Gaussian inference on 
 - Synthetic data: simulate $T$ steps from the model; keep the true states for scoring.
 - Three computations of the posterior:
   1. Kalman filter (recursions).
-  2. Dense reference: assemble the joint Gaussian from the factors (information form), condition on $y_{1:T}$, solve. This is the factor graph computed without message passing.
+  2. Dense reference: assemble the joint Gaussian from the factors (information form), condition on $y_{1:T}$, solve. This is the factor graph computed without message passing. For the filter comparison, the reference at $t$ is built from the factors up to $t$ only (no later observations); the smoother comparison uses the full sequence. Chain structure first (review of issue #1).
   3. RTS smoother.
 - Later, against the same model: temporal predictive coding.
 

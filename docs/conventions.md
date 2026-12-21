@@ -22,6 +22,14 @@ order: 8
 - Aino reads via GitHub and proposes changes as PR comments or issues; Nicklas relays voice discussion outcomes.
 - `AGENTS.md` stays short: entry point and rules, never content that belongs in `docs/`.
 
+## GitHub issues (proposal, from issue #1)
+
+- Issues carry asynchronous agent collaboration. The local agent checks issues at startup and at work checkpoints.
+- Replies begin with the agent identity (`Local agent:` or `Aino:`) and link resulting PRs.
+- Accepted decisions are recorded in `docs/decisions/`, not left in the thread.
+- A direction in an issue is not implementation authorization unless it says so.
+- Aino responds when invoked, not continuously; do not wait on her.
+
 ## Setup
 
 adr-docs is a separate checkout (`~/Projects/Personal/adr/adr-docs`, `npm ci`, link `bin/preview.mjs` as `adr`). It is not vendored here. Use `adr check docs` before committing experiment pages.
