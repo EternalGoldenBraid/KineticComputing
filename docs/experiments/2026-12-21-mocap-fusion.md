@@ -49,13 +49,19 @@ Error is RMSE against the reference in units of mean bone length (u = 4.39 BVH u
 | **model: camera + IMU + bones** | **0.233 ± 0.021** | **0.590 ± 0.062** | 0.003 |
 | control: shifted IMU + camera + bones | 0.437 ± 0.016 | 1.153 ± 0.042 | 0.002 |
 
-![Right hand trajectory](/exp/mocap-fusion/trajectory.png)
+All observations are **simulated** from a recorded CMU motion; results are a **hypothesis** (one recording, one subject). Time is seconds since the start of the held-out segment (frame 232 of the recording, 30 Hz).
 
-![RMSE by method](/exp/mocap-fusion/rmse.png)
+**Explorer.** Skeletons (reference, raw camera, best model), mean joint error (mean ±1 SD over n=5 noise seeds) and the right-hand coordinate share one time cursor: press Play, drag the slider, or hover. The skeletons and the hand curves show noise seed 1000 only (n=1). Shaded bands mark the occlusions.
 
-![Error over time](/exp/mocap-fusion/error_over_time.png)
+<iframe src="/exp/mocap-fusion/explorer.html" style="width:100%;height:1000px;border:0;background:#111418" title="Mocap fusion explorer"></iframe>
 
-![Skeleton during an arm occlusion](/exp/mocap-fusion/skeleton.png)
+*Source: `data/cmu/02_05.bvh` (not committed) · script `src/kineticcomputing/experiments/mocap_plots.py` · regenerate: `uv run python -m kineticcomputing.experiments.mocap_fusion --seeds 5`.*
+
+**RMSE by method.** Mean ±1 SD over n=5 noise seeds; same colour per condition as above.
+
+<iframe src="/exp/mocap-fusion/rmse.html" style="width:100%;height:580px;border:0;background:#111418" title="RMSE by method"></iframe>
+
+*Same source, script and command as above; numbers also in `docs/public/exp/mocap-fusion/metrics.json`.*
 
 ## Reading the results
 

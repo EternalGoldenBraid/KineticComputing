@@ -9,10 +9,6 @@ import json
 import time
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy.signal import savgol_filter
 
@@ -20,6 +16,7 @@ from ..bvh import load_bvh
 from ..inference import map_estimate
 from ..model import Model, Observations
 from ..sim import simulate
+from .mocap_plots import explorer, rmse_bars
 
 JOINTS = ["Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot",
           "Spine1", "Neck", "Head", "LeftArm", "LeftForeArm", "LeftHand",
@@ -127,12 +124,15 @@ def main():
     # Hyperparameters chosen on the tuning segment only, then fixed for the test segment.
     sigs = {v: tune(tune_seg, edges, bone_len, dt, u, names, v, s0) for v in VARIANTS}
 
-    rows, first = {}, {}
+    rows, first, err_t = {}, {}, {}
     for v in VARIANTS:
         ms = []
         for s in range(a.seeds):
             est, x0, mask, info = run_variant(test_seg, edges, bone_len, dt, u, names, v, sigs[v], 1000 + s, None)
             ms.append({**metrics(est, test_seg, mask, edges, bone_len, u), **info})
+            err_t.setdefault(v, []).append(np.linalg.norm(est - test_seg, axis=2).mean(1) / u)
+            if v == "model: camera":
+                err_t.setdefault("raw", []).append(np.linalg.norm(x0 - test_seg, axis=2).mean(1) / u)
             if s == 0:
                 first[v], first["raw"], first["mask"] = est, x0, mask
         rows[v] = ms
@@ -163,74 +163,12 @@ def main():
         "total_seconds": time.perf_counter() - t_start,
     }
     (out / "metrics.json").write_text(json.dumps(result, indent=1))
-    plots(test_seg, first, summary, names, edges, u, out)
+    explorer(test_seg, first, {k: np.array(v) for k, v in err_t.items()}, names, edges, u, out, a.seeds)
+    rmse_bars(summary, a.seeds, out)
     for k, v in summary.items():
         print(f"{k:40s} all {v['rmse_all'][0]:.3f}±{v['rmse_all'][1]:.3f}  "
               f"occl {v['rmse_occluded'][0]:.3f}±{v['rmse_occluded'][1]:.3f}  bone {v['bone_violation'][0]:.3f}")
     print(f"total {result['total_seconds']:.1f}s")
-
-
-def plots(truth, first, summary, names, edges, u, out):
-    t = np.arange(len(truth)) / 30
-    best = "model: camera+IMU+bones"
-    j = names.index("RightHand")
-    fig, axs = plt.subplots(3, 1, figsize=(9, 7), sharex=True)
-    for c, ax in enumerate(axs):
-        ax.axvspan(50 / 30, 85 / 30, color="orange", alpha=0.15, label="arm occluded")
-        ax.plot(t, truth[:, j, c] / u, "k", lw=2, label="reference")
-        ax.plot(t, first["raw"][:, j, c] / u, color="tab:red", lw=1, label="camera, interpolated")
-        ax.plot(t, first[best][:, j, c] / u, color="tab:blue", lw=1.5, label=best)
-        ax.set_ylabel("xyz"[c] + " (u)")
-    axs[0].legend(ncol=4, fontsize=7, loc="upper center", bbox_to_anchor=(0.5, 1.35))
-    axs[-1].set_xlabel("time (s)")
-    fig.suptitle("Right hand trajectory, test segment", y=0.995, fontsize=10)
-    fig.tight_layout()
-    fig.savefig(out / "trajectory.png", dpi=130)
-    plt.close(fig)
-
-    keys = list(summary)
-    fig, ax = plt.subplots(figsize=(9, 4.5))
-    w = 0.38
-    xs = np.arange(len(keys))
-    for off, m, lab in ((-w / 2, "rmse_all", "all joints, all frames"), (w / 2, "rmse_occluded", "occluded joint-frames only")):
-        ax.bar(xs + off, [summary[k][m][0] for k in keys], w, yerr=[summary[k][m][1] for k in keys], label=lab, capsize=2)
-    ax.set_xticks(xs)
-    ax.set_xticklabels([k.replace(": ", ":\n").replace("+", "+\n", 1) if len(k) > 24 else k.replace(": ", ":\n") for k in keys], fontsize=6)
-    ax.set_ylabel("RMSE vs reference (u = mean bone length)")
-    ax.legend(fontsize=8)
-    ax.set_title("Held-out segment, mean ± std over noise seeds (one recording)", fontsize=10)
-    fig.tight_layout()
-    fig.savefig(out / "rmse.png", dpi=130)
-    plt.close(fig)
-
-    err = {k: np.linalg.norm(first[k] - truth, axis=2).mean(1) / u
-           for k in ("raw", best, "model: camera")}
-    fig, ax = plt.subplots(figsize=(9, 3.5))
-    ax.axvspan(50 / 30, 85 / 30, color="orange", alpha=0.15, label="arms occluded")
-    ax.axvspan(120 / 30, 155 / 30, color="green", alpha=0.12, label="legs occluded")
-    ax.plot(t, err["raw"], color="tab:red", label="camera, interpolated")
-    ax.plot(t, err["model: camera"], color="tab:gray", label="model: camera")
-    ax.plot(t, err[best], color="tab:blue", label=best)
-    ax.set_xlabel("time (s)")
-    ax.set_ylabel("mean joint error (u)")
-    ax.legend(fontsize=7)
-    fig.tight_layout()
-    fig.savefig(out / "error_over_time.png", dpi=130)
-    plt.close(fig)
-
-    fr = 70  # inside the arm occlusion
-    panels = [("reference", truth), ("camera, interpolated", first["raw"]), (best, first[best])]
-    fig, axs = plt.subplots(1, 3, figsize=(9, 4.2), sharex=True, sharey=True)
-    for ax, (title, X) in zip(axs, panels):
-        for p, c in edges:
-            ax.plot(truth[fr, [p, c], 0] / u, truth[fr, [p, c], 1] / u, color="0.8", lw=3)
-            ax.plot(X[fr, [p, c], 0] / u, X[fr, [p, c], 1] / u, "o-", color="tab:blue" if "model" in title else "k", ms=3)
-        ax.set_title(title, fontsize=8)
-        ax.set_aspect("equal")
-    fig.suptitle("Skeleton at t = %.1f s (arms occluded); grey = reference" % (fr / 30), fontsize=10)
-    fig.tight_layout()
-    fig.savefig(out / "skeleton.png", dpi=130)
-    plt.close(fig)
 
 
 if __name__ == "__main__":
