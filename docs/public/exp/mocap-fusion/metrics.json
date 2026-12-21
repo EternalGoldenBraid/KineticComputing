@@ -1,0 +1,149 @@
+{
+ "reference": "CMU mocap subject 02 trial 05 (BVH via una-dinosauria/cmu-mocap), 30 Hz",
+ "observations": "SIMULATED camera positions and IMU accelerations; not real sensor data",
+ "unit": "mean bone length (u)",
+ "u_value": 4.38529898045747,
+ "frames_per_segment": 200,
+ "fps": 30.000120000480003,
+ "tuning_segment": [
+  0,
+  200
+ ],
+ "test_segment": [
+  232,
+  432
+ ],
+ "noise_seeds": [
+  1000,
+  1001,
+  1002,
+  1003,
+  1004
+ ],
+ "tuning_seed": 100,
+ "chosen_sigmas": {
+  "model: camera": {
+   "dyn": 0.034694863147076725,
+   "bone": 0.02
+  },
+  "model: camera+bones": {
+   "dyn": 0.034694863147076725,
+   "bone": 0.02
+  },
+  "model: camera+IMU": {
+   "dyn": 0.034694863147076725,
+   "bone": 0.02
+  },
+  "model: camera+IMU+bones": {
+   "dyn": 0.034694863147076725,
+   "bone": 0.02
+  },
+  "control: camera+IMU(shifted)+bones": {
+   "dyn": 0.011564954382358909,
+   "bone": 0.02
+  }
+ },
+ "sigma_units": "sigma_dyn and sigma_bone in u; camera sigma 0.1u; IMU sigma 0.02u/dt^2",
+ "metrics_mean_std_over_seeds": {
+  "model: camera": {
+   "rmse_all": [
+    0.3640733128801691,
+    0.02908207919286821
+   ],
+   "rmse_occluded": [
+    0.944568684820878,
+    0.0817068779924235
+   ],
+   "bone_violation": [
+    0.10341371899004521,
+    0.009540619830580287
+   ]
+  },
+  "model: camera+bones": {
+   "rmse_all": [
+    0.338919968206854,
+    0.020463960918935882
+   ],
+   "rmse_occluded": [
+    0.8965798158415476,
+    0.05767322862147138
+   ],
+   "bone_violation": [
+    0.0007495614226817589,
+    1.7878618821541885e-05
+   ]
+  },
+  "model: camera+IMU": {
+   "rmse_all": [
+    0.31105359468009774,
+    0.03282392310855389
+   ],
+   "rmse_occluded": [
+    0.7912494415765586,
+    0.09435078289755669
+   ],
+   "bone_violation": [
+    0.1152349504578262,
+    0.011264765565341435
+   ]
+  },
+  "model: camera+IMU+bones": {
+   "rmse_all": [
+    0.2331769442131196,
+    0.021028136978856995
+   ],
+   "rmse_occluded": [
+    0.5903311446956192,
+    0.06167349199587604
+   ],
+   "bone_violation": [
+    0.002546041924608608,
+    1.971043386375819e-05
+   ]
+  },
+  "control: camera+IMU(shifted)+bones": {
+   "rmse_all": [
+    0.43690122036465906,
+    0.015921088900894748
+   ],
+   "rmse_occluded": [
+    1.1526587601938059,
+    0.04175284065462682
+   ],
+   "bone_violation": [
+    0.0016856571379268582,
+    1.658299022845886e-05
+   ]
+  },
+  "raw camera (interpolated)": {
+   "rmse_all": [
+    0.36960217725915256,
+    0.013382375260659682
+   ],
+   "rmse_occluded": [
+    0.9365419632617741,
+    0.037795709837736516
+   ],
+   "bone_violation": [
+    0.1099199516935608,
+    0.004654388725477483
+   ]
+  },
+  "baseline: Savitzky-Golay": {
+   "rmse_all": [
+    0.3659040268246449,
+    0.013571683744235903
+   ],
+   "rmse_occluded": [
+    0.9364725822864302,
+    0.03783642831260113
+   ],
+   "bone_violation": [
+    0.10354873349239875,
+    0.004870572120322352
+   ]
+  }
+ },
+ "solver_seconds_mean": 4.534501056083245,
+ "total_seconds": 185.47104308899725
+}
