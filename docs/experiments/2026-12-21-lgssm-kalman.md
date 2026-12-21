@@ -9,8 +9,8 @@ question: "Do the Kalman filter and RTS smoother coincide with exact Gaussian in
 card:
   gist: "Check Kalman filter and RTS smoother against a dense factor-graph posterior on a synthetic LGSSM."
   tests:
-    - {id: filter-dense, name: "Filter equals dense posterior", state: todo, doer: local-agent, rank: 1}
-    - {id: smoother-dense, name: "Smoother equals dense posterior", state: todo, doer: local-agent, rank: 2}
+    - {id: filter-dense, name: "Filter equals dense posterior", state: planned, doer: local-agent, rank: 1}
+    - {id: smoother-dense, name: "Smoother equals dense posterior", state: planned, doer: local-agent, rank: 2}
 ---
 
 # LGSSM, factor graph and Kalman filter
