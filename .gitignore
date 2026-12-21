@@ -6,4 +6,5 @@ docs/.adr-data/
 docs/.adr-store
 docs/.vitepress/cache/
 node_modules/
+data/
 .playwright-mcp/

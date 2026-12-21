@@ -13,3 +13,4 @@ order: 6
 | WP2 | Synthetic LGSSM simulator and dense factor-graph reference | local agent | blocked on WP1 |
 | WP3 | Kalman filter and RTS smoother, tested against WP2 | local agent | blocked on WP2 |
 | WP4 | Temporal predictive coding on the same model | local agent, Aino | later |
+| [WP5](/research/multimodal-kinematic-inference) | Multimodal kinematic inference on one recorded sequence (TotalCapture) | local agent, Nicklas (data access) | proposed, independent of WP2–WP4 |

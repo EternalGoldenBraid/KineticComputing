@@ -13,3 +13,4 @@ Each question is answered in a decision record or experiment, then removed here.
 3. Which IMU hardware and sampling rates are expected? Affects the observation interface, not the first experiment.
 4. How does the kinematic graph (joints, segments) relate to the factor graph: the same graph, or a structure that generates it?
 5. Where does Aino write: GitHub issues, PR comments, or edits to these pages? (Proposal in [conventions](/conventions).)
+6. Who can sign the TotalCapture agreement (needs an organisational representative), and does it contain raw IMU data? See [WP5](/research/multimodal-kinematic-inference).
