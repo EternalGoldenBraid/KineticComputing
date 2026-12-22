@@ -114,15 +114,19 @@ def _pose_side(rows, ref):
     return int(np.argmin(d))
 
 
-def _filter(xy, t, cfg):
+def _filter(xy, t, cfg, max_gap: float = 0.5):
+    """One-Euro over the series; the filter restarts only after a gap longer than `max_gap` s (single dropped
+    frames, e.g. alternating IR frames, are bridged because the filter takes dt from the timestamps)."""
     if cfg is None:
         return xy.copy()
-    f, out = OneEuro(*cfg), np.full_like(xy, np.nan)
+    f, out, last = OneEuro(*cfg), np.full_like(xy, np.nan), None
     for k in range(len(t)):
         if np.isnan(xy[k, 0]):
-            f.reset()  # a gap restarts the filter, as it would live
             continue
+        if last is not None and t[k] - last > max_gap:
+            f.reset()
         out[k] = f(xy[k], t[k])
+        last = t[k]
     return out
 
 

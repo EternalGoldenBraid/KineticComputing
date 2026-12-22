@@ -1,6 +1,7 @@
 """WP7.6 figures from a hand-bench-v1 recording: dark interactive Plotly, one palette hex per estimator.
 
     uv run python -m kineticcomputing.interface.hand_plots data/hand/run1.jsonl docs/public/exp/hand-pose-benchmark
+    uv run python -m kineticcomputing.interface.hand_plots compare RGB.jsonl IR.jsonl OUT_DIR   (rgb-vs-ir.html)
 Writes jitter.html, trace.html (still and move wrist x over time) and metrics.json. Landmarks only.
 """
 
@@ -70,5 +71,29 @@ def build(path: Path, out: Path):
     (out / "metrics.json").write_text(json.dumps(res, indent=1))
 
 
+def compare_rgb_ir(rgb: Path, ir: Path, out: Path):
+    """HandLandmarker wrist, RGB vs IR camera, same room: jitter (frame-to-frame RMS), missing rate, fps."""
+    out.mkdir(parents=True, exist_ok=True)
+    runs = {"wrist: MediaPipe HandLandmarker": analyse(rgb)["results"], "wrist: HandLandmarker, IR camera": analyse(ir)["results"]}
+    fig = make_subplots(rows=1, cols=3, subplot_titles=(
+        "Still jitter RMS (px)", "No hand (% of frames)", "Frame rate (fps)"))
+    for name, res in runs.items():
+        r = res["mediapipe-hand|none"]
+        colour = COLOUR[name]
+        for fname in ("none", "OneEuro(1,3)"):
+            fig.add_bar(x=["none" if fname == "none" else "One-Euro (1, 3)"], y=[res[f"mediapipe-hand|{fname}"]["jitter_rms_px"]],
+                        name=name.replace("wrist: ", ""), legendgroup=name, showlegend=fname == "none",
+                        marker=dict(color=colour), row=1, col=1)
+        fig.add_bar(x=[name.replace("wrist: ", "")], y=[100 * r["missing_rate_move"]], marker=dict(color=colour),
+                    showlegend=False, row=1, col=2)
+        fig.add_bar(x=[name.replace("wrist: ", "")], y=[r["fps"]], marker=dict(color=colour), showlegend=False, row=1, col=3)
+    fig.update_yaxes(rangemode="tozero")
+    _style(fig, 440)
+    fig.write_html(out / "rgb-vs-ir.html", include_plotlyjs="directory", full_html=True)
+
+
 if __name__ == "__main__":
-    build(Path(sys.argv[1]), Path(sys.argv[2]))
+    if sys.argv[1] == "compare":
+        compare_rgb_ir(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
+    else:
+        build(Path(sys.argv[1]), Path(sys.argv[2]))

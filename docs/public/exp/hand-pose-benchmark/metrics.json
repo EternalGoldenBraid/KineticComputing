@@ -5,85 +5,87 @@
   "models": [
    "mediapipe-hand"
   ],
+  "device": 0,
+  "fourcc": "YUYV",
   "still_s": 10.0,
   "move_s": 10.0
  },
  "pose_side": {
   "still": 1,
-  "move": 0
+  "move": 1
  },
  "results": {
   "pose|none": {
-   "jitter_std_px": 62.72581667377367,
-   "jitter_rms_px": 83.66657229195575,
+   "jitter_std_px": 2.1620650799254757,
+   "jitter_rms_px": 1.4610965273900072,
    "lag_ms": 0.0,
    "missing_rate": 0.0,
    "missing_rate_move": 0.0,
-   "fps": 12.5,
-   "fps_move": 12.505042355788625,
-   "latency_ms_p50": 10.965,
-   "latency_ms_p95": 18.6075,
-   "n_still": 126
+   "fps": 30.0080289040546,
+   "fps_move": 29.99658901663356,
+   "latency_ms_p50": 9.415,
+   "latency_ms_p95": 18.0305,
+   "n_still": 300
   },
   "pose|OneEuro(1,3)": {
-   "jitter_std_px": 47.59840616403105,
-   "jitter_rms_px": 47.082466764559044,
-   "lag_ms": 60.0,
-   "missing_rate": 0.0,
-   "missing_rate_move": 0.0,
-   "fps": 12.5,
-   "fps_move": 12.505042355788625,
-   "latency_ms_p50": 10.965,
-   "latency_ms_p95": 18.6075,
-   "n_still": 126
-  },
-  "pose|OneEuro(0.5,10)": {
-   "jitter_std_px": 55.96348946670032,
-   "jitter_rms_px": 60.497221846835,
+   "jitter_std_px": 1.4789921820575853,
+   "jitter_rms_px": 0.4502187659162431,
    "lag_ms": 45.0,
    "missing_rate": 0.0,
    "missing_rate_move": 0.0,
-   "fps": 12.5,
-   "fps_move": 12.505042355788625,
-   "latency_ms_p50": 10.965,
-   "latency_ms_p95": 18.6075,
-   "n_still": 126
+   "fps": 30.0080289040546,
+   "fps_move": 29.99658901663356,
+   "latency_ms_p50": 9.415,
+   "latency_ms_p95": 18.0305,
+   "n_still": 300
+  },
+  "pose|OneEuro(0.5,10)": {
+   "jitter_std_px": 1.564077707732863,
+   "jitter_rms_px": 0.4796293618267298,
+   "lag_ms": 20.0,
+   "missing_rate": 0.0,
+   "missing_rate_move": 0.0,
+   "fps": 30.0080289040546,
+   "fps_move": 29.99658901663356,
+   "latency_ms_p50": 9.415,
+   "latency_ms_p95": 18.0305,
+   "n_still": 300
   },
   "mediapipe-hand|none": {
-   "jitter_std_px": 1.9907066403380829,
-   "jitter_rms_px": 2.1812594805397927,
+   "jitter_std_px": 2.0982518555227254,
+   "jitter_rms_px": 1.4645442833696103,
    "lag_ms": 0.0,
-   "missing_rate": 0.0,
-   "missing_rate_move": 0.008,
-   "fps": 12.5,
-   "fps_move": 12.505042355788625,
-   "latency_ms_p50": 11.115,
-   "latency_ms_p95": 19.1175,
-   "n_still": 126
+   "missing_rate": 0.006666666666666667,
+   "missing_rate_move": 0.05333333333333334,
+   "fps": 30.0080289040546,
+   "fps_move": 29.99658901663356,
+   "latency_ms_p50": 8.17,
+   "latency_ms_p95": 18.32,
+   "n_still": 298
   },
   "mediapipe-hand|OneEuro(1,3)": {
-   "jitter_std_px": 1.4261080598498042,
-   "jitter_rms_px": 1.0339698665742245,
-   "lag_ms": 95.0,
-   "missing_rate": 0.0,
-   "missing_rate_move": 0.008,
-   "fps": 12.5,
-   "fps_move": 12.505042355788625,
-   "latency_ms_p50": 11.115,
-   "latency_ms_p95": 19.1175,
-   "n_still": 126
+   "jitter_std_px": 2.0379469938619725,
+   "jitter_rms_px": 0.6692625778575438,
+   "lag_ms": 50.0,
+   "missing_rate": 0.006666666666666667,
+   "missing_rate_move": 0.05333333333333334,
+   "fps": 30.0080289040546,
+   "fps_move": 29.99658901663356,
+   "latency_ms_p50": 8.17,
+   "latency_ms_p95": 18.32,
+   "n_still": 298
   },
   "mediapipe-hand|OneEuro(0.5,10)": {
-   "jitter_std_px": 1.4518916650018043,
-   "jitter_rms_px": 1.1075793105947247,
-   "lag_ms": 120.0,
-   "missing_rate": 0.0,
-   "missing_rate_move": 0.008,
-   "fps": 12.5,
-   "fps_move": 12.505042355788625,
-   "latency_ms_p50": 11.115,
-   "latency_ms_p95": 19.1175,
-   "n_still": 126
+   "jitter_std_px": 2.1441407942879933,
+   "jitter_rms_px": 0.7787299140987206,
+   "lag_ms": 30.0,
+   "missing_rate": 0.006666666666666667,
+   "missing_rate_move": 0.05333333333333334,
+   "fps": 30.0080289040546,
+   "fps_move": 29.99658901663356,
+   "latency_ms_p50": 8.17,
+   "latency_ms_p95": 18.32,
+   "n_still": 298
   }
  }
 }

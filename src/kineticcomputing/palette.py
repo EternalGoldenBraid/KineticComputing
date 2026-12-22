@@ -13,6 +13,7 @@ COLOUR = {  # one hex per condition, identical in every figure
     "wrist: MediaPipe Pose": "#4db6ac",
     "wrist: MediaPipe HandLandmarker": "#f06292",
     "wrist: RTMPose-hand": "#aed581",
+    "wrist: HandLandmarker, IR camera": "#7e57c2",
     "subgraph: full_body": "#4fc3f7",
     "subgraph: upper_body": "#7986cb",
     "subgraph: hand_torso": "#ffb74d",
