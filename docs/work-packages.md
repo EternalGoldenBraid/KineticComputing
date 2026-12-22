@@ -14,3 +14,4 @@ order: 6
 | WP3 | Kalman filter and RTS smoother, tested against WP2 | local agent | blocked on WP2 |
 | WP4 | Temporal predictive coding on the same model | local agent, Aino | later |
 | [WP5](/research/multimodal-kinematic-inference) | Multimodal kinematic inference on one recorded sequence (TotalCapture) | local agent, Nicklas (data access) | proposed, independent of WP2–WP4 |
+| [WP6](/research/eurythmy-exploration) | Exploratory: speech eurythmy, audio and motion from one video | Nicklas, Aino | proposed, no implementation authorized |
