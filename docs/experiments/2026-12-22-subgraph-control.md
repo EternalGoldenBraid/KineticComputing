@@ -46,6 +46,21 @@ Mean ± 1 SD, n = 10 noise seeds. Raw numbers: [metrics.json](/exp/adaptive-subg
 - **Hand model:** steadier wrist, as assumed in the noise levels, so this part is built in rather than discovered. The new information is that the hand normalisation (rest-wrist origin, size-ratio z) works through the unchanged mapper, including `toward`, which is slightly slower (183 vs 167 ms) because depth from scale starts below the reach.
 - **H-c (supported):** one switch per run, no signal loss, force identical to the unhidden run. All pose subgraphs share the shoulder anchor, so a switch between them changes nothing in the normalised wrist; this would not hold across anchors (pose to hand model), which needs re-anchoring in the mapper.
 
+## Check against a recorded hand run (2026-12-22)
+
+`data/hand/run3.jsonl` (WP7.6; MediaPipe hand, 640×480, 30 fps, one session, n = 1; a still phase then a fast wave; no toward/away motion) went through `HandNormaliser` and the unchanged mapper. Wrist position relative to the calibrated rest, in shoulder-width equivalents:
+
+| Phase | Frames (missing) | Wrist SD x, y, z | Peak abs x, y, z |
+| --- | --- | --- | --- |
+| still | 300 (2) | 0.0032, 0.0018, 0.0052 | 0.013, 0.011, 0.107 |
+| wave | 300 (16) | 0.130, 0.015, 0.038 | 0.242, 0.035, 0.178 |
+
+- The assumed hand noise (0.0013) is within a factor of 1–4 of the measured still SD; the "about 7× steadier" figure is therefore an upper estimate. The size-ratio z is noisier than x and y.
+- The wave's peak x (0.24) stays just under the mapper's dead zone (0.25): with the hand unit scaled to shoulder widths, small hand motions give almost no force. A hand-specific gain and dead zone is an open question; not decided here.
+- This run cannot test the depth proxy (hand size changes 7 % over the run). A toward/away recording is needed.
+
+*Script `src/kineticcomputing/experiments/subgraph_run3.py` · `uv run python -m kineticcomputing.experiments.subgraph_run3 data/hand/run3.jsonl` (the recording is not committed).*
+
 ## What we learned
 
 - For a one-wrist mapper, choosing a smaller subgraph costs nothing in control timing; the reasons to choose are visibility and estimator cost, not mapper cost.
