@@ -10,4 +10,7 @@ COLOUR = {  # one hex per condition, identical in every figure
     "model: camera+IMU": "#ba68c8",
     "model: camera+IMU+bones": "#4fc3f7",
     "control: camera+IMU(shifted)+bones": "#8d6e63",
+    "wrist: MediaPipe Pose": "#4db6ac",
+    "wrist: MediaPipe HandLandmarker": "#f06292",
+    "wrist: RTMPose-hand": "#aed581",
 }
