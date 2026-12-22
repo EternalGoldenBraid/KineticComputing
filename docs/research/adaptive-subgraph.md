@@ -14,7 +14,7 @@ The control pipeline needs only a few keypoints (today: right wrist, shoulders a
 ## Proposal
 
 - **Skeleton**: named nodes and edges of one estimator layout. Registered: `mp_pose33` (MediaPipe pose) and `hand21` (MediaPipe hand order, also used by RTMW, WiLoR, HaMeR; agreed with WP7.6).
-- **Subgraph**: a named node subset of a skeleton, with `required` nodes (all must be visible) and an `anchor` pair giving the body-relative origin and unit. Presets for `mp_pose33`: `full_body` (33), `upper_body`, `hand_torso` (shoulders, hips, right hand), `hand_torso_nohips`, `hand` (4 nodes).
+- **Subgraph**: a named node subset of a skeleton, with `required` nodes (all must be visible) and an `anchor` pair giving the body-relative origin and unit. Presets for `mp_pose33`: `full_body` (33), `upper_body` (25), `hand_torso` (8: shoulders, hips, right hand), `hand_torso_nohips` (6). A pose-only 'hand' subgraph was dropped: without shoulders the pose landmarks have no stable origin or unit. Hand-only control uses the hand model instead: `hand21` plus `HandNormaliser` (origin = rest wrist in the image, unit = rest hand size scaled to shoulder-width equivalents, z = hand-size ratio as a depth proxy; hypothesis-level).
 - **SubgraphSelector**: the richest subgraph whose required nodes are visible and which fits a node budget, with hysteresis (3 frames to leave, 10 to return) so single-frame flicker does not switch.
 - Code: `src/kineticcomputing/interface/graph.py`; no estimator imports. The existing `pose.normalise` is the `full_body` case.
 

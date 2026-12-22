@@ -63,3 +63,34 @@ def test_selector_none_when_nothing_usable():
     for _ in range(3):
         sub = sel.update(None)
     assert sub is None
+
+
+def hand_frame(shift=(0.0, 0.0), scale=1.0, t=0.0):
+    from kineticcomputing.interface.hand import HandFrame
+
+    img = np.zeros((21, 2))
+    img[9] = [0.0, -0.1]  # middle MCP above the wrist (image y down)
+    img = img * scale + np.array([0.5, 0.5]) + np.array(shift)
+    return HandFrame(t, np.zeros((21, 3)), np.full(21, 0.9), 0.0, img)
+
+
+def test_hand_normaliser_origin_axes_and_depth_proxy():
+    from kineticcomputing.interface.graph import HandNormaliser
+
+    hn = HandNormaliser(aspect=1.0, unit_sw=1.0)
+    np.testing.assert_allclose(hn(hand_frame())[0], [0, 0, 0], atol=1e-12)
+    up = hn(hand_frame(shift=(0.0, -0.1)))[0]  # image y decreases = hand moves up
+    assert up[1] == pytest.approx(1.0) and up[0] == pytest.approx(0.0)
+    assert hn(hand_frame(shift=(0.1, 0.0)))[0][0] == pytest.approx(1.0)
+    assert hn(hand_frame(scale=1.5))[0][2] == pytest.approx(0.5)
+
+
+def test_hand_normaliser_missing_and_reset():
+    from kineticcomputing.interface.graph import HandNormaliser
+    from kineticcomputing.interface.hand import HandFrame
+
+    hn = HandNormaliser()
+    assert hn(HandFrame(0.0, None, None)) is None
+    hn(hand_frame())
+    hn.reset()
+    assert hn(hand_frame(shift=(0.2, 0.0)))[0][0] == pytest.approx(0.0)

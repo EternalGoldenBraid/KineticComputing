@@ -1,0 +1,327 @@
+{
+ "conditions": {
+  "full_body": {
+   "nodes": 33,
+   "compute_us": {
+    "mean": 19.91221962978468,
+    "sd": 1.9728175882725354,
+    "n": 10
+   },
+   "still_wrist_sd": {
+    "mean": 0.009201781216303705,
+    "sd": 0.0020355029151904553,
+    "n": 10
+   },
+   "up.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.acquisition_ms": {
+    "mean": 166.6666666666672,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.overshoot_pct": {
+    "mean": 0.008584913513998382,
+    "sd": 0.00013242346756099212,
+    "n": 10
+   },
+   "right.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.overshoot_pct": {
+    "mean": 0.008545110264737251,
+    "sd": 0.00010594280442590774,
+    "n": 10
+   },
+   "toward.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.overshoot_pct": {
+    "mean": 0.008610557906021643,
+    "sd": 0.0001876639082787436,
+    "n": 10
+   }
+  },
+  "upper_body": {
+   "nodes": 25,
+   "compute_us": {
+    "mean": 20.944164814661942,
+    "sd": 3.895112500726962,
+    "n": 10
+   },
+   "still_wrist_sd": {
+    "mean": 0.009201781216303705,
+    "sd": 0.0020355029151904553,
+    "n": 10
+   },
+   "up.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.acquisition_ms": {
+    "mean": 166.6666666666672,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.overshoot_pct": {
+    "mean": 0.008584913513998382,
+    "sd": 0.00013242346756099212,
+    "n": 10
+   },
+   "right.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.overshoot_pct": {
+    "mean": 0.008545110264737251,
+    "sd": 0.00010594280442590774,
+    "n": 10
+   },
+   "toward.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.overshoot_pct": {
+    "mean": 0.008610557906021643,
+    "sd": 0.0001876639082787436,
+    "n": 10
+   }
+  },
+  "hand_torso": {
+   "nodes": 8,
+   "compute_us": {
+    "mean": 21.024075555302527,
+    "sd": 5.039507380501793,
+    "n": 10
+   },
+   "still_wrist_sd": {
+    "mean": 0.009201781216303705,
+    "sd": 0.0020355029151904553,
+    "n": 10
+   },
+   "up.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.acquisition_ms": {
+    "mean": 166.6666666666672,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.overshoot_pct": {
+    "mean": 0.008584913513998382,
+    "sd": 0.00013242346756099212,
+    "n": 10
+   },
+   "right.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.overshoot_pct": {
+    "mean": 0.008545110264737251,
+    "sd": 0.00010594280442590774,
+    "n": 10
+   },
+   "toward.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.overshoot_pct": {
+    "mean": 0.008610557906021643,
+    "sd": 0.0001876639082787436,
+    "n": 10
+   }
+  },
+  "hand_torso_nohips": {
+   "nodes": 6,
+   "compute_us": {
+    "mean": 18.782828517739997,
+    "sd": 1.534999103925121,
+    "n": 10
+   },
+   "still_wrist_sd": {
+    "mean": 0.009201781216303705,
+    "sd": 0.0020355029151904553,
+    "n": 10
+   },
+   "up.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.acquisition_ms": {
+    "mean": 166.6666666666672,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.overshoot_pct": {
+    "mean": 0.008584913513998382,
+    "sd": 0.00013242346756099212,
+    "n": 10
+   },
+   "right.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.overshoot_pct": {
+    "mean": 0.008545110264737251,
+    "sd": 0.00010594280442590774,
+    "n": 10
+   },
+   "toward.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.overshoot_pct": {
+    "mean": 0.008610557906021643,
+    "sd": 0.0001876639082787436,
+    "n": 10
+   }
+  },
+  "hand21": {
+   "nodes": 21,
+   "compute_us": {
+    "mean": 20.072970370771753,
+    "sd": 0.8784007653088471,
+    "n": 10
+   },
+   "still_wrist_sd": {
+    "mean": 0.0012692077918440511,
+    "sd": 0.0002712622451843651,
+    "n": 10
+   },
+   "up.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.acquisition_ms": {
+    "mean": 166.6666666666672,
+    "sd": 0.0,
+    "n": 10
+   },
+   "up.overshoot_pct": {
+    "mean": 0.008495413674569841,
+    "sd": 2.854326699357665e-05,
+    "n": 10
+   },
+   "right.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.acquisition_ms": {
+    "mean": 166.66666666666606,
+    "sd": 0.0,
+    "n": 10
+   },
+   "right.overshoot_pct": {
+    "mean": 0.008484749619401937,
+    "sd": 1.828559098217032e-18,
+    "n": 10
+   },
+   "toward.latency_ms": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "toward.acquisition_ms": {
+    "mean": 183.3333333333327,
+    "sd": 17.568209223157606,
+    "n": 10
+   },
+   "toward.overshoot_pct": {
+    "mean": 0.3877448399237186,
+    "sd": 0.35730622101361154,
+    "n": 10
+   }
+  }
+ },
+ "drop": {
+  "full_body": {
+   "rmse": {
+    "mean": 1.8132282219326235,
+    "sd": 0.0007981304507158899,
+    "n": 10
+   }
+  },
+  "upper_body": {
+   "rmse": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   }
+  },
+  "adaptive": {
+   "rmse": {
+    "mean": 0.0,
+    "sd": 0.0,
+    "n": 10
+   },
+   "switches": {
+    "mean": 1.0,
+    "sd": 0.0,
+    "n": 10
+   }
+  }
+ },
+ "n": 10,
+ "noise": {
+  "pose": 0.008,
+  "hand_img": 0.0004
+ }
+}

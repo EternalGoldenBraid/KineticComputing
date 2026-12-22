@@ -39,7 +39,8 @@ _MP_POSE_EDGES = (
     (16, 18), (16, 20), (16, 22), (18, 20), (0, 11), (0, 12),
 )
 _FINGERS = ("thumb", "index", "middle", "ring", "pinky")
-_HAND = ("wrist",) + tuple(f"{f}_{j}" for f in _FINGERS for j in ("cmc_mcp", "pip_mcp", "dip_ip", "tip"))
+_HAND = ("wrist",) + tuple(
+    f"{f}_{j}" for f in _FINGERS for j in (("cmc", "mcp", "ip", "tip") if f == "thumb" else ("mcp", "pip", "dip", "tip")))
 # MediaPipe hand order: wrist, then four joints per finger. Thumb has CMC, MCP, IP, tip; the others MCP, PIP, DIP, tip.
 _HAND_EDGES = tuple(
     e for f in range(5) for e in ((0, 1 + 4 * f), (1 + 4 * f, 2 + 4 * f), (2 + 4 * f, 3 + 4 * f), (3 + 4 * f, 4 + 4 * f))
@@ -96,7 +97,6 @@ def _pose_presets() -> tuple[Subgraph, ...]:
         Subgraph("upper_body", s, tuple(sorted(head + sh + left_arm + right_arm + hips)), sh + wrist, sh),
         Subgraph("hand_torso", s, tuple(sorted(sh + hips + right_hand)), sh + wrist, sh),
         Subgraph("hand_torso_nohips", s, tuple(sorted(sh + right_hand)), sh + wrist, sh),
-        Subgraph("hand", s, tuple(sorted(right_hand)), wrist, s.idx("right_wrist", "right_index")),
     )
 
 
@@ -146,3 +146,44 @@ class SubgraphSelector:
             else:
                 self._up = 0
         return self.current
+
+
+HAND_SUBGRAPH = Subgraph("hand21", HAND21, tuple(range(21)), HAND21.idx("wrist", "middle_mcp"),
+                         HAND21.idx("wrist", "middle_mcp"))
+
+
+@dataclass
+class HandNormaliser:
+    """Hand-only normalisation for hand21 frames (hypothesis-level, not validated against ground truth).
+
+    The hand model's world landmarks are hand-centred, so hand position comes from the normalised image
+    coordinates `frame.img`: origin = the wrist at the first valid frame (the calibrated rest wrist; `reset()` to
+    re-anchor), unit = the rest hand size (wrist to middle-finger MCP, image units, x corrected by `aspect` = width/height).
+    The output is scaled by `unit_sw` (hand length in shoulder widths, an assumed body proportion) so it is in
+    shoulder-width-equivalent units and the pose-to-force mapper keeps its dead zone and reach unchanged.
+    Axes: x right, y up. z (toward the camera) is a scale proxy, current hand size / rest size - 1: a hand moving
+    toward the camera looks bigger. Output is (21, 3) in the same layout as `Subgraph.normalise`, or None if missing.
+    Callable on a HandFrame, so it can replace `pose.normalise` in the pose-to-force mapper.
+    """
+
+    aspect: float = 4 / 3
+    unit_sw: float = 0.09 / 0.4
+    min_vis: float = 0.5
+    _rest: tuple[np.ndarray, float] | None = field(default=None, repr=False)
+
+    def reset(self):
+        self._rest = None
+
+    def __call__(self, frame) -> np.ndarray | None:
+        if frame.img is None or frame.vis is None or not HAND_SUBGRAPH.usable(frame.vis, self.min_vis):
+            return None
+        img = np.asarray(frame.img, float) * np.array([self.aspect, 1.0])
+        size = float(np.linalg.norm(img[HAND_SUBGRAPH.anchor[1]] - img[0]))
+        if size < 1e-4:
+            return None
+        if self._rest is None:
+            self._rest = (img[0].copy(), size)
+        origin, rest_size = self._rest
+        xy = (img - origin) / rest_size * self.unit_sw * np.array([1.0, -1.0])
+        z = np.full(len(img), size / rest_size - 1.0)
+        return np.column_stack([xy, z])
