@@ -1,8 +1,8 @@
 ---
-parent: research/index
 nav: "Eurythmy"
-status: proposal
 date: 2026-12-21
+parent: work-packages
+status: blocked
 ---
 
 # Exploration: speech eurythmy as paired audio and motion

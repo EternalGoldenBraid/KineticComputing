@@ -1,8 +1,8 @@
 ---
-parent: research/index
 nav: "WP5 multimodal"
-status: proposed
 date: 2026-12-21
+parent: work-packages
+status: proposed
 ---
 
 # WP5: multimodal kinematic inference on one recorded sequence
