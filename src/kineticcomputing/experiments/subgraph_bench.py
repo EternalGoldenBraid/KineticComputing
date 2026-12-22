@@ -13,11 +13,9 @@ import argparse
 import json
 import time
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 
-from ..interface import pose_control
 from ..interface.graph import HAND_SUBGRAPH, POSE_SUBGRAPHS, HandNormaliser, SubgraphSelector
 from ..interface.hand import HandFrame
 from ..interface.pose import R_WRIST, PoseFrame, normalise
@@ -56,12 +54,11 @@ def hand_frames(frames, rng, sigma):
 
 def run(norm_fn, wrist_idx, frames):
     """Force trajectory (n, 3) and mean compute per frame (us) of the unchanged mapper with a given normaliser."""
-    m = PoseToForce(wrist=wrist_idx)
+    m = PoseToForce(wrist=wrist_idx, normalise_fn=norm_fn)
     out, wr, t0 = [], [], time.perf_counter()
-    with mock.patch.object(pose_control, "normalise", norm_fn):
-        for f in frames:
-            out.append(m.update(f))
-            wr.append(np.full(3, np.nan) if m.wrist_xyz is None else m.wrist_xyz)
+    for f in frames:
+        out.append(m.update(f))
+        wr.append(np.full(3, np.nan) if m.wrist_xyz is None else m.wrist_xyz)
     us = (time.perf_counter() - t0) / len(frames) * 1e6
     run.wrist = np.array(wr)  # filtered wrist position before the dead zone
     return np.array(out), us
