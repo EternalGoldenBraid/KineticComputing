@@ -9,6 +9,20 @@ nav: "IMU wearables survey"
 
 **Why.** When the hand leaves the camera view, a wrist IMU is the remaining observation. A glove would add finger observations. Both would enter the kinematic graph as extra sensor factors.
 
+## Listings
+
+Thumbnails are linked from the vendor sites (not stored here). Image URLs were checked to return an image; prices are as shown on the vendor page on 2026-12-22.
+
+| Product | Listing | Price shown |
+|---|---|---|
+| ![BNO085](https://www.adafruit.com/images/480x360/4754-00.jpg){width=140} | [Adafruit BNO085](https://www.adafruit.com/product/4754) | $29.50 |
+| ![Xsens DOT](https://www.xsens.com/hs-fs/hubfs/Movella%20Website%20Images/Xsens%20DOT%20-%20Trackers.png?width=480){width=140} | [Xsens DOT](https://www.xsens.com/wearables/xsens-dot) | request pricing |
+| ![Movesense](https://www.movesense.com/wp-content/uploads/2020/11/movesense-illustration-grey.jpg){width=140} | [Movesense Sport](https://www.movesense.com/movesense-sport/) (illustration, not a photo) | developer kit 2.0: 119 EUR excl. VAT ([kit page](https://www.movesense.com/product/movesense-developer-kit-2-0/)) |
+| ![Mudra Link](https://mudra-band.com/cdn/shop/files/main_pic_website.png?v=1735533736){width=140} | [Mudra Link](https://mudra-band.com/pages/mudra-link-main) | Link: not found; Band for Apple Watch $299; Studio dev kit $499 |
+| ![Rokoko Smartgloves II](https://cdn.prod.website-files.com/5e6b63ac3b6e253f11889f39/69972cb0ec0a57e98752880d_IMG_6180-2.avif){width=140} | [Rokoko Smartgloves II](https://www.rokoko.com/products/smartgloves) | get a quote |
+| ![Manus Quantum](https://cdn.prod.website-files.com/6617b472be5db819f4dbdf45/66618724809b9da078ae9047_product-qmm-01.png){width=140} | [Manus Quantum Metagloves](https://www.manus-meta.com/products/quantum-metagloves) (end-of-life) | not shown |
+| (no glove image found) | [StretchSense](https://www.stretchsense.com/) (company page, no glove listing found) | not found |
+
 ## Wrist and IMU modules
 
 | Option | Verified on the vendor page | Not found |
