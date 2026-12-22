@@ -188,6 +188,10 @@ def _make_input(args, pg):
     from .pose import read_log
 
     mapper = PoseToForce(mirror=not args.no_mirror)
+    if args.hand_live:
+        from .hand_input import HandLiveInput
+
+        return HandLiveInput(mirror=not args.no_mirror), "HAND (webcam, MediaPipe hand)"
     if args.pose_live:
         return LivePoseInput(mapper), "POSE (webcam)"
     if args.pose_replay:
@@ -214,7 +218,7 @@ def run(args):
     screen = pg.display.set_mode(size)
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
-    overlay = args.overlay or args.pose_live
+    overlay = args.overlay or args.pose_live or args.hand_live
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
@@ -339,6 +343,7 @@ def main():
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
     ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
+    ap.add_argument("--hand-live", action="store_true", help="drive the force from one hand on the webcam (needs --group camera and data/models/hand_landmarker.task)")
     ap.add_argument("--pose-avatar", action="store_true", help="virtual body driven by the keys through the real pose mapper (no camera)")
     ap.add_argument("--avatar-script", default="", help="drive the avatar headless: 'right:1.5-2.5,up:3-4,lost:5-6,reset@7' (implies --pose-avatar; sim seconds; "
                     "holds: right left up down away toward lost; taps: reset recal cue)")

@@ -8,6 +8,7 @@ Units are shoulder widths, as in the mapper. Drawn with pygame only.
 import numpy as np
 
 from .capture import BONES
+from .graph import HAND21
 
 UPPER = [(a, b) for a, b in BONES if max(a, b) <= 24]
 BG, FG, DIM = (17, 20, 24), (230, 230, 230), (90, 96, 106)
@@ -39,7 +40,7 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
     if p is None:
         surf.blit(font.render("no pose", True, C_BAD), (ox + 40, oy + 22))
         return
-    for a, b in UPPER:
+    for a, b in (HAND21.edges if len(p) == HAND21.n else UPPER):  # hand21 vs 33-node pose
         pg.draw.line(surf, C_BONE, pt(p[a]), pt(p[b]), 2)
     pg.draw.circle(surf, (170, 170, 170), pt(p[mapper.wrist]), 3)  # raw wrist, before the filter
     w = mapper.wrist_xyz

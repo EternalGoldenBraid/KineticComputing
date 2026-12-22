@@ -47,3 +47,51 @@ def test_avatar_arrow_right_pushes_sphere_right_in_either_mirror_mode(mirror):
     for k in range(int(1.8 * 60)):
         f = a.sample(None, None, k / 60)
     assert f[0] > 1.0 and abs(f[1]) < 0.1
+
+
+def _hand(t, wrist_xy, vis=0.9):
+    from kineticcomputing.interface.hand import HandFrame
+
+    img = np.tile(np.asarray(wrist_xy, float), (21, 1))
+    img[9] = img[0] + [0.0, -0.1]  # middle MCP above the wrist: hand size 0.1
+    return HandFrame(t, np.zeros((21, 3)), np.full(21, vis), 0.0, img)
+
+
+def test_hand_input_calibrates_pushes_loses_and_reanchors_without_camera():
+    from kineticcomputing.interface.hand_input import HandInput
+
+    h = HandInput(mirror=False)
+    t = 0.0
+    assert input_state(h) == "calibrating"
+    for _ in range(30):
+        h.push(_hand(t, (0.5, 0.6)))
+        t += 1 / 30
+    assert input_state(h) == "ok"
+    for _ in range(30):
+        h.push(_hand(t, (0.8, 0.6)))
+        t += 1 / 30
+    f = h.sample(None, None, t)
+    assert f[0] > 1.0 and abs(f[1]) < 0.1  # image-right -> +x when unmirrored
+    h.push(_hand(t, (0.5, 0.6), vis=0.0))
+    assert input_state(h) == "lost" and h.wrist_px is not None
+    h.recalibrate()
+    assert input_state(h) == "lost"
+    h.push(_hand(t + 1, (0.3, 0.3)))
+    assert input_state(h) == "calibrating"
+
+
+def test_dev_panel_draws_hand21_without_pose_indexing():
+    import os
+
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
+    import pygame as pg
+
+    from kineticcomputing.interface.devpanel import draw_dev
+    from kineticcomputing.interface.hand_input import HandInput
+
+    pg.init()
+    surf = pg.display.set_mode((960, 720))
+    h = HandInput()
+    for k in range(5):
+        h.push(_hand(k / 30, (0.5, 0.6)))
+    draw_dev(pg, surf, pg.font.SysFont("dejavusans", 16), h, np.zeros(3), 60.0)
