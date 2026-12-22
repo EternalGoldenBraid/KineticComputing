@@ -20,6 +20,7 @@ import numpy as np
 from .physics import Field, Sphere, Trial, UniformField, WellField
 
 BG, FG, DIM = (17, 20, 24), (230, 230, 230), (90, 96, 106)
+C_HAND = (100, 220, 190)  # the hand's target in attract / repel
 C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = (79, 195, 247), (255, 213, 79), (239, 83, 80), (79, 195, 247), (186, 104, 200)
 GAIN = 6.0  # force magnitude for full key deflection
 
@@ -123,7 +124,7 @@ def synthetic_backdrop(pg, size):
     return surf
 
 
-def mode_info(args, inp, fps=0.0):
+def mode_info(args, inp, fps=0.0, ctrl=None):
     """(title, colour, detail line) of the active input: what is driving the sphere, which model and camera, mirror, fps."""
     if args.hand_live:
         title, model, cam = "HAND-LIVE", "MediaPipe hand_landmarker", True
@@ -139,6 +140,7 @@ def mode_info(args, inp, fps=0.0):
         title, model, cam = "KEYBOARD", "arrow keys as force", False
     m = getattr(inp, "map", None)
     parts = [model] + ([f"camera {args.camera}"] if cam else []) + ([f"mirror {'ON' if m.mirror else 'off'}"] if m else [])
+    parts += [f"control {ctrl.mode}"] if (ctrl and m) else []
     parts += [f"{fps:.0f} fps"] + ([f"field {args.field}"] if args.field != "uniform" else [])
     return title, (129, 199, 132) if cam else (255, 213, 79), "  |  ".join(parts)
 
@@ -152,14 +154,14 @@ def draw_pill(pg, surf, font, x, y, title, colour):
 
 
 def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mode, status="", backdrop=None, marker=None,
-         rect=None, title_font=None, extra=None):
+         rect=None, title_font=None, extra=None, viz=None):
     """Scene into `rect` (cam must be sized to it), HUD text above, key legend below. `extra(scene)` draws on top of the scene."""
     rect = rect or surf.get_rect()
     surf.fill(BG)
     scene = surf.subsurface(rect)
     if backdrop is not None:
         scene.blit(backdrop, (0, 0))
-    _scene(pg, scene, cam, sphere, trial, field, force, trail, marker)
+    _scene(pg, scene, cam, sphere, trial, field, force, trail, marker, viz)
     if extra is not None:
         extra(scene)
     draw_pill(pg, surf, title_font or font, 12, 6, mode[0], mode[1])
@@ -177,7 +179,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
         surf.blit(font.render(line, True, DIM), (12, surf.get_height() - LEGEND_H + 4 + 20 * k))
 
 
-def _scene(pg, surf, cam, sphere, trial, field, force, trail, marker):
+def _scene(pg, surf, cam, sphere, trial, field, force, trail, marker, viz=None):
     if marker is not None:  # the tracked wrist, in image coordinates, so the input is visible
         pg.draw.circle(surf, C_FORCE, marker, 9, 2)
     c = [np.array([x, y, z]) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
@@ -196,6 +198,24 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, marker):
                 a, _, _ = cam.project(p)
                 b, _, _ = cam.project(p + 0.05 * field.force(p, sphere.t))
                 pg.draw.line(surf, C_FIELD, a, b, 2)
+    if viz is not None:  # the control field on the plane through the sphere, and the hand's target
+        fn, hand_target = viz
+        for gx in np.linspace(-0.8, 0.8, 5):
+            for gy in np.linspace(-0.8, 0.8, 5):
+                p = np.array([gx, gy, sphere.r[2]])
+                F = fn(p)
+                n = np.linalg.norm(F)
+                if n > 1e-6:
+                    a, _, _ = cam.project(p)
+                    b, _, _ = cam.project(p + F * min(0.1, 0.3 / n))
+                    pg.draw.line(surf, C_FIELD, a, b, 2)
+                    pg.draw.circle(surf, C_FIELD, b, 2)
+        if hand_target is not None:
+            hp, hs, _ = cam.project(hand_target)
+            pg.draw.line(surf, (50, 90, 80), hp, cam.project([hand_target[0], -1, hand_target[2]])[0], 1)
+            pg.draw.line(surf, C_HAND, (hp[0] - 9, hp[1]), (hp[0] + 9, hp[1]), 2)
+            pg.draw.line(surf, C_HAND, (hp[0], hp[1] - 9), (hp[0], hp[1] + 9), 2)
+            pg.draw.circle(surf, C_HAND, hp, 6, 2)
     # target: ring plus a drop line to the floor
     tp, ts, _ = cam.project(trial.target)
     pg.draw.line(surf, (70, 62, 30), tp, cam.project([trial.target[0], -1, trial.target[2]])[0], 1)
@@ -243,6 +263,7 @@ def run(args):
         os.environ["SDL_VIDEODRIVER"] = "dummy"
     import pygame as pg
 
+    from .controlmode import Control
     from .controls import ControlPanel, build_params, draw_help
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
     from .graphview import draw_graph
@@ -257,6 +278,7 @@ def run(args):
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     inp, name = _make_input(args, pg)
+    ctrl = Control(mode=args.control, k=args.k)
     script = getattr(inp, "script", None)
     dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
     title_font = pg.font.SysFont("dejavusans", 20, bold=True)
@@ -310,12 +332,12 @@ def run(args):
         return True
 
     def mode_text(_):
-        t, _, d = mode_info(args, inp, clock.get_fps())
+        t, _, d = mode_info(args, inp, clock.get_fps(), ctrl)
         return f"{t}: {d}"
 
     actions = {n: (lambda a, n=n: act(n) or "") for n in ("recal", "reset", "cue", "pause", "quit", "graph")}
     actions["mode"] = mode_text
-    panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view), actions)
+    panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, ctrl), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph"}
     while running:
         for e in pg.event.get():
@@ -336,8 +358,12 @@ def run(args):
         else:
             acc += clock.tick(60) / 1000.0
             n_steps, acc = int(acc / sphere.dt), acc % sphere.dt
+        has_map = hasattr(inp, "map")
+        ok = input_state(inp) == "ok"
         for _ in range(0 if paused else n_steps):
             u = inp.sample(sphere, trial, sphere.t)
+            if has_map:
+                u = ctrl.apply(u, sphere.r, inp.map, ok)[0]
             f = u + field.force(sphere.r, sphere.t)
             sphere.step(f)
             trial.update(sphere)
@@ -367,9 +393,16 @@ def run(args):
                 rect.size, synthetic_backdrop(pg, rect.size))
         extra = (lambda scene: draw_graph(pg, scene, inp, font)) if view["graph"] and use_ov and hasattr(inp, "map") else None
         fps = clock.get_fps()
-        mode = mode_info(args, inp, fps)
+        mode = mode_info(args, inp, fps, ctrl)
+        viz = None
+        if has_map and ctrl.mode != "push" and ok:
+            tgt = ctrl.target(inp.map)
+            viz = (lambda p: ctrl.apply(None, p, inp.map, True)[0], tgt)
+        elif has_map and ok:
+            u_now = f - field.force(sphere.r, sphere.t)
+            viz = (lambda p: u_now, None)
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, getattr(inp, "status", ""), backdrop, marker, rect,
-             title_font, extra)
+             title_font, extra, viz)
         state = input_state(inp)
         if state == "calibrating":
             was_calibrating = True
@@ -422,6 +455,9 @@ def main():
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
     ap.add_argument("--camera", type=int, default=0, help="camera device index for --pose-live / --hand-live")
+    ap.add_argument("--control", choices=("push", "attract", "repel"), default="push",
+                    help="push: hand offset is a force; attract/repel: hand offset places a target, F = -/+ k (r - target)")
+    ap.add_argument("--k", type=float, default=4.0, help="stiffness for attract / repel")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

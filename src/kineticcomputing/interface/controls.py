@@ -14,14 +14,15 @@ HELP = [
     ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue"), ("P", "pause")]),
     ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton, used nodes, raw vs filtered)"),
-              ("D", "dev panel on / off")]),
-    ("Mapper", [("C", "recalibrate: hold the hand at rest"), ("Tab or `", "focus the panel / the sphere keys")]),
-    ("Panel (focused)", [("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
-    ("Command line", [(":set gain 8", "set a parameter by name"), (":recal :reset :cue :pause", "same as the keys"),
-                      (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run")]),
+              ("D", "dev panel on / off"), ("C", "recalibrate: hold the hand at rest")]),
+    ("Control mode", [("mode push", "hand offset pushes the sphere (default)"), ("mode attract", "hand offset places a target, F = -k (r - target)"),
+                      ("mode repel", "the same, sign flipped")]),
+    ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
+    ("Command line", [(":set gain 8", "set a parameter by name; :set mode attract"), (":recal :reset :cue :pause", "same as the keys"),
+                      (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
+                      ("?", "this help (any key closes)"), ("Esc", "quit")]),
     ("Dev panel colours", [("green / purple box", "dead zone / full force"), ("yellow dot", "calibrated neutral"),
                            ("grey dot / red ring", "raw wrist / filtered wrist (used)")]),
-    ("General", [("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
 
 
@@ -33,23 +34,30 @@ class Param:
     step: float = 0.0  # 0 marks a boolean
     lo: float = 0.0
     hi: float = 1.0
+    choices: tuple = ()  # a named setting that cycles instead of stepping
 
     @property
     def is_bool(self) -> bool:
-        return self.step == 0.0
+        return self.step == 0.0 and not self.choices
 
     def text(self) -> str:
         v = self.get()
-        return ("on" if v else "off") if self.is_bool else f"{v:.2f}"
+        return str(v) if self.choices else ("on" if v else "off") if self.is_bool else f"{v:.2f}"
 
     def adjust(self, direction: int, coarse: bool = False):
-        if self.is_bool:
+        if self.choices:
+            self.set(self.choices[(self.choices.index(self.get()) + direction) % len(self.choices)])
+        elif self.is_bool:
             self.set(not self.get())
         else:
             self.set(round(min(max(self.get() + direction * self.step * (5 if coarse else 1), self.lo), self.hi), 4))
 
     def parse(self, s: str):
-        if self.is_bool:
+        if self.choices:
+            if s not in self.choices:
+                raise ValueError(f"{self.name} takes {'/'.join(self.choices)}")
+            self.set(s)
+        elif self.is_bool:
             if s.lower() not in ("on", "off", "1", "0", "true", "false"):
                 raise ValueError(f"{self.name} takes on/off")
             self.set(s.lower() in ("on", "1", "true"))
@@ -57,11 +65,17 @@ class Param:
             self.set(round(min(max(float(s), self.lo), self.hi), 4))
 
 
-def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable) -> list[Param]:
-    """Parameters edited live. `mapper` is a PoseToForce or None; `state` holds the viewer flags overlay and graph."""
+def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, control=None) -> list[Param]:
+    """Parameters edited live. `mapper` is a PoseToForce or None; `state` holds the viewer flags overlay and graph;
+    `control` is a controlmode.Control (mode push/attract/repel and its stiffness k)."""
+    from .controlmode import MODES
+
     P = []
     if mapper is not None:
         m = mapper
+        if control is not None:
+            P += [Param("mode", lambda: control.mode, lambda v: setattr(control, "mode", v), choices=MODES),
+                  Param("k", lambda: control.k, lambda v: setattr(control, "k", v), 0.5, 0.0, 30.0)]
 
         def set_mirror(v):
             m.mirror = bool(v)

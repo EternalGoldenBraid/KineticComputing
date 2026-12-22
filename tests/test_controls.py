@@ -6,6 +6,7 @@ import numpy as np
 import pygame as pg
 import pytest
 
+from kineticcomputing.interface.controlmode import Control
 from kineticcomputing.interface.controls import ControlPanel, build_params
 from kineticcomputing.interface.devpanel import Script
 from kineticcomputing.interface.graphview import Geometry
@@ -101,3 +102,49 @@ def test_graph_geometry_puts_filtered_wrist_on_the_raw_wrist_at_rest(mirror):
         a.sample(None, None, k / 60)
     g = Geometry(a, 630, 546)
     assert np.allclose(g.px(a.map.wrist_xyz), g._disp(a.graph[0][a.map.wrist]), atol=630 * 0.03)
+
+
+def _mapper(offset):
+    m = PoseToForce()
+    m.neutral = np.zeros(3)
+    m.wrist_xyz = np.asarray(offset, float)
+    return m
+
+
+def test_control_target_is_shaped_and_signs_follow_the_mode():
+    c = Control(mode="attract", k=4.0)
+    assert np.allclose(c.target(_mapper([0.1, 0, 0])), 0)  # inside the dead zone
+    assert np.allclose(c.target(_mapper([-5, 0.625, 0])), [-0.9, 0.45, 0])  # clipped at full, halfway in between
+    m, u, r = _mapper([5, 0, 0]), np.array([1.0, 0, 0]), np.zeros(3)
+    assert np.allclose(c.apply(u, r, m)[0], [3.6, 0, 0])  # pulled toward the target
+    c.mode = "repel"
+    assert np.allclose(c.apply(u, r, m)[0], [-3.6, 0, 0])
+    c.mode = "push"
+    assert c.apply(u, r, m) == (u, None)
+    c.mode = "attract"
+    assert not c.apply(u, r, m, ok=False)[0].any()  # no valid pose, no force
+
+
+def test_attract_settles_on_the_target():
+    from kineticcomputing.interface.physics import Sphere
+
+    c, m = Control(mode="attract"), _mapper([5, 0, 0])
+    s = Sphere()
+    for _ in range(3000):
+        s.step(c.apply(None, s.r, m)[0])
+    assert np.allclose(s.r, c.target(m), atol=0.05)
+
+
+def test_mode_and_k_are_panel_parameters(setup):
+    m, state, _, _ = setup
+    c = Control()
+    p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, control=c), {})
+    p.cmd = "set mode attract"
+    p.handle(pg, key(pg.K_RETURN, "\r"))
+    assert c.mode == "attract"
+    p.cmd = "set mode bogus"
+    p.handle(pg, key(pg.K_RETURN, "\r"))
+    assert c.mode == "attract" and "push" in p.msg
+    p.focus, p.sel = True, 0
+    p.handle(pg, key(pg.K_l, "l"))
+    assert c.mode == "repel"
