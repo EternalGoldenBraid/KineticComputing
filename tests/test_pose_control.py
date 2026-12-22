@@ -43,3 +43,15 @@ def test_missing_pose_decays_force_to_zero():
     for k in range(60):
         f = m.update(PoseFrame(up_end + k / 30, None, None))
     assert peak > 3 and np.abs(f).max() < 0.1
+
+
+def test_one_euro_cuts_jitter_on_a_still_wrist_and_follows_a_fast_move():
+    from kineticcomputing.interface.filters import OneEuro
+
+    rng = np.random.default_rng(0)
+    f, dt = OneEuro(), 1 / 30
+    still = np.array([f(0.03 * rng.standard_normal(3), k * dt) for k in range(150)])
+    assert still[30:].std() < 0.5 * 0.03  # jitter at least halved once settled
+    f = OneEuro()
+    out = [f(np.array([min(k * dt * 2.0, 1.0), 0, 0]), k * dt)[0] for k in range(60)]  # ramp 2 widths/s, then hold
+    assert out[-1] > 0.95 and out[20] > 0.8 * min(20 * dt * 2.0, 1.0)  # little lag while moving

@@ -2,8 +2,9 @@
 
 Run (window):    uv run python -m kineticcomputing.interface.sandbox
 Run (headless):  uv run python -m kineticcomputing.interface.sandbox --headless --out data/sandbox
-Keys: arrows = x/y force, Q/E = depth (z) force, R = new target, Esc = quit.
-Inputs: synthetic, keyboard, pose replay, or live webcam (--pose-live). V toggles the camera-overlay view.
+Keys: arrows = x/y force, Q/E = depth (z) force, Space = reset sphere to the centre and restart the trial,
+R = new target, P = pause, C = recalibrate, D = dev panel, V = view, Esc = quit.
+Inputs: synthetic, keyboard, pose replay, avatar (--pose-avatar, optional --avatar-script), or live webcam (--pose-live).
 """
 
 import argparse
@@ -96,11 +97,55 @@ def new_trial(rng, sphere):
             return Trial(target=tgt)
 
 
-def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, label, status="", backdrop=None, marker=None):
-    if backdrop is None:
-        surf.fill(BG)
-    else:
-        surf.blit(backdrop, (0, 0))
+HUD_H, LEGEND_H = 92, 46  # text strip above and key legend below the scene, so neither overlaps the cube
+LEGEND = ["arrows x/y   Q/E depth   Space reset + restart trial   R new cue",
+          "P pause   C recalibrate   D dev panel   V view   Esc quit"]
+
+
+def scene_rect(pg, size, dev):
+    """Area for the cube: left of the dev panel, between the HUD and the legend."""
+    from .devpanel import W
+
+    return pg.Rect(0, HUD_H, size[0] - (W if dev else 0), size[1] - HUD_H - LEGEND_H)
+
+
+def synthetic_backdrop(pg, size):
+    """Stand-in for the camera image (no camera, no privacy issue): a dim gradient with a grid."""
+    y = np.linspace(0, 1, size[1])[None, :, None]
+    x = np.linspace(0, 1, size[0])[:, None, None]
+    rgb = (np.array([40, 52, 66]) * (1 - x) * 0.6 + np.array([70, 58, 80]) * x * 0.6 + 30 * (1 - y)).astype(np.uint8)
+    surf = pg.surfarray.make_surface(rgb)
+    for gx in range(0, size[0], 80):
+        pg.draw.line(surf, (60, 66, 76), (gx, 0), (gx, size[1]), 1)
+    for gy in range(0, size[1], 80):
+        pg.draw.line(surf, (60, 66, 76), (0, gy), (size[0], gy), 1)
+    return surf
+
+
+def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, label, status="", backdrop=None, marker=None,
+         rect=None, paused=False):
+    """Scene into `rect` (cam must be sized to it), HUD text above, key legend below."""
+    rect = rect or surf.get_rect()
+    surf.fill(BG)
+    scene = surf.subsurface(rect)
+    if backdrop is not None:
+        scene.blit(backdrop, (0, 0))
+    _scene(pg, scene, cam, sphere, trial, field, force, trail, marker)
+    d = np.linalg.norm(sphere.r - trial.target)
+    lines = [label,
+             f"t {sphere.t:5.1f} s   trial {len(log) + 1}   distance to cue {d:4.2f}   time left {max(trial.timeout - (sphere.t - trial.t0), 0):3.1f} s",
+             f"force ({force[0]:+.1f}, {force[1]:+.1f}, {force[2]:+.1f})   speed {np.linalg.norm(sphere.v):.2f}",
+             status]
+    if log:
+        r = log[-1]
+        lines[3] = f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s   |   {status}"
+    for k, line in enumerate(lines):
+        surf.blit(font.render(line, True, FG if k < 3 else DIM), (12, 8 + 22 * k))
+    for k, line in enumerate(LEGEND):
+        surf.blit(font.render(line, True, DIM), (12, surf.get_height() - LEGEND_H + 4 + 20 * k))
+
+
+def _scene(pg, surf, cam, sphere, trial, field, force, trail, marker):
     if marker is not None:  # the tracked wrist, in image coordinates, so the input is visible
         pg.draw.circle(surf, C_FORCE, marker, 9, 2)
     c = [np.array([x, y, z]) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
@@ -123,7 +168,6 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, la
     tp, ts, _ = cam.project(trial.target)
     pg.draw.line(surf, (70, 62, 30), tp, cam.project([trial.target[0], -1, trial.target[2]])[0], 1)
     pg.draw.circle(surf, C_TARGET, tp, max(3, int(trial.tol * ts)), 2)
-    # trail
     pts = [cam.project(p)[0] for p in trail]
     if len(pts) > 1:
         pg.draw.lines(surf, (40, 100, 130), False, pts, 2)
@@ -137,32 +181,22 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, la
         tip, _, _ = cam.project(sphere.r + 0.15 * force)
         pg.draw.line(surf, C_FORCE, sp, tip, 3)
         pg.draw.circle(surf, C_FORCE, tip, 4)
-    d = np.linalg.norm(sphere.r - trial.target)
-    lines = [label,
-             f"t {sphere.t:5.1f} s   trial {len(log) + 1}   distance to cue {d:4.2f}",
-             f"force ({force[0]:+.1f}, {force[1]:+.1f}, {force[2]:+.1f})   speed {np.linalg.norm(sphere.v):.2f}"]
-    if log:
-        r = log[-1]
-        lines.append(f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s")
-    if status:
-        lines.append(status)
-    lines.append("arrows: x/y   Q/E: depth   R: new cue   V: view   Esc: quit")
-    for k, s in enumerate(lines):
-        surf.blit(font.render(s, True, FG if k < len(lines) - 1 else DIM), (12, 10 + 22 * k))
 
 
 def _make_input(args, pg):
     from .pose_control import AvatarInput, LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
     from .pose import read_log
 
-    mapper = PoseToForce(mirror=args.mirror)
+    mapper = PoseToForce(mirror=not args.no_mirror)
     if args.pose_live:
         return LivePoseInput(mapper), "POSE (webcam)"
     if args.pose_replay:
         frames = scripted_motion()[0] if args.pose_replay == "scripted" else read_log(args.pose_replay)[1]
         return ReplayPoseInput(frames, mapper), f"POSE replay ({args.pose_replay})"
-    if args.pose_avatar:
-        return AvatarInput(pg, mapper), "AVATAR (virtual body)"
+    if args.pose_avatar or args.avatar_script:
+        from .devpanel import Script
+
+        return AvatarInput(pg, mapper, script=Script(args.avatar_script) if args.avatar_script else None), "AVATAR (virtual body)"
     if args.headless:
         return SyntheticInput(), "SYNTHETIC autopilot input"
     return KeyboardInput(pg), "KEYBOARD input"
@@ -173,67 +207,117 @@ def run(args):
         os.environ["SDL_VIDEODRIVER"] = "dummy"
     import pygame as pg
 
+    from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
+
     pg.init()
     size = (960, 720)
     screen = pg.display.set_mode(size)
     font = pg.font.SysFont("dejavusans", 16)
-    cam, ov_cam = Camera(size), OverlayCamera(size)
+    fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     overlay = args.overlay or args.pose_live
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     inp, name = _make_input(args, pg)
+    script = getattr(inp, "script", None)
     dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
     label = f"{name}  field: {args.field}"
     trial = new_trial(rng, sphere)
     trial.begin(sphere)
     trail, log, shots = [], [], []
-    clock, acc, t_wall, running = pg.time.Clock(), 0.0, time.perf_counter(), True
+    clock, acc, t_wall, running, paused = pg.time.Clock(), 0.0, time.perf_counter(), True, False
+    fb, was_calibrating = Feedback(), True
+    backdrop_cache = {}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     f = np.zeros(3)
+
+    def act(name):
+        nonlocal trial, trail, paused
+        if name == "quit":
+            return False
+        if name == "pause":
+            paused = not paused
+            fb.say("toast", "paused" if paused else "resumed", sphere.t, dur=1.5)
+        elif name == "recal" and hasattr(inp, "recalibrate"):
+            inp.recalibrate()
+            fb.say("toast", "recalibrating: hold the hand at rest", sphere.t, C_NEUTRAL)
+        elif name == "reset":  # sphere to the centre, same cue, fresh trial clock; physics itself is untouched
+            sphere.r, sphere.v, trail = np.zeros(3), np.zeros(3), []
+            trial = Trial(target=trial.target)
+            trial.begin(sphere)
+            fb.say("toast", "sphere reset to the centre, trial restarted", sphere.t, C_OK)
+        elif name == "cue":
+            trial = new_trial(rng, sphere)
+            trial.begin(sphere)
+            fb.say("toast", "new cue", sphere.t)
+        return True
+
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal"}
     while running:
         for e in pg.event.get():
             if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
                 running = False
             if e.type == pg.KEYDOWN and e.key == pg.K_d and hasattr(inp, "map"):
                 dev = not dev
-            if e.type == pg.KEYDOWN and e.key == pg.K_c and hasattr(inp, "recalibrate"):
-                inp.recalibrate()
             if e.type == pg.KEYDOWN and e.key == pg.K_v:
                 overlay = not overlay
-            if e.type == pg.KEYDOWN and e.key == pg.K_r:
-                trial = new_trial(rng, sphere)
-                trial.begin(sphere)
+            if e.type == pg.KEYDOWN and e.key in keymap:
+                act(keymap[e.key])
+        for tap in script.due(sphere.t) if script else ():
+            act(tap)
         if args.headless:
             n_steps = round(1 / 60 / sphere.dt)
         else:
             acc += clock.tick(60) / 1000.0
             n_steps, acc = int(acc / sphere.dt), acc % sphere.dt
-        for _ in range(n_steps):
+        for _ in range(0 if paused else n_steps):
             u = inp.sample(sphere, trial, sphere.t)
             f = u + field.force(sphere.r, sphere.t)
             sphere.step(f)
             trial.update(sphere)
-        trail.append(sphere.r.copy())
-        trail = trail[-180:]
+        if not paused:
+            trail.append(sphere.r.copy())
+            trail = trail[-180:]
         if trial.done:
             log.append({**trial.result, "target": trial.target.tolist(), "input": name})
+            r = trial.result
+            fb.say("result", f"REACHED in {r['time_to_acquire']:.1f} s" if r["success"] else f"TIMEOUT, {r['final_distance']:.2f} from the cue",
+                   sphere.t, C_OK if r["success"] else C_BAD, dur=2.0)
             trial = new_trial(rng, sphere)
             trial.begin(sphere)
             trail = []
         frame = getattr(inp, "frame", None)
-        use_ov = overlay and frame is not None
-        wrist = getattr(inp, "wrist_px", None)
+        use_ov = overlay
+        rect = scene_rect(pg, size, dev)
+        cam = OverlayCamera(rect.size) if use_ov else Camera(rect.size, dist=4.0)
         marker = None
-        if use_ov and wrist is not None:
-            wx = (1 - wrist[0] if args.mirror else wrist[0]) * size[0]
-            marker = (int(wx), int(wrist[1] * size[1]))
-        draw(pg, screen, font, ov_cam if use_ov else cam, sphere, trial, field, f, trail, log, label,
-             getattr(inp, "status", ""), backdrop_surface(pg, frame, size, args.mirror) if use_ov else None, marker)
+        wrist = getattr(inp, "wrist_px", None)
+        if use_ov and frame is not None and wrist is not None:
+            wx = (wrist[0] if args.no_mirror else 1 - wrist[0]) * rect.w
+            marker = (int(wx), int(wrist[1] * rect.h))
+        backdrop = None
+        if use_ov:
+            backdrop = backdrop_surface(pg, frame, rect.size, not args.no_mirror) if frame is not None else backdrop_cache.setdefault(
+                rect.size, synthetic_backdrop(pg, rect.size))
+        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, label, getattr(inp, "status", ""), backdrop, marker, rect)
+        state = input_state(inp)
+        if state == "calibrating":
+            was_calibrating = True
+        elif state == "ok" and was_calibrating:
+            was_calibrating = False
+            fb.say("toast", "calibrated: move the hand out of the green box to push", sphere.t, C_OK, dur=3.0)
+        if state == "lost":
+            draw_banner(pg, screen, fonts, rect, "TRACKING LOST", "step into view; force decays to zero", C_BAD)
+        elif state == "calibrating":
+            draw_banner(pg, screen, fonts, rect, "CALIBRATING", "hold your hand still at rest", C_NEUTRAL, inp.map.calib_progress)
+        elif (res := fb.get("result", sphere.t)) is not None:
+            draw_banner(pg, screen, fonts, rect, res[0], "", res[1])
+        if paused:
+            draw_banner(pg, screen, fonts, pg.Rect(rect.x, rect.y, rect.w, rect.h // 2), "PAUSED", "P to resume", C_NEUTRAL)
+        if (toast := fb.get("toast", sphere.t)) is not None:
+            screen.blit(font.render(toast[0], True, toast[1]), (12, size[1] - LEGEND_H - 24))
         if dev:
-            from .devpanel import draw_dev
-
             draw_dev(pg, screen, font, inp, f, clock.get_fps())
         pg.display.flip()
         if args.headless:
@@ -256,9 +340,11 @@ def main():
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
     ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
     ap.add_argument("--pose-avatar", action="store_true", help="virtual body driven by the keys through the real pose mapper (no camera)")
+    ap.add_argument("--avatar-script", default="", help="drive the avatar headless: 'right:1.5-2.5,up:3-4,lost:5-6,reset@7' (implies --pose-avatar; sim seconds; "
+                    "holds: right left up down away toward lost; taps: reset recal cue)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
-    ap.add_argument("--mirror", action="store_true", help="flip x of the pose input")
+    ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

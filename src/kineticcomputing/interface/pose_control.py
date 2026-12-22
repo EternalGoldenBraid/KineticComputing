@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .filters import OneEuro
 from .pose import R_WRIST, PoseFrame, normalise
 
 
@@ -25,6 +26,7 @@ class PoseToForce:
     wrist: int = R_WRIST
     mirror: bool = False
     neutral: np.ndarray | None = None
+    smoother: OneEuro | None = field(default_factory=OneEuro)  # on the wrist position, before the dead zone; None disables
     _buf: list = field(default_factory=list)
     _f: np.ndarray = field(default_factory=lambda: np.zeros(3))
     _t: float | None = None
@@ -52,10 +54,14 @@ class PoseToForce:
         dt = 0.0 if self._t is None else max(frame.t - self._t, 0.0)
         self._t = frame.t
         target = np.zeros(3)
+        if p is None and self.smoother is not None:
+            self.smoother.reset()
         if p is not None:
             w = p[self.wrist].copy()
             if self.mirror:
                 w[0] = -w[0]
+            if self.smoother is not None:
+                w = self.smoother(w, frame.t)
             self.wrist_xyz = w
             if self.neutral is None:
                 self._buf.append(w)
@@ -133,28 +139,38 @@ class LivePoseInput:
 class AvatarInput:
     """Virtual body for testing without a camera: keys move a virtual right wrist; the pose goes through the real mapper.
 
-    Arrows = wrist right/up, Q/E = away from / toward the camera. The deflection is a position (not a force),
+    Arrows = wrist right/up, Q/E = away from / toward the camera, X (held) = body lost from view. The deflection is a position (not a force),
     so the dead zone, calibration and smoothing are exercised exactly as with a real estimator.
     """
 
     REACH = 0.6  # shoulder widths of wrist travel at full key deflection
 
-    def __init__(self, pygame, mapper: PoseToForce | None = None, fps: float = 30.0):
+    def __init__(self, pygame, mapper: PoseToForce | None = None, fps: float = 30.0, script=None):
         from .pose import synthetic_log
 
         self.pg, self.map, self.fps = pygame, mapper or PoseToForce(), fps
         self.base = synthetic_log(seconds=1, fps=fps, seed=0)[0].lm.copy()
         self.base[R_WRIST] = [-0.3, -0.45, -0.05]  # rest: hand at shoulder height
         self.f, self._t, self.offset = np.zeros(3), -1.0, np.zeros(3)
+        self.script, self.lost = script, False  # script: devpanel.Script driving the keys; X (held) hides the body
 
     def sample(self, sphere, trial, t):
-        pg, k = self.pg, self.pg.key.get_pressed()
-        self.offset = self.REACH * np.array([k[pg.K_RIGHT] - k[pg.K_LEFT], k[pg.K_UP] - k[pg.K_DOWN], k[pg.K_e] - k[pg.K_q]], float)
+        pg = self.pg
+        if self.script is not None:
+            h = self.script.held(t)
+            d = np.array([("right" in h) - ("left" in h), ("up" in h) - ("down" in h), ("toward" in h) - ("away" in h)], float)
+            self.lost = "lost" in h
+        else:
+            k = pg.key.get_pressed()
+            d = np.array([k[pg.K_RIGHT] - k[pg.K_LEFT], k[pg.K_UP] - k[pg.K_DOWN], k[pg.K_e] - k[pg.K_q]], float)
+            self.lost = bool(k[pg.K_x])
+        self.offset = self.REACH * d
         if t - self._t >= 1 / self.fps:
             self._t = t
             lm = self.base.copy()
-            lm[R_WRIST] += 0.4 * self.offset * np.array([1.0, -1.0, -1.0])  # shoulder width 0.4 m, estimator axes
-            self.f = self.map.update(PoseFrame(t, lm, np.full(len(lm), 0.95), 0.0))
+            sx = -1.0 if self.map.mirror else 1.0  # mirrored mapper: arrow right = wrist to image left = sphere right
+            lm[R_WRIST] += 0.4 * self.offset * np.array([sx, -1.0, -1.0])  # shoulder width 0.4 m, estimator axes
+            self.f = self.map.update(PoseFrame(t, lm, np.full(len(lm), 0.0 if self.lost else 0.95), 0.0))
         return self.f
 
     @property

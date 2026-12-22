@@ -12,13 +12,16 @@ from .capture import BONES
 UPPER = [(a, b) for a, b in BONES if max(a, b) <= 24]
 BG, FG, DIM = (17, 20, 24), (230, 230, 230), (90, 96, 106)
 C_BONE, C_WRIST, C_NEUTRAL, C_DEAD, C_FULL = (79, 195, 247), (239, 83, 80), (255, 213, 79), (129, 199, 132), (186, 104, 200)
-C_BAD = (239, 83, 80)
+C_BAD, C_OK = (239, 83, 80), (129, 199, 132)
 AXES = ("x", "y", "z")
 W, VIEW = 330, 156
 
 
 def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
-    """One 2-D projection of the normalised pose. (ax, ay) are the axes shown horizontally / vertically."""
+    """One 2-D projection of the normalised pose. (ax, ay) are the axes shown horizontally / vertically.
+
+    Everything is drawn in the mapper's frame (x mirrored when mapper.mirror), so skeleton, neutral and wrist agree with the force.
+    """
     s = VIEW / 4.0  # px per shoulder width; the panel shows +-2
     cx, cy = ox + VIEW // 2, oy + VIEW // 2
     pg.draw.rect(surf, (24, 28, 34), (ox, oy, VIEW, VIEW))
@@ -31,21 +34,24 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
         box(mapper.dead, C_DEAD)
         pg.draw.circle(surf, C_NEUTRAL, pt(n), 3)
     p = mapper.pose
+    if p is not None and mapper.mirror:
+        p = p * np.array([-1.0, 1.0, 1.0])
     if p is None:
-        surf.blit(font.render("no pose", True, C_BAD), (ox + 40, oy + VIEW // 2 - 8))
+        surf.blit(font.render("no pose", True, C_BAD), (ox + 40, oy + 22))
         return
     for a, b in UPPER:
         pg.draw.line(surf, C_BONE, pt(p[a]), pt(p[b]), 2)
+    pg.draw.circle(surf, (170, 170, 170), pt(p[mapper.wrist]), 3)  # raw wrist, before the filter
     w = mapper.wrist_xyz
     if w is not None:
-        pg.draw.circle(surf, C_WRIST, pt(w), 6, 2)
+        pg.draw.circle(surf, C_WRIST, pt(w), 6, 2)  # filtered wrist: what the force uses
 
 
 def draw_dev(pg, surf, font, inp, force, fps):
     m = inp.map
     x0 = surf.get_width() - W
     pg.draw.rect(surf, BG, (x0, 0, W, surf.get_height()))
-    _view(pg, surf, font, x0 + 6, 8, m, 0, 1, "front (x,y)", flip=(-1 if m.mirror else 1, 1))
+    _view(pg, surf, font, x0 + 6, 8, m, 0, 1, "front (x,y)")
     _view(pg, surf, font, x0 + 6 + VIEW + 6, 8, m, 2, 1, "side (z,y)")
     y = VIEW + 20
     if m.calibrating:
@@ -71,7 +77,87 @@ def draw_dev(pg, surf, font, inp, force, fps):
         surf.blit(font.render(r, True, C_BAD if r.startswith("pose") and miss > 20 else FG), (x0 + 8, y))
         y += 20
     y += 8
-    for r in ("green box: dead zone (no force)", "purple box: full force", "yellow dot: calibrated neutral", "red ring: wrist now",
-              "[D] panel  [V] view  [C] recalibrate", "[R] new cue  [Esc] quit"):
+    for r in ("green box: dead zone (no force)", "purple box: full force", "yellow dot: calibrated neutral", "red ring: wrist used (filtered)", "grey dot: raw wrist"):
         surf.blit(font.render(r, True, DIM), (x0 + 8, y))
         y += 18
+
+
+HOLD_KEYS = ("right", "left", "up", "down", "away", "toward", "lost")  # held for a time span; "lost" drops the tracking
+TAP_KEYS = ("reset", "recal", "cue")  # one-shot actions at a time
+
+
+class Script:
+    """Scripted avatar keys for headless regression shots: "right:1.5-2.5,up:3-4,lost:5-6,reset@7" (times in sim seconds)."""
+
+    def __init__(self, text: str):
+        self.holds, self.taps = [], []
+        for tok in filter(None, (t.strip() for t in text.split(","))):
+            if "@" in tok:
+                name, t = tok.split("@")
+                if name not in TAP_KEYS:
+                    raise ValueError(f"unknown tap {name!r}; use one of {TAP_KEYS}")
+                self.taps.append((float(t), name))
+            else:
+                name, span = tok.split(":")
+                if name not in HOLD_KEYS:
+                    raise ValueError(f"unknown key {name!r}; use one of {HOLD_KEYS}")
+                t0, t1 = span.split("-")
+                self.holds.append((name, float(t0), float(t1)))
+        self.taps.sort()
+        self._next = 0
+
+    def held(self, t: float) -> set[str]:
+        return {n for n, t0, t1 in self.holds if t0 <= t < t1}
+
+    def due(self, t: float) -> list[str]:
+        """Taps whose time has come, each returned once."""
+        out = []
+        while self._next < len(self.taps) and self.taps[self._next][0] <= t:
+            out.append(self.taps[self._next][1])
+            self._next += 1
+        return out
+
+
+class Feedback:
+    """Short-lived on-screen messages on named channels, expiring in simulation time."""
+
+    def __init__(self):
+        self._m = {}
+
+    def say(self, channel: str, text: str, t: float, colour=FG, dur: float = 2.0):
+        self._m[channel] = (text, colour, t + dur)
+
+    def get(self, channel: str, t: float):
+        m = self._m.get(channel)
+        return (m[0], m[1]) if m and t < m[2] else None
+
+
+def input_state(inp) -> str:
+    """'lost' (no body in view), 'calibrating', 'ok', or 'none' for inputs without a pose mapper."""
+    m = getattr(inp, "map", None)
+    if m is None:
+        return "none"
+    if m.n_seen > 0 and m.pose is None:
+        return "lost"
+    return "calibrating" if m.calibrating else "ok"
+
+
+def draw_banner(pg, surf, fonts, rect, title, sub="", colour=FG, progress=None):
+    """Large centred message over the scene rect, with an optional progress bar."""
+    big, small = fonts
+    tw, sw = big.size(title)[0], small.size(sub)[0] if sub else 0
+    w, h = max(tw, sw, 260) + 40, 62 + (26 if sub else 0) + (16 if progress is not None else 0)
+    r = pg.Rect(0, 0, w, h)
+    r.center = rect.center
+    box = pg.Surface(r.size, pg.SRCALPHA)
+    box.fill((10, 12, 15, 225))
+    surf.blit(box, r.topleft)
+    pg.draw.rect(surf, colour, r, 2)
+    surf.blit(big.render(title, True, colour), (r.centerx - tw // 2, r.y + 12))
+    y = r.y + 58
+    if sub:
+        surf.blit(small.render(sub, True, FG), (r.centerx - sw // 2, y))
+        y += 26
+    if progress is not None:
+        pg.draw.rect(surf, colour, (r.x + 20, y, int((w - 40) * progress), 8))
+        pg.draw.rect(surf, DIM, (r.x + 20, y, w - 40, 8), 1)
