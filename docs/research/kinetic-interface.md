@@ -33,7 +33,7 @@ m r″ = F − γ r′   in the cube [−1, 1]³, semi-implicit Euler at a fixed
 | ID | Experiment | Depends on | Hypothesis / observable | Status |
 | --- | --- | --- | --- | --- |
 | 7.1 (#5) | Interactive sandbox | none | Physics is stable and the feedback is readable. Observable: tests, rendered views, per-trial log. | milestone 1 built (this PR) |
-| 7.2 (#6) | Pose frontend, replayable log | none | A replayed pose log gives the same live view as the webcam. Observable: latency, missing-data rate. | proposed |
+| 7.2 (#6) | Pose frontend, replayable log | none | A replayed pose log gives the same view as the webcam. Observable: latency, missing-data rate. | first version built (7.2 section) |
 | 7.3 (#7) | Pose-to-field baseline | 7.1, 7.2 | A transparent mapping (dead zone, damping, calibration) makes the sphere controllable. Observable: latency, stability, target acquisition. | proposed |
 | 7.4 (#8) | Personalised learning | 7.3, Nicklas | History/dynamics predict the cue better than static pose on held-out trials. Observable: directional error, acquisition time, overshoot, unintended movement, uncertainty. | proposed, needs a human |
 | 7.5 (#9) | Later | 7.4 | Spatial fields, IMU/neural modalities, navigation semantics. | later |
@@ -60,3 +60,33 @@ Run it: `uv run python -m kineticcomputing.interface.sandbox` (window; arrows = 
 - With the well field the autopilot does not acquire cues within 3 s: the well pulls it back toward the centre. A property of this fixture, not a finding.
 - No OS mouse events, no camera, no learning.
 - Rendering is a hand-written pygame projection, adequate for 7.1; a different renderer may be needed later.
+
+## Pose frontend (7.2, [#6](https://github.com/EternalGoldenBraid/KineticComputing/issues/6))
+
+Laptop webcam → MediaPipe Pose Landmarker (lite, 33 landmarks, world coordinates in metres) → timestamped pose log → live view. A replayer re-emits a log on its recorded clock into the same view, so everything downstream can be tested without a camera or a person.
+
+- Code: `src/kineticcomputing/interface/pose.py` (log format, normalisation, replay, summary; no camera imports) and `capture.py` (camera, estimator, view). The camera libraries are an optional dependency group: `uv run --group camera ...`.
+- Live: `uv run --group camera python -m kineticcomputing.interface.capture --seconds 15 --out data/poses/run1.jsonl`. Replay: `... capture --replay data/poses/run1.jsonl`. The model file goes in `data/models/` (URL in the module docstring).
+- Privacy: camera frames are shown on screen only. The log holds landmark coordinates, visibility and latency, never images; `data/` is gitignored.
+- Missing data: a frame without a detection is logged with `lm: null` and kept as a gap, not interpolated.
+- Normalised pose: origin at the shoulder midpoint, unit = shoulder width, y up, z toward the camera. The shoulders rather than the hips because a laptop camera does not see the hips: in the first live runs hip visibility was about 0 while the shoulders were at 1.0. Missing when either shoulder has visibility below 0.5.
+
+First live measurements (one person, one laptop camera 0, one session, upper body in view):
+
+| Run | Frames | fps | Missing | Latency p50 / p95 |
+| --- | --- | --- | --- | --- |
+| 1 (8 s) | 135 | 17.6 | 9.6 % | 14 / 21 ms |
+| 2 (10 s) | 118 | 12.5 | 0 % | 15 / 20 ms |
+
+Latency here is estimator time per frame (capture to landmarks), not end-to-end camera-to-display. The frame rate is capped by the camera, the estimator and the on-screen view together and varied between runs; it was not tuned. Run 1 started before the user was in view, which is where its gaps come from. Two runs are an anecdote, not a benchmark.
+
+![Replay view, synthetic log](/kinetic-interface/pose-replay-synthetic.png)
+
+The image is the view driven by a synthetic log (a made-up figure), not a recording of a person.
+
+### Limits
+
+- The estimator is used as is; nothing here evaluates its accuracy.
+- Wrist visibility varied between runs (one wrist about 0.1 in run 2), so any later mapping should use confidence.
+- Synthetic-log tests cover the format, normalisation invariance, gaps and replay order (4 tests); the live path has no automated test.
+- The log carries no camera calibration, so depth (z) is the estimator's own scale.
