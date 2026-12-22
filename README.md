@@ -15,5 +15,5 @@ uv run --group camera kinetic-sandbox --preset pose     # webcam upper body
 uv run kinetic-sandbox --preset avatar                  # no camera, arrow keys; also --preset replay
 ```
 
-Explicit flags override a preset (`--preset hand --control push`). Panel values (gain, dead, full, mode, k, mirror) are
+`--camera` takes an index or a name substring (`--camera ir`). Explicit flags override a preset (`--preset hand --control push`). Panel values (gain, dead, full, mode, k, mirror) are
 remembered in `data/sandbox_settings.json` (gitignored); `?` in the window lists the keys.

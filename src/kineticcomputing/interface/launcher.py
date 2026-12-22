@@ -4,9 +4,12 @@ Presets set argparse defaults, so any explicit flag still wins. The last-used ga
 are stored in a gitignored JSON file and reloaded on the next run, unless the matching flag is given explicitly.
 """
 
-import glob
 import json
 from pathlib import Path
+
+import numpy as np
+
+from . import cameras as cams_mod
 
 SETTINGS = Path("data/sandbox_settings.json")
 SAVED = ("gain", "dead", "full", "mode", "k", "mirror")
@@ -20,10 +23,6 @@ PRESETS = {
                "no camera: arrow keys move a virtual wrist through the real mapper, attract"),
     "replay": ({"pose_replay": "scripted"}, "no camera: the built-in scripted motion, push"),
 }
-
-
-def cameras() -> list[int]:
-    return sorted(int(p[len("/dev/video"):]) for p in glob.glob("/dev/video*") if p[len("/dev/video"):].isdigit())
 
 
 def load(path: Path = SETTINGS) -> dict:
@@ -60,10 +59,20 @@ def collect(mapper, ctrl) -> dict:
 class Menu:
     """Start menu state: j/k select, h/l change the camera, Enter starts. Pure, so tests need no window."""
 
-    def __init__(self, cams=None):
+    def __init__(self, cams=None, preview=None):
         self.names, self.sel, self.done, self.quit = list(PRESETS), 0, False, False
-        self.cams = cameras() if cams is None else list(cams)
-        self.camera = self.cams[0] if self.cams else 0
+        self.cams = cams_mod.list_devices() if cams is None else list(cams)
+        self.pos = 0
+        self.preview = preview or cams_mod.Preview()
+        self._thumb = None
+
+    @property
+    def camera(self) -> int:
+        return self.cams[self.pos].index if self.cams else 0
+
+    @property
+    def uses_camera(self) -> bool:
+        return "live" in next(iter(PRESETS[self.choice][0]))
 
     def key(self, pg, e) -> None:
         if e.type != pg.KEYDOWN:
@@ -76,7 +85,7 @@ class Menu:
         elif e.key in (pg.K_l, pg.K_h, pg.K_RIGHT, pg.K_LEFT) or ch in ("h", "l"):
             if self.cams:
                 step = 1 if e.key in (pg.K_l, pg.K_RIGHT) or ch == "l" else -1
-                self.camera = self.cams[(self.cams.index(self.camera) + step) % len(self.cams)]
+                self.pos = (self.pos + step) % len(self.cams)
         elif e.key in (pg.K_RETURN, pg.K_KP_ENTER):
             self.done = True
         elif e.key in (pg.K_ESCAPE, pg.K_q):
@@ -97,9 +106,32 @@ class Menu:
                 pg.draw.rect(surf, (36, 44, 60), (30, y - 6, 900, 54), border_radius=6)
             surf.blit(big.render(("> " if on else "  ") + n, True, (255, 210, 70) if on else (200, 205, 215)), (40, y))
             surf.blit(font.render(PRESETS[n][1], True, (160, 170, 185)), (230, y + 8))
-        cam = f"camera device {self.camera}" if self.cams else "no camera device found (/dev/video*)"
-        surf.blit(font.render(cam + "   (used by hand and pose)", True, (110, 210, 150) if self.cams else (230, 120, 100)), (40, 420))
+        self.preview.show(self.cams[self.pos] if self.cams and self.uses_camera else None)
+        title = "camera (h / l)" if self.uses_camera else "camera (not used by this preset)"
+        surf.blit(font.render(title, True, (140, 150, 165)), (40, 400))
+        for i, d in enumerate(self.cams):
+            on = i == self.pos
+            surf.blit(font.render(("> " if on else "  ") + d.label, True, (110, 210, 150) if on else (150, 160, 175)), (40, 428 + 28 * i))
+        if not self.cams:
+            surf.blit(font.render("no capture device found", True, (230, 120, 100)), (40, 428))
+        self._draw_preview(pg, surf, font)
         surf.blit(font.render("Any flag you type still overrides a preset; panel values are remembered between runs.", True, (120, 130, 145)), (40, 660))
+
+
+    def _draw_preview(self, pg, surf, font) -> None:
+        box = pg.Rect(620, 400, 300, 225)
+        pg.draw.rect(surf, (24, 28, 36), box)
+        pg.draw.rect(surf, (60, 68, 84), box, 1)
+        rgb = self.preview.frame()
+        if rgb is not None:  # screen only, never saved
+            small = pg.transform.smoothscale(pg.surfarray.make_surface(np.ascontiguousarray(rgb.swapaxes(0, 1))), box.size)
+            self._thumb = small
+        if self._thumb is not None and self.preview.index is not None:
+            surf.blit(self._thumb, box)
+        else:
+            self._thumb = None
+            msg = self.preview.error or ("preview: highlight a camera preset" if not self.uses_camera else "no frame")
+            surf.blit(font.render(msg, True, (120, 130, 145)), (box.x + 10, box.y + 10))
 
 
 def start_menu():
@@ -119,5 +151,6 @@ def start_menu():
         menu.draw(pg, surf, fonts)
         pg.display.flip()
         clock.tick(30)
+    menu.preview.close()
     pg.quit()
     return None if menu.quit else (menu.choice, menu.camera)

@@ -469,7 +469,7 @@ def main(argv=None):
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
-    ap.add_argument("--camera", type=int, default=0, help="camera device index for --pose-live / --hand-live")
+    ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live: device index or a name substring (e.g. rgb, ir, integrated)")
     ap.add_argument("--control", choices=("push", "attract", "repel"), default="push",
                     help="push: hand offset is a force; attract/repel: hand offset places a target, F = -/+ k (r - target)")
     ap.add_argument("--k", type=float, default=4.0, help="stiffness for attract / repel")
@@ -486,6 +486,9 @@ def main(argv=None):
     if pre:
         ap.set_defaults(**launcher.PRESETS[pre][0])
     args = ap.parse_args(argv)
+    from . import cameras
+
+    args.camera = cameras.resolve(args.camera, [] if str(args.camera).isdigit() else cameras.list_devices())
     dests = {"--control": "mode", "--k": "k", "--no-mirror": "mirror"}
     args.explicit = {d for f, d in dests.items() if any(a == f or a.startswith(f + "=") for a in argv)}
     log, wall = run(args)

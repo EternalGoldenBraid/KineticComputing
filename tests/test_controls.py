@@ -171,14 +171,83 @@ def test_presets_override_and_saved_values_round_trip(tmp_path, monkeypatch):
     assert launcher.load(tmp_path / "missing.json") == {}
 
 
+class FakeCap:
+    def __init__(self, shape):
+        self.shape, self.released = shape, False
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        f = np.zeros(self.shape, np.uint8)
+        f[..., 0] = 200  # blue in BGR
+        return True, f
+
+    def release(self):
+        self.released = True
+
+
+def test_devices_skip_metadata_and_resolve_by_name():
+    from kineticcomputing.interface.cameras import Device, list_devices, resolve
+
+    table = {"/dev/video0": Device(0, "Integrated Camera", False), "/dev/video1": None,
+             "/dev/video2": Device(2, "Integrated Camera", True), "/dev/video3": None}
+    devs = list_devices(sorted(table), probe_fn=table.get)
+    assert [d.label for d in devs] == ["0 Integrated Camera (RGB)", "2 Integrated Camera (IR, grey)"]
+    assert resolve("2", []) == 2 and resolve("ir", devs) == 2 and resolve("RGB", devs) == 0
+    with pytest.raises(SystemExit):
+        resolve("integrated", devs)  # ambiguous
+    with pytest.raises(SystemExit):
+        resolve("nope", devs)
+
+
+def test_preview_opens_only_while_highlighted_and_greys_ir():
+    from kineticcomputing.interface.cameras import Device, Preview
+
+    opened = []
+    pv = Preview(open_fn=lambda i: opened.append(FakeCap((4, 6, 3))) or opened[-1])
+    rgb_dev, ir_dev = Device(0, "C", False), Device(2, "C", True)
+    pv.show(rgb_dev)
+    pv.show(rgb_dev)
+    assert len(opened) == 1
+    f = pv.frame()
+    assert f.shape == (4, 6, 3) and f[0, 0, 2] == 200 and f[0, 0, 0] == 0  # BGR -> RGB
+    pv.show(ir_dev)
+    assert opened[0].released and len(opened) == 2
+    g = pv.frame()
+    assert (g[..., 0] == g[..., 1]).all() and (g[..., 1] == g[..., 2]).all()  # grey
+    pv.show(None)
+    assert opened[1].released and pv.frame() is None
+
+
+class FakePreview:
+    index = None
+    error = ""
+
+    def show(self, d):
+        self.index = None if d is None else d.index
+
+    def frame(self):
+        return None
+
+    def close(self):
+        pass
+
+
 def test_start_menu_keys_select_camera_and_start():
+    from kineticcomputing.interface.cameras import Device
     from kineticcomputing.interface.launcher import PRESETS, Menu
 
-    m = Menu(cams=[0, 2])
+    m = Menu(cams=[Device(0, "A", False), Device(2, "A", True)], preview=FakePreview())
     for k, ch in ((pg.K_j, "j"), (pg.K_j, "j"), (pg.K_k, "k"), (pg.K_l, "l")):
         m.key(pg, key(k, ch))
     assert m.choice == list(PRESETS)[1] and m.camera == 2 and not m.done
     m.key(pg, key(pg.K_RETURN, "\r"))
     assert m.done
     pg.init()
-    m.draw(pg, pg.Surface((960, 720)), (pg.font.SysFont("dejavusans", 30), pg.font.SysFont("dejavusans", 18)))
+    surf = pg.Surface((960, 720))
+    m.draw(pg, surf, (pg.font.SysFont("dejavusans", 30), pg.font.SysFont("dejavusans", 18)))
+    assert m.preview.index == 2  # highlighted camera preset: previewing
+    m.sel = 2
+    m.draw(pg, surf, (pg.font.SysFont("dejavusans", 30), pg.font.SysFont("dejavusans", 18)))
+    assert m.preview.index is None  # avatar needs no camera
