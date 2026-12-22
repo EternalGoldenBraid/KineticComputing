@@ -6,17 +6,8 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-BG, FG, GRID = "#111418", "#e6e6e6", "#2a2f36"
-COLOUR = {  # one hex per condition, identical in every figure
-    "reference": "#e6e6e6",
-    "raw camera (interpolated)": "#ef5350",
-    "baseline: Savitzky-Golay": "#ffd54f",
-    "model: camera": "#9e9e9e",
-    "model: camera+bones": "#ffb74d",
-    "model: camera+IMU": "#ba68c8",
-    "model: camera+IMU+bones": "#4fc3f7",
-    "control: camera+IMU(shifted)+bones": "#8d6e63",
-}
+from ..palette import BG, COLOUR, FG, GRID
+
 OCCLUSION = [(50, 85, "arms occluded"), (120, 155, "legs occluded")]
 SHADE = "rgba(255,255,255,0.07)"
 FPS = 30
