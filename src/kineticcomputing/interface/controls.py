@@ -14,7 +14,7 @@ HELP = [
     ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue"), ("P", "pause")]),
     ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton, used nodes, raw vs filtered)"),
-              ("D", "dev panel on / off"), ("C", "recalibrate: hold the hand at rest")]),
+              ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
     ("Control mode", [("mode push", "hand offset pushes the sphere (default)"), ("mode attract", "hand offset places a target, F = -k (r - target)"),
                       ("mode repel", "the same, sign flipped")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),

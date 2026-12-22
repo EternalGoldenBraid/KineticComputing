@@ -251,3 +251,35 @@ def test_start_menu_keys_select_camera_and_start():
     m.sel = 2
     m.draw(pg, surf, (pg.font.SysFont("dejavusans", 30), pg.font.SysFont("dejavusans", 18)))
     assert m.preview.index is None  # avatar needs no camera
+
+
+@pytest.mark.parametrize("win,canvas", [((960, 600), (1152, 720)), ((1920, 1080), (1280, 720)), ((2560, 1440), (1280, 720)),
+                                        ((3440, 1440), (1512, 720)), ((800, 900), (900, 720))])
+def test_canvas_follows_window_aspect_within_limits(win, canvas):
+    from kineticcomputing.interface.display import canvas_size
+
+    assert canvas_size(win) == canvas
+    assert canvas_size(win, fixed=(960, 720)) == (960, 720)
+
+
+def test_display_resize_clamps_and_scales_to_the_window():
+    from kineticcomputing.interface.display import MIN_WINDOW, Display
+
+    pg.init()
+    d = Display(pg, (960, 720))
+    assert d.handle(pg.event.Event(pg.VIDEORESIZE, w=1920, h=1080, size=(1920, 1080)))
+    assert d.canvas.get_size() == (1280, 720) and pg.display.get_surface().get_size() == (1920, 1080)
+    d.canvas.fill((255, 0, 0))
+    d.present()
+    assert pg.display.get_surface().get_at((960, 540))[:3] == (255, 0, 0)  # canvas fills the 16:9 window
+    d.handle(pg.event.Event(pg.VIDEORESIZE, w=200, h=100, size=(200, 100)))
+    assert pg.display.get_surface().get_size() == MIN_WINDOW
+
+
+@pytest.mark.parametrize("size", ["960x600", "1920x1080"])
+def test_sandbox_renders_at_window_sizes(tmp_path, size):
+    from kineticcomputing.interface import sandbox
+
+    sandbox.main(["--preset", "avatar", "--headless", "--size", size, "--seconds", "0.5", "--shots", "0.4", "--out", str(tmp_path)])
+    img = pg.image.load(str(next(tmp_path.glob("*.png"))))
+    assert img.get_size() == tuple(int(v) for v in size.split("x"))

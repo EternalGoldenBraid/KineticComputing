@@ -270,8 +270,10 @@ def run(args):
     from .graphview import draw_graph
 
     pg.init()
-    size = (960, 720)
-    screen = pg.display.set_mode(size)
+    from .display import Display
+
+    disp = Display(pg, tuple(args.size))
+    screen = disp.canvas
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     view = {"overlay": args.overlay or args.pose_live or args.hand_live, "graph": bool(getattr(args, "graph", False))}
@@ -345,6 +347,9 @@ def run(args):
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph"}
     while running:
         for e in pg.event.get():
+            if disp.handle(e):
+                screen = disp.canvas
+                continue
             if panel.handle(pg, e):
                 continue
             if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
@@ -384,6 +389,7 @@ def run(args):
             trail = []
         frame = getattr(inp, "frame", None)
         use_ov = view["overlay"]
+        size = screen.get_size()
         rect = scene_rect(pg, size, dev)
         cam = OverlayCamera(rect.size) if use_ov else Camera(rect.size, dist=4.0)
         mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
@@ -432,11 +438,11 @@ def run(args):
             draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font)
         if panel.help:
             draw_help(pg, screen, fonts, screen.get_rect())
-        pg.display.flip()
+        disp.present()
         if args.headless:
             for ts in args.shots:
                 if ts not in shots and sphere.t >= ts:
-                    pg.image.save(screen, str(out / f"sandbox_{ts:04.1f}s.png"))
+                    pg.image.save(pg.display.get_surface(), str(out / f"sandbox_{ts:04.1f}s.png"))
                     shots.append(ts)
             if sphere.t >= args.seconds:
                 running = False
@@ -473,6 +479,8 @@ def main(argv=None):
     ap.add_argument("--control", choices=("push", "attract", "repel"), default="push",
                     help="push: hand offset is a force; attract/repel: hand offset places a target, F = -/+ k (r - target)")
     ap.add_argument("--k", type=float, default=4.0, help="stiffness for attract / repel")
+    ap.add_argument("--size", type=lambda v: [int(x) for x in v.lower().split("x")], default=[960, 720], metavar="WxH",
+                    help="initial window size; the window is resizable, F11 toggles fullscreen")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

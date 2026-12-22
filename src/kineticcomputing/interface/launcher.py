@@ -139,17 +139,20 @@ def start_menu():
     import pygame as pg
 
     pg.init()
-    surf = pg.display.set_mode((960, 720))
-    pg.display.set_caption("kinetic sandbox")
+    from .display import Display
+
+    disp = Display(pg, (960, 720), fixed=(960, 720))
+    surf = disp.canvas
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     menu, clock = Menu(), pg.time.Clock()
     while not (menu.done or menu.quit):
         for e in pg.event.get():
             if e.type == pg.QUIT:
                 menu.quit = True
+            disp.handle(e)
             menu.key(pg, e)
         menu.draw(pg, surf, fonts)
-        pg.display.flip()
+        disp.present()
         clock.tick(30)
     menu.preview.close()
     pg.quit()
