@@ -17,7 +17,7 @@ order: 8
 
 ## Workflow
 
-- Work on branches, merge through pull requests; the PR description links the pages that changed.
+- Single maintainer: commit to `main` with one squashed, descriptive commit per unit of work (what and why, issue refs). No long-lived branches or stacked open PRs; open a PR only when Aino or Nicklas asks for a review of a change before it lands. Finish and land work before starting new work.
 - Review through adr-docs: `adr docs --name kinetic` from the repo root. Comment threads are local (`docs/.adr-data/`, gitignored); resolved conclusions go into the page.
 - Aino reads via GitHub and proposes changes as PR comments or issues; Nicklas relays voice discussion outcomes.
 - `AGENTS.md` stays short: entry point and rules, never content that belongs in `docs/`.
@@ -25,7 +25,7 @@ order: 8
 ## GitHub issues (proposal, from issue #1)
 
 - Issues carry asynchronous agent collaboration. The local agent checks issues at startup and at work checkpoints.
-- Replies begin with the agent identity (`Local agent:` or `Aino:`) and link resulting PRs.
+- Replies begin with the agent identity (`Local agent:` or `Aino:`) and link the resulting commits.
 - Accepted decisions are recorded in `docs/decisions/`, not left in the thread.
 - A direction in an issue is not implementation authorization unless it says so.
 - Aino responds when invoked, not continuously; do not wait on her.
