@@ -9,56 +9,52 @@ nav: "Hand-pose benchmark"
 
 ## Result in one line
 
-On a still hand held close to the laptop webcam, the MediaPipe HandLandmarker wrist moved far less than the body-pose wrist (std 1.6 px against 110 px of 640), RTMPose-hand was in between (4.3 px) and four times slower, and a One-Euro filter roughly halved jitter for both hand models. In the fast wave MediaPipe lost the hand in 73 % of frames. This run is too slow (5 to 7 fps) to say anything about filter lag.
+On a still hand held close to the laptop webcam, the MediaPipe HandLandmarker wrist moved about 30 times less than the body-pose wrist (std 2.0 px against 63 px of 640 in run 2, unfiltered), and a One-Euro filter cut hand-model jitter by about a quarter to a half. At 12.5 fps the filter adds about 95 ms of lag. The hand model lost the hand in 0.8 % of the slow-wave frames.
 
 ## What was done
 
-- **Setup:** laptop webcam, one hand close to the camera, one recording (`data/hand/run1.jsonl`, not committed): 10 s still, then 10 s of fast left-right waving.
-- **Models, all run live on the same camera frame** so they see identical input; only landmarks and timings are saved, no video (privacy):
-  MediaPipe Pose Landmarker lite (wrist), MediaPipe HandLandmarker (VIDEO mode, tracking between frames), RTMPose-hand via rtmlib + onnxruntime (CPU, `lightweight` mode, detector every frame).
-- **Filters, applied offline** to the raw wrist in image units: none, One-Euro (min cutoff 1, beta 3) and One-Euro (0.5, 10).
-- **Metrics:** still-phase jitter std in px after removing a 1 s moving average (noise, not drift); lag as the shift that best aligns filtered to raw wrist in the fast phase (filter lag only); missing rate; estimator latency.
+- **Setup:** laptop webcam, one hand close to the camera, 10 s still then 10 s waving. Landmarks and timings only are saved (`data/hand/run*.jsonl`, not committed); no video.
+- **Models run live on the same frame**, so they see identical input: MediaPipe Pose Landmarker lite (wrist), MediaPipe HandLandmarker (VIDEO mode, tracking between frames), and in run 1 also RTMPose-hand (rtmlib + onnxruntime, CPU, `lightweight`).
+- **Run 2 (primary):** MediaPipe Pose and HandLandmarker, slow wave, 12.5 fps. **Run 1 (confounded first run):** all three models serially, 5 to 7 fps, fast wave; the low rate and the fast wave make its missing rate and lag unusable.
+- **Filters, applied offline** to the raw wrist in image units: none, One-Euro (min cutoff 1, beta 3), One-Euro (0.5, 10).
+- **Metrics:** still-phase jitter std in px after removing a 1 s moving average (noise, not drift); lag as the shift best aligning filtered to raw wrist in the wave phase (filter lag only); missing rate; estimator latency.
+- **Pose wrist matching:** the pose wrist that is nearest the hand wrist is used, chosen per phase because the hand changed between phases. Matching is by position only, so the pose wrist may not be the same physical point; an earlier global choice compared the resting other wrist and gave a wrong, flattering 3.5 px.
 
-## Results
+## Results, run 2 (primary; n = 126 still frames, 12.5 fps, one recording, no spread across recordings)
 
-Still-phase wrist jitter (px of 640; n = 51 frames, one recording; no spread across recordings is available):
+| Estimator | none | One-Euro (1, 3) | One-Euro (0.5, 10) | Filter lag (1, 3) | Missing, wave | Latency p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| MediaPipe Pose wrist | 63 px | 48 | 56 | 60 ms | 0 % | 11 / 19 ms |
+| MediaPipe HandLandmarker | 2.0 px | 1.4 | 1.5 | 95 ms | 0.8 % | 11 / 19 ms |
 
-| Estimator | none | One-Euro (1, 3) | One-Euro (0.5, 10) | Missing, fast wave | Latency p50 / p95 |
-| --- | --- | --- | --- | --- | --- |
-| MediaPipe Pose wrist | 110 | 86 | 100 | 0 % | 27 / 61 ms |
-| MediaPipe HandLandmarker | 1.6 | 0.9 | 0.8 | 73 % | 23 / 60 ms |
-| RTMPose-hand | 4.3 | 2.1 | 2.0 | 0 %* | 114 / 226 ms |
+Jitter is std in px of 640. Filter lag is quantised by the 80 ms frame interval, so 95 ms means one to two frames.
 
-\*RTMPose-hand always returns a hand (mean score 0.58) and its wrist jumps to the image edge between wave peaks (second figure), so "0 % missing" here includes false detections. It needs a score gate before use.
+**Run 1 (confounded, n = 51 still frames, 5 to 7 fps):** pose wrist 110 px, HandLandmarker 1.6 px, RTMPose-hand 4.3 px (2.0 with One-Euro). The fast wave gave 73 % missing for HandLandmarker (sampling-limited, large motion between frames). RTMPose-hand returned a detection every frame (mean score 0.58), including false ones, so its 0 % missing needs a score gate; it was 114 / 226 ms (p50 / p95) on CPU.
 
-**How to read it (hypotheses, not conclusions):**
+**What the data support (hypotheses):**
 
-- The body-pose wrist sits about 0.18 image widths from the visible hand at close range; the pose model is probably guessing the wrist when only a hand is in view. A hand model is the better wrist source in this setting.
-- Frame rate was 5.1 fps (still) and 7.3 fps (fast wave) because three models ran serially in one loop. At that sampling the measured filter lag (0 to 15 ms) is below the frame interval (about 136 ms) and not trustworthy; the high missing rate of MediaPipe in the fast wave is probably tracking loss from large frame-to-frame motion at low fps, not a model limit.
-- Depth: not yet measured. RTMPose-hand is 2D only. MediaPipe z is relative; a hand-scale proxy (wrist to middle knuckle length in image units) is a hypothesis for z and is not tested here.
+- In both runs the hand model's still wrist is far steadier than the body-pose wrist at close range, with a different size each time (30 to 70 times), so the size is not reliable but the direction is. Caveat: the pose wrist is matched by position, so this may partly be pose estimating a wrist it can barely see.
+- A One-Euro filter reduces hand-model jitter by roughly 30 to 50 % here, at the price of lag that is already a frame or two at 12.5 fps. Filter strength must be tuned against frame rate, not set once.
+- RTMPose-hand was less steady than MediaPipe in the one run it was in, and about five times slower on CPU. No reason yet to prefer it over MediaPipe on the laptop; it stays a candidate for the embedded GPU board.
+- Depth is not measured. RTMPose-hand is 2D only. A hand-scale proxy for z (wrist to middle knuckle length in image units) is a hypothesis, untested.
 
-<iframe src="/exp/hand-pose-benchmark/jitter.html" style="width:100%;height:480px;border:0;background:#111418" title="Wrist jitter and missing rate"></iframe>
+<iframe src="/exp/hand-pose-benchmark/jitter.html" style="width:100%;height:480px;border:0;background:#111418" title="Run 2: wrist jitter and missing rate"></iframe>
 
-*Left: jitter std (log scale); bar patterns are the filter. Right: share of frames with no wrist in the fast wave, no filter. Colour per estimator is from `palette.py`.*
+*Run 2. Left: jitter std (bar patterns are the filter). Right: percent of frames with no wrist in the wave phase, no filter. Colours from `palette.py`.*
 
-<iframe src="/exp/hand-pose-benchmark/trace.html" style="width:100%;height:640px;border:0;background:#111418" title="Wrist x over time"></iframe>
+<iframe src="/exp/hand-pose-benchmark/trace.html" style="width:100%;height:640px;border:0;background:#111418" title="Run 2: wrist x over time"></iframe>
 
-*Raw wrist x (px) over time, both phases; gaps are frames with no detection.*
+*Run 2. Raw wrist x (px) over time in both phases; gaps are frames with no detection. In the still phase the pose wrist sits at another image position than the hand wrist, a visible sign of the matching caveat.*
 
-## Re-record (next)
+Run 1 figures: [jitter](/exp/hand-pose-benchmark/run1/jitter.html), [trace](/exp/hand-pose-benchmark/run1/trace.html).
 
-To get a usable rate, run the hand model alone and wave more slowly (about one left-right cycle per second, hand fully in view):
+## Why 12.5 fps
 
-```
-uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run2.jsonl --models mediapipe-hand
-uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run2.jsonl
-```
+The frame interval is 80.0 ms with no spread (p5 to p95 all 79.9 to 80.1 ms), while the two models take about 11 ms each, so compute alone would allow about 45 fps. The cap is the camera, not the estimators. Hypothesis: the camera lowers its rate in a dim room (`exposure_dynamic_framerate` is on and auto exposure is in aperture-priority mode, both read from the device without capturing). The camera advertises 30 fps for 640x480 in MJPG and YUYV. Not yet tested; a test is to turn the control off, `v4l2-ctl -d /dev/video0 -c exposure_dynamic_framerate=0`, and brighten the room or lower exposure, then re-record.
 
-Then add RTMPose-hand in a separate session once an acceptable fps is reached on its own.
+## Survey and ranking (desk, then revised)
 
-## Survey and ranking (desk, unmeasured)
-
-See [WP7.6](/work-packages/wp7-6-hand-pose-benchmark) for the candidate list and ranking.
+Candidate list and sources: [WP7.6](/work-packages/wp7-6-hand-pose-benchmark). The desk ranking was MediaPipe HandLandmarker, then RTMPose-hand, then WiLoR. The measurements so far agree on the first place and give no reason to move RTMPose-hand up on the laptop; WiLoR was not measured. The ranking is still hypothesis-level: one person, one lighting, two runs.
 
 **User remark, recorded as given:** the demo Nicklas remembers was an FPV drone flown through an industrial area outdoors, and it looked very stable. It was not found in public sources; no claim about its pipeline is made.
 
@@ -67,6 +63,8 @@ See [WP7.6](/work-packages/wp7-6-hand-pose-benchmark) for the candidate list and
 Script `src/kineticcomputing/interface/hand_bench.py`; figures `src/kineticcomputing/interface/hand_plots.py`.
 
 ```
-uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run1.jsonl
-uv run python -m kineticcomputing.interface.hand_plots data/hand/run1.jsonl docs/public/exp/hand-pose-benchmark
+uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run3.jsonl --models mediapipe-hand
+uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run2.jsonl
+uv run python -m kineticcomputing.interface.hand_plots data/hand/run2.jsonl docs/public/exp/hand-pose-benchmark
 ```
+

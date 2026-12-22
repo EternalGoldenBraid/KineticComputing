@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ..palette import BG, COLOUR, FG, GRID
-from .hand_bench import FILTERS, _pose_side, _xy, analyse
+from .hand_bench import FILTERS, _xy, analyse
 
 LABEL = {"pose": "wrist: MediaPipe Pose", "mediapipe-hand": "wrist: MediaPipe HandLandmarker",
          "rtmpose-hand": "wrist: RTMPose-hand"}
@@ -36,7 +36,7 @@ def build(path: Path, out: Path):
     models, width = ["pose", *header["models"]], header["width_px"]
 
     fig = make_subplots(rows=1, cols=2, subplot_titles=(
-        "Still wrist: jitter std (px, log scale; lower is steadier)", "Fast wave: frames with no wrist (%)"))
+        "Still wrist: jitter std (px; lower is steadier)", "Fast wave: frames with no wrist (%)"))
     for fname in FILTERS:
         fig.add_bar(x=[LABEL[m] for m in models], y=[res["results"][f"{m}|{fname}"]["jitter_std_px"] for m in models],
                     name=fname, marker=dict(color=[COLOUR[LABEL[m]] for m in models], pattern_shape=PATTERN[fname],
@@ -46,7 +46,10 @@ def build(path: Path, out: Path):
                 y=[100 * res["results"][f"{m}|none"]["missing_rate_move"] for m in models],
                 marker=dict(color=[COLOUR[LABEL[m]] for m in models]),
                 hovertemplate="%{x}: %{y:.0f}%<extra></extra>", row=1, col=2)
-    fig.update_yaxes(type="log", row=1, col=1)
+    jit = [res["results"][f"{m}|{f}"]["jitter_std_px"] for m in models for f in FILTERS]
+    if max(jit) / min(jit) > 20:  # bars on a log axis start at the axis minimum, so use it only for wide ranges
+        fig.update_yaxes(type="log", row=1, col=1)
+    fig.update_yaxes(rangemode="tozero", row=1, col=2)
     _style(fig, 460)
     fig.write_html(out / "jitter.html", include_plotlyjs="directory", full_html=True)
 
@@ -57,7 +60,7 @@ def build(path: Path, out: Path):
         pr = [r for r in rows if r["phase"] == phase]
         t = np.array([r["t"] for r in pr])
         for m in models:
-            x = _xy(pr, m, side)[:, 0] * width
+            x = _xy(pr, m, side[phase])[:, 0] * width
             fig.add_scatter(x=t - t[0], y=x, mode="lines+markers", name=LABEL[m], showlegend=k == 1,
                             line=dict(color=COLOUR[LABEL[m]], width=1.5), marker=dict(size=4),
                             connectgaps=False, row=k, col=1)

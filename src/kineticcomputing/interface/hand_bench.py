@@ -127,7 +127,9 @@ def analyse(path: Path):
         header = json.loads(f.readline())
         rows = [json.loads(line) for line in f]
     models = header.get("models", ["mediapipe-hand"])
-    width, side = header["width_px"], _pose_side(rows, models[0])
+    # the hand may differ between phases, so the matching pose wrist is chosen per phase
+    width = header["width_px"]
+    side = {ph: _pose_side([r for r in rows if r["phase"] == ph], models[0]) for ph in ("still", "move")}
     out = {"header": header, "pose_side": side, "results": {}}
     for source in ["pose", *models]:
         for fname, cfg in FILTERS.items():
@@ -135,7 +137,7 @@ def analyse(path: Path):
             for phase in ("still", "move"):
                 pr = [r for r in rows if r["phase"] == phase]
                 t = np.array([r["t"] for r in pr])
-                xy = _xy(pr, source, side) * width
+                xy = _xy(pr, source, side[phase]) * width
                 filt = _filter(xy / width, t, cfg) * width  # filter in width-normalised units, as live
                 res[phase] = (t, xy, filt, pr)
             t, xy, filt, pr = res["still"]
@@ -174,7 +176,7 @@ def main():
         record(args.out, args.still, args.move, args.camera, args.models.split(","))
         return
     out = analyse(args.path)
-    print(f"pose wrist side index {out['pose_side']}")
+    print(f"pose wrist side per phase {out['pose_side']}")
     for k, v in out["results"].items():
         print(f"{k:24s} " + "  ".join(f"{m}={x:.3g}" for m, x in v.items()))
     if args.json:
