@@ -8,6 +8,7 @@ Axes follow the normalised pose: x right of the image, y up, z toward the camera
 """
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -25,6 +26,7 @@ class PoseToForce:
     calib_frames: int = 20
     wrist: int = R_WRIST
     mirror: bool = False
+    normalise_fn: Callable = normalise  # frame -> (N, 3) normalised pose or None; swap for hand input
     neutral: np.ndarray | None = None
     smoother: OneEuro | None = field(default_factory=OneEuro)  # on the wrist position, before the dead zone; None disables
     _buf: list = field(default_factory=list)
@@ -38,6 +40,12 @@ class PoseToForce:
     def recalibrate(self):
         self.neutral, self._buf = None, []
 
+    def reanchor(self):
+        """Call when the normaliser's anchor changes (e.g. pose -> hand model)."""
+        self.recalibrate()
+        if self.smoother is not None:
+            self.smoother.reset()
+
     @property
     def calib_progress(self) -> float:
         return 1.0 if self.neutral is not None else len(self._buf) / self.calib_frames
@@ -47,7 +55,7 @@ class PoseToForce:
         return self.neutral is None
 
     def update(self, frame: PoseFrame) -> np.ndarray:
-        p = normalise(frame)
+        p = self.normalise_fn(frame)
         self.pose = p
         self.n_seen += 1
         self.n_missing += p is None

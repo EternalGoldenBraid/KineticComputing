@@ -55,3 +55,12 @@ def test_one_euro_cuts_jitter_on_a_still_wrist_and_follows_a_fast_move():
     f = OneEuro()
     out = [f(np.array([min(k * dt * 2.0, 1.0), 0, 0]), k * dt)[0] for k in range(60)]  # ramp 2 widths/s, then hold
     assert out[-1] > 0.95 and out[20] > 0.8 * min(20 * dt * 2.0, 1.0)  # little lag while moving
+
+
+def test_normalise_fn_hook_and_reanchor():
+    m = PoseToForce(normalise_fn=lambda f: None, calib_frames=2)
+    m.update(PoseFrame(0.0, None, None))
+    assert m.pose is None and m.n_missing == 1
+    m.neutral = np.ones(3)
+    m.reanchor()
+    assert m.neutral is None
