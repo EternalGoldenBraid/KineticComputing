@@ -49,11 +49,11 @@ class _Bgr:
         return getattr(self._cap, name)
 
 
-def record(out: Path, still: float, move: float, camera: int, models: list[str]):
+def record(out: Path, still: float, move: float, camera: int, models: list[str], max_hands: int = 1):
     from .capture import LiveCamera
-    from .hand import MODELS
+    from .hand import MODELS, HandFrame
 
-    cam, hands = LiveCamera(camera), {m: MODELS[m]() for m in models}
+    cam, hands = LiveCamera(camera), {m: MODELS[m](max_hands) for m in models}
     cam._cap = _Bgr(cam._cap)
     width = cam._cap.get(3)
     fourcc = int(cam._cap.get(cv2.CAP_PROP_FOURCC)).to_bytes(4, "little").decode("ascii", "replace")
@@ -77,11 +77,17 @@ def record(out: Path, still: float, move: float, camera: int, models: list[str])
                 "latency_ms": round(pf.latency_ms, 2),
                 "wrists": None if pose_img is None else [pose_img[i] for i in POSE_WRISTS]}}
             for name, hand in hands.items():  # every model sees the same frame; no frame is stored
-                hf = hand.detect(img, pf.t)
+                found = hand.detect_all(img, pf.t)
+                hf = found[0] if found else HandFrame(pf.t, None, None, 0.0)
+                if found:
+                    hf.latency_ms = found[0].latency_ms
                 row[name] = {"latency_ms": round(hf.latency_ms, 2),
                              "wrist": None if hf.img is None else hf.img[0].tolist(),
                              "img21": None if hf.img is None else np.round(hf.img, 5).tolist(),
                              "score": None if hf.vis is None else float(hf.vis[0])}
+                if max_hands > 1:  # every hand; the keys above stay the lowest-id hand for `analyse`
+                    row[name]["hands"] = [{"track_id": h.track_id, "handedness": h.handedness,
+                                           "score": h.score, "img21": np.round(h.img, 5).tolist()} for h in found]
             rows.append(row)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     with Path(out).open("w") as f:
@@ -197,13 +203,14 @@ def main():
     r.add_argument("--move", type=float, default=10.0)
     r.add_argument("--device", "--camera", dest="camera", type=int, default=0,
                    help="V4L2 index; 0 = RGB, 2 = IR on this laptop")
+    r.add_argument("--hands", type=int, default=1, help="max hands per model; >1 adds a per-frame `hands` list")
     r.add_argument("--models", default="mediapipe-hand", help="comma list from: mediapipe-hand, rtmpose-hand")
     a = sub.add_parser("analyse")
     a.add_argument("path", type=Path)
     a.add_argument("--json", type=Path)
     args = ap.parse_args()
     if args.cmd == "record":
-        record(args.out, args.still, args.move, args.camera, args.models.split(","))
+        record(args.out, args.still, args.move, args.camera, args.models.split(","), args.hands)
         return
     out = analyse(args.path)
     print(f"pose wrist side per phase {out['pose_side']}")
