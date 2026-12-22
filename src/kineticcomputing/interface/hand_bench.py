@@ -60,6 +60,7 @@ def record(out: Path, still: float, move: float, camera: int, models: list[str])
                 hf = hand.detect(img, pf.t)
                 row[name] = {"latency_ms": round(hf.latency_ms, 2),
                              "wrist": None if hf.img is None else hf.img[0].tolist(),
+                             "img21": None if hf.img is None else np.round(hf.img, 5).tolist(),
                              "score": None if hf.vis is None else float(hf.vis[0])}
             rows.append(row)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
