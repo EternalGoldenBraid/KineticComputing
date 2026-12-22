@@ -283,3 +283,66 @@ def test_sandbox_renders_at_window_sizes(tmp_path, size):
     sandbox.main(["--preset", "avatar", "--headless", "--size", size, "--seconds", "0.5", "--shots", "0.4", "--out", str(tmp_path)])
     img = pg.image.load(str(next(tmp_path.glob("*.png"))))
     assert img.get_size() == tuple(int(v) for v in size.split("x"))
+
+
+def _flux_run(script, seconds, mode="flux"):
+    from kineticcomputing.interface.devpanel import Script
+
+    pg.init()
+    inp = AvatarInput(pg, mirror_default(), script=Script(script))
+    c = Control(mode=mode)
+    dt, t, out = 1 / 120, 0.0, []
+    while t < seconds:
+        u = inp.sample(None, None, t)
+        c.flux.tick(inp.map, dt, inp.graph[1])
+        out.append((t, c.apply(u, np.zeros(3), inp.map, True)[0].copy()))
+        t += dt
+    return out, c
+
+
+def mirror_default():
+    return PoseToForce(mirror=True)
+
+
+def test_flux_lift_gives_upward_momentum_that_decays_after_the_motion():
+    out, c = _flux_run("lift:1.0-2.0", 7.0)
+    peak = max(p[1] for t, p in out if t < 3.0)
+    assert peak > 1.0 and all(abs(p[0]) < 1e-6 and abs(p[2]) < 1e-6 for _, p in out)
+    assert min(p[1] for t, p in out) > -0.1  # never pushes down while raising
+    assert out[-1][1][1] < 0.02 * peak  # decayed with tau_s once the hands stop
+
+
+def test_flux_opposite_motions_cancel_and_stillness_gives_nothing():
+    out, _ = _flux_run("lift:1.0-2.0,lower:3.0-4.0", 4.0)
+    assert min(p[1] for t, p in out if t > 3.1) < -1.0  # lowering pushes down
+    still, _ = _flux_run("", 3.0)
+    assert max(abs(p).max() for _, p in still) == 0.0
+
+
+def test_flux_cancels_opposite_node_velocities_and_ignores_hidden_nodes():
+    from kineticcomputing.interface.controlmode import Flux
+
+    f = Flux()
+    pose = np.zeros((4, 3))
+    f.observe(pose, 0.0)
+    moved = pose.copy()
+    moved[0, 1], moved[1, 1] = 0.2, -0.2  # one node up, one down
+    f.observe(moved, 0.1)
+    assert np.allclose(f.v_mean, 0)
+    g = Flux()
+    g.observe(pose, 0.0, vis=[1, 1, 1, 0])
+    moved = pose.copy()
+    moved[3, 1] = 5.0  # only the hidden node moves
+    g.observe(moved, 0.1, vis=[1, 1, 1, 0])
+    assert np.allclose(g.v_mean, 0)
+
+
+def test_flux_params_appear_only_in_flux_mode(setup):
+    m, state, _, _ = setup
+    c = Control()
+    p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, control=c), {})
+    names = lambda: [x.name for x in p.shown]
+    assert "kappa" not in names() and "k" not in names()
+    p.cmd = "set mode flux"
+    p.handle(pg, key(pg.K_RETURN, "\r"))
+    assert c.mode == "flux" and "kappa" in names() and "tau_s" in names() and "k" not in names()

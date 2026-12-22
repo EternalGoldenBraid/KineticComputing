@@ -153,6 +153,10 @@ class LivePoseInput:
         self._cam.close()
 
 
+ARM_NODES = np.arange(13, 23)  # elbows, wrists and the hand points of the pose33 layout
+ARM_WEIGHT = np.array([0.5, 0.5] + [1.0] * 8)
+
+
 class AvatarInput:
     """Virtual body for testing without a camera: keys move a virtual right wrist; the pose goes through the real mapper.
 
@@ -160,6 +164,8 @@ class AvatarInput:
     so the dead zone, calibration and smoothing are exercised exactly as with a real estimator.
     """
 
+    LIFT_TIME = 1.0  # seconds for a full raise
+    LIFT_HEIGHT = 1.2  # shoulder widths the hands rise at lift = 1; elbows rise half as far
     REACH = 0.6  # shoulder widths of wrist travel at full key deflection
 
     def __init__(self, pygame, mapper: PoseToForce | None = None, fps: float = 30.0, script=None):
@@ -168,8 +174,9 @@ class AvatarInput:
         self.pg, self.map, self.fps = pygame, mapper or PoseToForce(), fps
         self.base = synthetic_log(seconds=1, fps=fps, seed=0)[0].lm.copy()
         self.base[R_WRIST] = [-0.3, -0.45, -0.05]  # rest: hand at shoulder height
-        self.f, self._t, self.offset = np.zeros(3), -1.0, np.zeros(3)
+        self.f, self._t, self._lt, self.offset = np.zeros(3), -1.0, None, np.zeros(3)
         self.graph = (None, None)
+        self.lift = 0.0  # both hands raised, 0..1: W / S ramp it, so the whole arms move (WP7.13 flux demo)
         self.script, self.lost = script, False  # script: devpanel.Script driving the keys; X (held) hides the body
 
     def sample(self, sphere, trial, t):
@@ -178,16 +185,22 @@ class AvatarInput:
             h = self.script.held(t)
             d = np.array([("right" in h) - ("left" in h), ("up" in h) - ("down" in h), ("toward" in h) - ("away" in h)], float)
             self.lost = "lost" in h
+            ramp = ("lift" in h) - ("lower" in h)
         else:
             k = pg.key.get_pressed()
             d = np.array([k[pg.K_RIGHT] - k[pg.K_LEFT], k[pg.K_UP] - k[pg.K_DOWN], k[pg.K_e] - k[pg.K_q]], float)
             self.lost = bool(k[pg.K_x])
+            ramp = k[pg.K_w] - k[pg.K_s]
+        if self._lt is not None:
+            self.lift = float(np.clip(self.lift + ramp * (t - self._lt) / self.LIFT_TIME, 0.0, 1.0))
+        self._lt = t
         self.offset = self.REACH * d
         if t - self._t >= 1 / self.fps:
             self._t = t
             lm = self.base.copy()
             sx = -1.0 if self.map.mirror else 1.0  # mirrored mapper: arrow right = wrist to image left = sphere right
             lm[R_WRIST] += 0.4 * self.offset * np.array([sx, -1.0, -1.0])  # shoulder width 0.4 m, estimator axes
+            lm[ARM_NODES, 1] -= 0.4 * self.LIFT_HEIGHT * self.lift * ARM_WEIGHT  # estimator y is down
             vis = np.full(len(lm), 0.0 if self.lost else 0.95)
             self.f = self.map.update(PoseFrame(t, lm, vis, 0.0))
             self.graph = (pseudo_image(lm), vis)

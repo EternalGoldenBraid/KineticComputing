@@ -83,3 +83,17 @@ def draw_graph(pg, surf, inp, font):
         pg.draw.circle(surf, C_FILT, f, 10, 2)
     surf.blit(font.render(f"graph: {'hand21' if hand else 'pose33'}   big nodes = used by the mapper", True, (230, 230, 230)), (10, 8))
     surf.blit(font.render("grey dot raw wrist   red ring filtered wrist   green box dead zone", True, (230, 230, 230)), (10, 28))
+
+
+def draw_flux(pg, surf, inp, flux, font):
+    """WP7.13: mean node velocity v_mean (cyan) and the substrate momentum p (orange) as arrows from the shoulder midpoint."""
+    W, H = surf.get_size()
+    geo = Geometry(inp, W, H)
+    o = geo.origin if geo.origin is not None else np.array([W / 2, H / 2])
+    L = 0.3 * min(W, H)  # arrow length at a saturated drive
+    for vec, scale, col, name, dy in ((flux.v_mean, flux.v_full, (90, 220, 255), "v_mean", 48), (flux.p, flux.kappa * flux.tau_s, (255, 170, 60), "p", 68)):
+        tip = o + np.array([vec[0], -vec[1]]) * (L / max(scale, 1e-9))
+        pg.draw.line(surf, col, o, tip, 4)
+        pg.draw.circle(surf, col, tip, 6)
+        surf.blit(font.render(f"{name} ({vec[0]:+.2f}, {vec[1]:+.2f}, {vec[2]:+.2f})", True, col), (10, dy))
+    surf.blit(font.render("flux: cyan = mean node velocity, orange = substrate momentum (the force)", True, (230, 230, 230)), (10, 88))

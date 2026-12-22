@@ -100,7 +100,7 @@ def new_trial(rng, sphere):
 
 
 HUD_H, LEGEND_H = 128, 46  # text strip above and key legend below the scene, so neither overlaps the cube
-LEGEND = ["arrows x/y   Q/E depth   Space reset   R cue   P pause   C recal",
+LEGEND = ["arrows x/y  Q/E depth  W/S lift   Space reset   R cue   P pause   C recal",
           "Tab focus panel   : cmd   ? help   G graph   V view   D panel   Esc quit"]
 
 
@@ -267,7 +267,7 @@ def run(args):
     from .controlmode import Control
     from .controls import ControlPanel, build_params, draw_help
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
-    from .graphview import draw_graph
+    from .graphview import draw_flux, draw_graph
 
     pg.init()
     from .display import Display
@@ -372,6 +372,8 @@ def run(args):
         for _ in range(0 if paused else n_steps):
             u = inp.sample(sphere, trial, sphere.t)
             if has_map:
+                if ctrl.mode == "flux":
+                    ctrl.flux.tick(inp.map, sphere.dt, (getattr(inp, "graph", None) or (None, None))[1])
                 u = ctrl.apply(u, sphere.r, inp.map, ok)[0]
             f = u + field.force(sphere.r, sphere.t)
             sphere.step(f)
@@ -402,11 +404,14 @@ def run(args):
         if use_ov:
             backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size))
-        extra = (lambda scene: draw_graph(pg, scene, inp, font)) if view["graph"] and use_ov and hasattr(inp, "map") else None
+        extra = (lambda scene: (draw_graph(pg, scene, inp, font), ctrl.mode == "flux" and draw_flux(pg, scene, inp, ctrl.flux, font))) \
+            if view["graph"] and use_ov and hasattr(inp, "map") else None
         fps = clock.get_fps()
         mode = mode_info(args, inp, fps, ctrl)
         viz = None
-        if has_map and ctrl.mode != "push" and ok:
+        if has_map and ctrl.mode == "flux":
+            viz = (lambda p: ctrl.flux.p, None)
+        elif has_map and ctrl.mode != "push" and ok:
             tgt = ctrl.target(inp.map)
             viz = (lambda p: ctrl.apply(None, p, inp.map, True)[0], tgt)
         elif has_map and ok:
@@ -476,8 +481,9 @@ def main(argv=None):
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
     ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live: device index or a name substring (e.g. rgb, ir, integrated)")
-    ap.add_argument("--control", choices=("push", "attract", "repel"), default="push",
-                    help="push: hand offset is a force; attract/repel: hand offset places a target, F = -/+ k (r - target)")
+    ap.add_argument("--control", choices=("push", "attract", "repel", "flux"), default="push",
+                    help="push: hand offset is a force; attract/repel: hand offset places a target, F = -/+ k (r - target); "
+                    "flux: whole-pose mean velocity drives a decaying uniform force (WP7.13)")
     ap.add_argument("--k", type=float, default=4.0, help="stiffness for attract / repel")
     ap.add_argument("--size", type=lambda v: [int(x) for x in v.lower().split("x")], default=[960, 720], metavar="WxH",
                     help="initial window size; the window is resizable, F11 toggles fullscreen")

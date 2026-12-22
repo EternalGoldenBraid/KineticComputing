@@ -11,12 +11,12 @@ from typing import Callable
 FG, DIM, ACCENT, C_OK, C_BAD = (230, 230, 230), (90, 96, 106), (255, 213, 79), (129, 199, 132), (239, 83, 80)
 
 HELP = [
-    ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("Space", "reset sphere to centre, restart trial"),
+    ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue"), ("P", "pause")]),
     ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton, used nodes, raw vs filtered)"),
               ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
     ("Control mode", [("mode push", "hand offset pushes the sphere (default)"), ("mode attract", "hand offset places a target, F = -k (r - target)"),
-                      ("mode repel", "the same, sign flipped")]),
+                      ("mode repel", "the same, sign flipped"), ("mode flux", "whole-pose motion drives a decaying lift (W/S)")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set gain 8", "set a parameter by name; :set mode attract"), (":recal :reset :cue :pause", "same as the keys"),
                       (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
@@ -35,6 +35,7 @@ class Param:
     lo: float = 0.0
     hi: float = 1.0
     choices: tuple = ()  # a named setting that cycles instead of stepping
+    when: Callable[[], bool] | None = None  # shown only while true (parameters of one control mode)
 
     @property
     def is_bool(self) -> bool:
@@ -74,8 +75,13 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
     if mapper is not None:
         m = mapper
         if control is not None:
+            fx = control.flux
             P += [Param("mode", lambda: control.mode, lambda v: setattr(control, "mode", v), choices=MODES),
-                  Param("k", lambda: control.k, lambda v: setattr(control, "k", v), 0.5, 0.0, 30.0)]
+                  Param("k", lambda: control.k, lambda v: setattr(control, "k", v), 0.5, 0.0, 30.0,
+                        when=lambda: control.mode in ("attract", "repel")),
+                  Param("kappa", lambda: fx.kappa, lambda v: setattr(fx, "kappa", v), 0.5, 0.0, 50.0, when=lambda: control.mode == "flux"),
+                  Param("tau_s", lambda: fx.tau_s, lambda v: setattr(fx, "tau_s", max(v, 0.05)), 0.1, 0.05, 5.0,
+                        when=lambda: control.mode == "flux")]
 
         def set_mirror(v):
             m.mirror = bool(v)
@@ -100,6 +106,10 @@ class ControlPanel:
         self.params, self.actions = params, actions
         self.focus, self.sel, self.cmd, self.help, self.msg = False, 0, None, False, ""
 
+    @property
+    def shown(self) -> list[Param]:
+        return [p for p in self.params if p.when is None or p.when()]
+
     def handle(self, pg, e) -> bool:
         if e.type != pg.KEYDOWN:
             return False
@@ -119,11 +129,13 @@ class ControlPanel:
             self.focus = not self.focus
             self.msg = "panel focus: j/k select, h/l change" if self.focus else "sphere focus"
             return True
-        if self.focus and ch in ("j", "k", "h", "l", "H", "L") and self.params:
+        shown = self.shown
+        if self.focus and ch in ("j", "k", "h", "l", "H", "L") and shown:
+            self.sel = min(self.sel, len(shown) - 1)
             if ch in "jk":
-                self.sel = (self.sel + (1 if ch == "j" else -1)) % len(self.params)
+                self.sel = (self.sel + (1 if ch == "j" else -1)) % len(shown)
             else:
-                p = self.params[self.sel]
+                p = shown[self.sel]
                 p.adjust(1 if ch in "lL" else -1, coarse=ch.isupper())
                 self.msg = f"{p.name} = {p.text()}"
             return True
@@ -167,7 +179,7 @@ class ControlPanel:
         head = "PARAMETERS  [panel focus]" if self.focus else "PARAMETERS  (Tab: focus)"
         surf.blit(font.render(head, True, ACCENT if self.focus else DIM), (x, y))
         y += 22
-        for i, p in enumerate(self.params):
+        for i, p in enumerate(self.shown):
             sel = self.focus and i == self.sel
             if sel:
                 pg.draw.rect(surf, (45, 50, 58), (x - 4, y - 1, w - 8, 19))

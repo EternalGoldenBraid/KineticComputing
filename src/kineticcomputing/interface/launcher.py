@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import cameras as cams_mod
+from .controlmode import MODES
 
 SETTINGS = Path("data/sandbox_settings.json")
 SAVED = ("gain", "dead", "full", "mode", "k", "mirror")
@@ -45,7 +46,7 @@ def apply_saved(saved: dict, mapper, ctrl, explicit=()) -> None:
             if k in saved and k not in explicit:
                 setattr(mapper, k, saved[k])
     for k in ("mode", "k"):
-        if k in saved and k not in explicit and (k != "mode" or saved[k] in ("push", "attract", "repel")):
+        if k in saved and k not in explicit and (k != "mode" or saved[k] in MODES):
             setattr(ctrl, k, saved[k])
 
 
