@@ -1,0 +1,173 @@
+"""WP7.6 laptop baseline: wrist jitter and filter lag, MediaPipe Pose wrist vs MediaPipe HandLandmarker wrist.
+
+Record (landmarks and timings only; the camera image is never shown or stored):
+    uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run1.jsonl
+Protocol: a countdown, then STILL seconds holding one hand still in front of the camera, then MOVE seconds
+waving it quickly left-right. Analyse (no camera):
+    uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run1.jsonl [--json out.json]
+Metrics, per estimator and filter setting, positions in image pixels (width-scaled, so comparable):
+    jitter_std_px      std of the still-phase wrist after removing a 1 s moving average (tremor/noise, not drift)
+    jitter_rms_px      RMS of frame-to-frame change in the still phase
+    lag_ms             delay of the filtered wrist behind the raw wrist in the move phase (cross-correlation);
+                       the filter's own lag only, estimator latency is reported separately
+    fps, latency_ms, missing_rate
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .filters import OneEuro
+
+FILTERS = {"none": None, "OneEuro(1,3)": (1.0, 3.0), "OneEuro(0.5,10)": (0.5, 10.0)}
+POSE_WRISTS = (15, 16)
+
+
+def record(out: Path, still: float, move: float, camera: int):
+    from .capture import LiveCamera
+    from .hand import MediaPipeHand
+
+    cam, hand = LiveCamera(camera), MediaPipeHand()
+    width = cam._cap.get(3)
+    rows = []
+    for phase, dur, msg in (("still", still, "hold ONE hand STILL, close to the camera"),
+                            ("move", move, "wave the hand quickly left-right")):
+        for k in (3, 2, 1):
+            print(f"{phase} in {k}: {msg}", flush=True)
+            end = time.perf_counter() + 1
+            while time.perf_counter() < end:
+                cam.read()
+        print(f"{phase}: GO", flush=True)
+        end = time.perf_counter() + dur
+        while time.perf_counter() < end:
+            r = cam.read()
+            if r is None:
+                continue
+            img, pf, pose_img = r
+            hf = hand.detect(img, pf.t)
+            rows.append({
+                "phase": phase, "t": round(pf.t, 4), "pose_latency_ms": round(pf.latency_ms, 2),
+                "hand_latency_ms": round(hf.latency_ms, 2),
+                "pose_wrists": None if pose_img is None else [pose_img[i] for i in POSE_WRISTS],
+                "hand_wrist": None if hf.img is None else hf.img[0].tolist(),
+                "hand_score": None if hf.vis is None else float(hf.vis[0]),
+            })
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    with Path(out).open("w") as f:
+        f.write(json.dumps({"format": "hand-bench-v1", "width_px": width, "still_s": still, "move_s": move}) + "\n")
+        f.writelines(json.dumps(r) + "\n" for r in rows)
+    print(f"wrote {len(rows)} frames to {out}")
+
+
+def _xy(rows, source, side):
+    xy = np.full((len(rows), 2), np.nan)
+    for k, r in enumerate(rows):
+        v = r["hand_wrist"] if source == "hand" else (None if r["pose_wrists"] is None else r["pose_wrists"][side])
+        if v is not None:
+            xy[k] = v
+    return xy
+
+
+def _pose_side(rows):
+    d = [0.0, 0.0]
+    for side in (0, 1):
+        diffs = [np.hypot(*(np.subtract(r["pose_wrists"][side], r["hand_wrist"])))
+                 for r in rows if r["pose_wrists"] is not None and r["hand_wrist"] is not None]
+        d[side] = np.mean(diffs) if diffs else np.inf
+    return int(np.argmin(d))
+
+
+def _filter(xy, t, cfg):
+    if cfg is None:
+        return xy.copy()
+    f, out = OneEuro(*cfg), np.full_like(xy, np.nan)
+    for k in range(len(t)):
+        if np.isnan(xy[k, 0]):
+            f.reset()  # a gap restarts the filter, as it would live
+            continue
+        out[k] = f(xy[k], t[k])
+    return out
+
+
+def _highpass_std(t, x):
+    ok = ~np.isnan(x)
+    t, x = t[ok], x[ok]
+    if len(t) < 10:
+        return float("nan")
+    smooth = np.array([x[(t > ti - 0.5) & (t < ti + 0.5)].mean() for ti in t])
+    return float(np.std(x - smooth))
+
+
+def _lag_ms(t, raw, filt):
+    ok = ~np.isnan(raw) & ~np.isnan(filt)
+    if ok.sum() < 20:
+        return float("nan")
+    grid = np.arange(t[ok][0], t[ok][-1], 0.005)
+    a, b = np.interp(grid, t[ok], raw[ok]), np.interp(grid, t[ok], filt[ok])
+    a, b = a - a.mean(), b - b.mean()
+    lags = np.arange(0, 60)  # 0..300 ms
+    err = [np.mean((a[: len(a) - s] - b[s:]) ** 2) for s in lags]
+    return float(lags[int(np.argmin(err))] * 5)
+
+
+def analyse(path: Path):
+    with Path(path).open() as f:
+        header = json.loads(f.readline())
+        rows = [json.loads(line) for line in f]
+    width, side = header["width_px"], _pose_side(rows)
+    out = {"header": header, "pose_side": side, "results": {}}
+    for source, lat_key in (("pose", "pose_latency_ms"), ("hand", "hand_latency_ms")):
+        for fname, cfg in FILTERS.items():
+            res = {}
+            for phase in ("still", "move"):
+                pr = [r for r in rows if r["phase"] == phase]
+                t = np.array([r["t"] for r in pr])
+                xy = _xy(pr, source, side) * width
+                filt = _filter(xy / width, t, cfg) * width  # filter in width-normalised units, as live
+                res[phase] = (t, xy, filt, pr)
+            t, xy, filt, pr = res["still"]
+            ok = ~np.isnan(xy[:, 0])
+            d = np.diff(filt[ok], axis=0)
+            tm, xm, fm, pm = res["move"]
+            out["results"][f"{source}|{fname}"] = {
+                "jitter_std_px": float(np.hypot(_highpass_std(t, filt[:, 0]), _highpass_std(t, filt[:, 1]))),
+                "jitter_rms_px": float(np.sqrt(np.mean(np.sum(d ** 2, axis=1)))) if len(d) else float("nan"),
+                "lag_ms": _lag_ms(tm, xm[:, 0], fm[:, 0]),
+                "missing_rate": float(np.mean(np.isnan(xy[:, 0]))),
+                "fps": float((len(pr) - 1) / (t[-1] - t[0])) if len(pr) > 1 else float("nan"),
+                "latency_ms_p50": float(np.percentile([r[lat_key] for r in pr], 50)),
+                "latency_ms_p95": float(np.percentile([r[lat_key] for r in pr], 95)),
+                "n_still": int(ok.sum()),
+            }
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("record")
+    r.add_argument("--out", required=True, type=Path)
+    r.add_argument("--still", type=float, default=10.0)
+    r.add_argument("--move", type=float, default=10.0)
+    r.add_argument("--camera", type=int, default=0)
+    a = sub.add_parser("analyse")
+    a.add_argument("path", type=Path)
+    a.add_argument("--json", type=Path)
+    args = ap.parse_args()
+    if args.cmd == "record":
+        record(args.out, args.still, args.move, args.camera)
+        return
+    out = analyse(args.path)
+    print(f"pose wrist side index {out['pose_side']}")
+    for k, v in out["results"].items():
+        print(f"{k:24s} " + "  ".join(f"{m}={x:.3g}" for m, x in v.items()))
+    if args.json:
+        args.json.write_text(json.dumps(out, indent=1))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
