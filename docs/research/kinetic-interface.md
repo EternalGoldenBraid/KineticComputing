@@ -103,8 +103,13 @@ Deliberately simple, no learning. The right wrist, relative to a neutral positio
 
 Force arrow (red) points up while the scripted hand is raised, and the sphere rises.
 
+### Camera overlay view
+
+With `--pose-live` the window opens in an overlay view (`V` toggles to the free 3D view): the dimmed camera image is the plane z = 0 of the volume, the sphere, target and cube are drawn by a pinhole at the physical camera (`OverlayCamera`), so x/y line up with the image, and z toward the camera makes things larger. A red ring marks the tracked wrist. The image is flipped with `--mirror` so the picture and the force agree. Camera pixels stay in memory only and are never saved or logged. Checked headless with a synthetic backdrop (not a real camera frame).
+
 ### Limits
 
+- The overlay depth scale (camera 3 units from the plane, cube half-side = 42 % of window height) is an arbitrary choice, not calibrated to the real camera.
 - The scripted motion is synthetic, so it tests the mapping, not the estimator or a person. It does not test the sign of x on a live camera; that needs a person (`--mirror` exists for that reason).
 - No real video of a defined motion has been used yet. A bounded Wikimedia Commons search found no clearly suitable clip (hits were push-up and sign-language videos, which do not map cleanly onto three axes).
 - No latency, stability or target-acquisition measurements with a human yet, which are the observables for this experiment.

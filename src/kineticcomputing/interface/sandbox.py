@@ -3,7 +3,7 @@
 Run (window):    uv run python -m kineticcomputing.interface.sandbox
 Run (headless):  uv run python -m kineticcomputing.interface.sandbox --headless --out data/sandbox
 Keys: arrows = x/y force, Q/E = depth (z) force, R = new target, Esc = quit.
-Input sources are synthetic or keyboard only. No camera, no pose, no learning.
+Inputs: synthetic, keyboard, pose replay, or live webcam (--pose-live). V toggles the camera-overlay view.
 """
 
 import argparse
@@ -38,6 +38,35 @@ class Camera:
         return (self.w / 2 + s * q[0] * 1.0, self.h / 2 - s * q[1]), s, z
 
 
+class OverlayCamera:
+    """Pinhole at the physical camera: looking along -z from z = dist, so x/y of the volume line up with the image.
+
+    The camera image is the plane z = 0 (the cube cross-section [-1, 1]^2 spans `unit` pixels per half-side);
+    points toward the camera (z > 0) appear larger and spread outward, points away shrink toward the centre.
+    """
+
+    def __init__(self, size, dist=3.0, unit=0.42):
+        self.w, self.h = size
+        self.dist, self.unit = dist, unit * size[1]
+
+    def project(self, p):
+        p = np.asarray(p, float)
+        z = self.dist - p[2]
+        s = self.unit * self.dist / z
+        return (self.w / 2 + s * p[0], self.h / 2 - s * p[1]), s, z
+
+
+def backdrop_surface(pg, img_bgr, size, mirror=False, dim=0.55):
+    """Camera image as a dimmed pygame surface scaled to the window."""
+    import cv2
+
+    img = cv2.resize(img_bgr, size)
+    if mirror:
+        img = img[:, ::-1]
+    rgb = (img[:, :, ::-1] * dim).astype(np.uint8)
+    return pg.image.frombuffer(np.ascontiguousarray(rgb).tobytes(), size, "RGB")
+
+
 class KeyboardInput:
     def __init__(self, pygame):
         self.pg = pygame
@@ -67,8 +96,13 @@ def new_trial(rng, sphere):
             return Trial(target=tgt)
 
 
-def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, label, status=""):
-    surf.fill(BG)
+def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, label, status="", backdrop=None, marker=None):
+    if backdrop is None:
+        surf.fill(BG)
+    else:
+        surf.blit(backdrop, (0, 0))
+    if marker is not None:  # the tracked wrist, in image coordinates, so the input is visible
+        pg.draw.circle(surf, C_FORCE, marker, 9, 2)
     c = [np.array([x, y, z]) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
     edges = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.sum(np.abs(c[i] - c[j])) == 2]
     nearest = min(range(8), key=lambda i: cam.project(c[i])[2])
@@ -112,7 +146,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, la
         lines.append(f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s")
     if status:
         lines.append(status)
-    lines.append("arrows: x/y   Q/E: depth   R: new cue   Esc: quit")
+    lines.append("arrows: x/y   Q/E: depth   R: new cue   V: view   Esc: quit")
     for k, s in enumerate(lines):
         surf.blit(font.render(s, True, FG if k < len(lines) - 1 else DIM), (12, 10 + 22 * k))
 
@@ -141,7 +175,8 @@ def run(args):
     size = (960, 720)
     screen = pg.display.set_mode(size)
     font = pg.font.SysFont("dejavusans", 16)
-    cam = Camera(size)
+    cam, ov_cam = Camera(size), OverlayCamera(size)
+    overlay = args.overlay or args.pose_live
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
@@ -158,6 +193,8 @@ def run(args):
         for e in pg.event.get():
             if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
                 running = False
+            if e.type == pg.KEYDOWN and e.key == pg.K_v:
+                overlay = not overlay
             if e.type == pg.KEYDOWN and e.key == pg.K_r:
                 trial = new_trial(rng, sphere)
                 trial.begin(sphere)
@@ -178,7 +215,15 @@ def run(args):
             trial = new_trial(rng, sphere)
             trial.begin(sphere)
             trail = []
-        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, label, getattr(inp, "status", ""))
+        frame = getattr(inp, "frame", None)
+        use_ov = overlay and frame is not None
+        wrist = getattr(inp, "wrist_px", None)
+        marker = None
+        if use_ov and wrist is not None:
+            wx = (1 - wrist[0] if args.mirror else wrist[0]) * size[0]
+            marker = (int(wx), int(wrist[1] * size[1]))
+        draw(pg, screen, font, ov_cam if use_ov else cam, sphere, trial, field, f, trail, log, label,
+             getattr(inp, "status", ""), backdrop_surface(pg, frame, size, args.mirror) if use_ov else None, marker)
         pg.display.flip()
         if args.headless:
             for ts in args.shots:
@@ -200,6 +245,7 @@ def main():
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
     ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
+    ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--mirror", action="store_true", help="flip x of the pose input")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)

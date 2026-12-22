@@ -79,6 +79,7 @@ class LivePoseInput:
         from .capture import LiveCamera
 
         self.map, self.f, self.latency_ms, self._stop = mapper or PoseToForce(), np.zeros(3), 0.0, False
+        self.frame, self.wrist_px = None, None
         self._cam = LiveCamera(camera)
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -92,6 +93,7 @@ class LivePoseInput:
             f = self.map.update(out[1])
             with self._lock:
                 self.f, self.latency_ms = f, out[1].latency_ms
+                self.frame, self.wrist_px = out[0], (out[2][R_WRIST] if out[2] else None)
 
     def sample(self, sphere, trial, t):
         with self._lock:
