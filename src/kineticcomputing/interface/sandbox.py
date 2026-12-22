@@ -3,8 +3,9 @@
 Run (window):    uv run python -m kineticcomputing.interface.sandbox
 Run (headless):  uv run python -m kineticcomputing.interface.sandbox --headless --out data/sandbox
 Keys: arrows = x/y force, Q/E = depth (z) force, Space = reset sphere to the centre and restart the trial,
-R = new target, P = pause, C = recalibrate, D = dev panel, V = view, Esc = quit.
-Inputs: synthetic, keyboard, pose replay, avatar (--pose-avatar, optional --avatar-script), or live webcam (--pose-live).
+R = new target, P = pause, C = recalibrate, D = dev panel, V = view, G = graph view, Tab = panel focus (j/k h/l),
+: = command line, ? = help, Esc = quit.
+Inputs: synthetic, keyboard, pose replay, avatar (--pose-avatar, optional --avatar-script), live webcam (--pose-live, --hand-live).
 """
 
 import argparse
@@ -97,9 +98,9 @@ def new_trial(rng, sphere):
             return Trial(target=tgt)
 
 
-HUD_H, LEGEND_H = 92, 46  # text strip above and key legend below the scene, so neither overlaps the cube
-LEGEND = ["arrows x/y   Q/E depth   Space reset + restart trial   R new cue",
-          "P pause   C recalibrate   D dev panel   V view   Esc quit"]
+HUD_H, LEGEND_H = 128, 46  # text strip above and key legend below the scene, so neither overlaps the cube
+LEGEND = ["arrows x/y   Q/E depth   Space reset   R cue   P pause   C recal",
+          "Tab focus panel   : cmd   ? help   G graph   V view   D panel   Esc quit"]
 
 
 def scene_rect(pg, size, dev):
@@ -122,25 +123,56 @@ def synthetic_backdrop(pg, size):
     return surf
 
 
-def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, label, status="", backdrop=None, marker=None,
-         rect=None, paused=False):
-    """Scene into `rect` (cam must be sized to it), HUD text above, key legend below."""
+def mode_info(args, inp, fps=0.0):
+    """(title, colour, detail line) of the active input: what is driving the sphere, which model and camera, mirror, fps."""
+    if args.hand_live:
+        title, model, cam = "HAND-LIVE", "MediaPipe hand_landmarker", True
+    elif args.pose_live:
+        title, model, cam = "POSE-LIVE", "MediaPipe pose_landmarker_lite", True
+    elif args.pose_avatar or args.avatar_script:
+        title, model, cam = "AVATAR", "virtual body, no camera", False
+    elif args.pose_replay:
+        title, model, cam = "REPLAY", f"pose log {args.pose_replay}", False
+    elif args.headless:
+        title, model, cam = "SYNTHETIC", "autopilot, no camera", False
+    else:
+        title, model, cam = "KEYBOARD", "arrow keys as force", False
+    m = getattr(inp, "map", None)
+    parts = [model] + ([f"camera {args.camera}"] if cam else []) + ([f"mirror {'ON' if m.mirror else 'off'}"] if m else [])
+    parts += [f"{fps:.0f} fps"] + ([f"field {args.field}"] if args.field != "uniform" else [])
+    return title, (129, 199, 132) if cam else (255, 213, 79), "  |  ".join(parts)
+
+
+def draw_pill(pg, surf, font, x, y, title, colour):
+    img = font.render(f"INPUT: {title}", True, BG)
+    r = pg.Rect(x, y, img.get_width() + 20, img.get_height() + 6)
+    pg.draw.rect(surf, colour, r, border_radius=6)
+    surf.blit(img, (x + 10, y + 3))
+    return r
+
+
+def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mode, status="", backdrop=None, marker=None,
+         rect=None, title_font=None, extra=None):
+    """Scene into `rect` (cam must be sized to it), HUD text above, key legend below. `extra(scene)` draws on top of the scene."""
     rect = rect or surf.get_rect()
     surf.fill(BG)
     scene = surf.subsurface(rect)
     if backdrop is not None:
         scene.blit(backdrop, (0, 0))
     _scene(pg, scene, cam, sphere, trial, field, force, trail, marker)
+    if extra is not None:
+        extra(scene)
+    draw_pill(pg, surf, title_font or font, 12, 6, mode[0], mode[1])
+    surf.blit(font.render(mode[2], True, FG), (12, 40))
     d = np.linalg.norm(sphere.r - trial.target)
-    lines = [label,
-             f"t {sphere.t:5.1f} s   trial {len(log) + 1}   distance to cue {d:4.2f}   time left {max(trial.timeout - (sphere.t - trial.t0), 0):3.1f} s",
+    lines = [f"t {sphere.t:5.1f} s   trial {len(log) + 1}   distance to cue {d:4.2f}   time left {max(trial.timeout - (sphere.t - trial.t0), 0):3.1f} s",
              f"force ({force[0]:+.1f}, {force[1]:+.1f}, {force[2]:+.1f})   speed {np.linalg.norm(sphere.v):.2f}",
              status]
     if log:
         r = log[-1]
-        lines[3] = f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s   |   {status}"
+        lines[2] = f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s   |   {status}"
     for k, line in enumerate(lines):
-        surf.blit(font.render(line, True, FG if k < 3 else DIM), (12, 8 + 22 * k))
+        surf.blit(font.render(line, True, FG if k < 2 else DIM), (12, 66 + 20 * k))
     for k, line in enumerate(LEGEND):
         surf.blit(font.render(line, True, DIM), (12, surf.get_height() - LEGEND_H + 4 + 20 * k))
 
@@ -191,9 +223,9 @@ def _make_input(args, pg):
     if args.hand_live:
         from .hand_input import HandLiveInput
 
-        return HandLiveInput(mirror=not args.no_mirror), "HAND (webcam, MediaPipe hand)"
+        return HandLiveInput(mirror=not args.no_mirror, camera=args.camera), "HAND (webcam, MediaPipe hand)"
     if args.pose_live:
-        return LivePoseInput(mapper), "POSE (webcam)"
+        return LivePoseInput(mapper, camera=args.camera), "POSE (webcam)"
     if args.pose_replay:
         frames = scripted_motion()[0] if args.pose_replay == "scripted" else read_log(args.pose_replay)[1]
         return ReplayPoseInput(frames, mapper), f"POSE replay ({args.pose_replay})"
@@ -211,21 +243,23 @@ def run(args):
         os.environ["SDL_VIDEODRIVER"] = "dummy"
     import pygame as pg
 
+    from .controls import ControlPanel, build_params, draw_help
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
+    from .graphview import draw_graph
 
     pg.init()
     size = (960, 720)
     screen = pg.display.set_mode(size)
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
-    overlay = args.overlay or args.pose_live or args.hand_live
+    view = {"overlay": args.overlay or args.pose_live or args.hand_live, "graph": False}
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     inp, name = _make_input(args, pg)
     script = getattr(inp, "script", None)
     dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
-    label = f"{name}  field: {args.field}"
+    title_font = pg.font.SysFont("dejavusans", 20, bold=True)
     trial = new_trial(rng, sphere)
     trial.begin(sphere)
     trail, log, shots = [], [], []
@@ -236,11 +270,29 @@ def run(args):
     out.mkdir(parents=True, exist_ok=True)
     f = np.zeros(3)
 
+    def set_view(key, value):
+        view[key] = value
+        if key == "graph" and value and hasattr(inp, "map"):
+            view["overlay"] = True  # the graph lives in image space
+        if key == "overlay" and not value:
+            view["graph"] = False
+
     def act(name):
-        nonlocal trial, trail, paused
+        nonlocal trial, trail, paused, running
         if name == "quit":
-            return False
-        if name == "pause":
+            running = False
+        elif name == "graph" and hasattr(inp, "map"):
+            set_view("graph", not view["graph"])
+            fb.say("toast", f"graph view {'on' if view['graph'] else 'off'}", sphere.t, dur=1.5)
+        elif name in ("help", "focus", "j", "k", "h", "l", "H", "L"):
+            if name == "help":
+                panel.help = True
+            elif name == "focus":
+                panel.focus = not panel.focus
+            else:
+                panel.focus = True
+                pg.event.post(pg.event.Event(pg.KEYDOWN, key=ord(name.lower()), unicode=name, mod=0))
+        elif name == "pause":
             paused = not paused
             fb.say("toast", "paused" if paused else "resumed", sphere.t, dur=1.5)
         elif name == "recal" and hasattr(inp, "recalibrate"):
@@ -257,15 +309,24 @@ def run(args):
             fb.say("toast", "new cue", sphere.t)
         return True
 
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal"}
+    def mode_text(_):
+        t, _, d = mode_info(args, inp, clock.get_fps())
+        return f"{t}: {d}"
+
+    actions = {n: (lambda a, n=n: act(n) or "") for n in ("recal", "reset", "cue", "pause", "quit", "graph")}
+    actions["mode"] = mode_text
+    panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view), actions)
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph"}
     while running:
         for e in pg.event.get():
+            if panel.handle(pg, e):
+                continue
             if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
                 running = False
             if e.type == pg.KEYDOWN and e.key == pg.K_d and hasattr(inp, "map"):
                 dev = not dev
             if e.type == pg.KEYDOWN and e.key == pg.K_v:
-                overlay = not overlay
+                set_view("overlay", not view["overlay"])
             if e.type == pg.KEYDOWN and e.key in keymap:
                 act(keymap[e.key])
         for tap in script.due(sphere.t) if script else ():
@@ -292,7 +353,7 @@ def run(args):
             trial.begin(sphere)
             trail = []
         frame = getattr(inp, "frame", None)
-        use_ov = overlay
+        use_ov = view["overlay"]
         rect = scene_rect(pg, size, dev)
         cam = OverlayCamera(rect.size) if use_ov else Camera(rect.size, dist=4.0)
         marker = None
@@ -304,7 +365,11 @@ def run(args):
         if use_ov:
             backdrop = backdrop_surface(pg, frame, rect.size, not args.no_mirror) if frame is not None else backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size))
-        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, label, getattr(inp, "status", ""), backdrop, marker, rect)
+        extra = (lambda scene: draw_graph(pg, scene, inp, font)) if view["graph"] and use_ov and hasattr(inp, "map") else None
+        fps = clock.get_fps()
+        mode = mode_info(args, inp, fps)
+        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, getattr(inp, "status", ""), backdrop, marker, rect,
+             title_font, extra)
         state = input_state(inp)
         if state == "calibrating":
             was_calibrating = True
@@ -319,10 +384,16 @@ def run(args):
             draw_banner(pg, screen, fonts, rect, res[0], "", res[1])
         if paused:
             draw_banner(pg, screen, fonts, pg.Rect(rect.x, rect.y, rect.w, rect.h // 2), "PAUSED", "P to resume", C_NEUTRAL)
+        if panel.msg:
+            fb.say("toast", panel.msg, sphere.t, dur=3.0)
+            panel.msg = ""
         if (toast := fb.get("toast", sphere.t)) is not None:
             screen.blit(font.render(toast[0], True, toast[1]), (12, size[1] - LEGEND_H - 24))
+        panel.draw_cmdline(pg, screen, font, 12, size[1] - LEGEND_H - 24)
         if dev:
-            draw_dev(pg, screen, font, inp, f, clock.get_fps())
+            draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font)
+        if panel.help:
+            draw_help(pg, screen, fonts, screen.get_rect())
         pg.display.flip()
         if args.headless:
             for ts in args.shots:
@@ -350,6 +421,7 @@ def main():
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
+    ap.add_argument("--camera", type=int, default=0, help="camera device index for --pose-live / --hand-live")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

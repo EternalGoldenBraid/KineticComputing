@@ -48,13 +48,17 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
         pg.draw.circle(surf, C_WRIST, pt(w), 6, 2)  # filtered wrist: what the force uses
 
 
-def draw_dev(pg, surf, font, inp, force, fps):
+def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, title_font=None):
     m = inp.map
     x0 = surf.get_width() - W
     pg.draw.rect(surf, BG, (x0, 0, W, surf.get_height()))
-    _view(pg, surf, font, x0 + 6, 8, m, 0, 1, "front (x,y)")
-    _view(pg, surf, font, x0 + 6 + VIEW + 6, 8, m, 2, 1, "side (z,y)")
-    y = VIEW + 20
+    top = 8
+    if mode is not None:  # persistent input label, same pill as the viewer
+        r = pill(pg, surf, title_font or font, x0 + 6, 6, *mode)
+        top = r.bottom + 6
+    _view(pg, surf, font, x0 + 6, top, m, 0, 1, "front (x,y)")
+    _view(pg, surf, font, x0 + 6 + VIEW + 6, top, m, 2, 1, "side (z,y)")
+    y = top + VIEW + 12
     if m.calibrating:
         pg.draw.rect(surf, C_NEUTRAL, (x0 + 8, y, int((W - 16) * m.calib_progress), 10))
         pg.draw.rect(surf, DIM, (x0 + 8, y, W - 16, 10), 1)
@@ -78,13 +82,13 @@ def draw_dev(pg, surf, font, inp, force, fps):
         surf.blit(font.render(r, True, C_BAD if r.startswith("pose") and miss > 20 else FG), (x0 + 8, y))
         y += 20
     y += 8
-    for r in ("green box: dead zone (no force)", "purple box: full force", "yellow dot: calibrated neutral", "red ring: wrist used (filtered)", "grey dot: raw wrist"):
-        surf.blit(font.render(r, True, DIM), (x0 + 8, y))
-        y += 18
+    if panel is not None:
+        y += 4
+        panel.draw(pg, surf, font, x0 + 8, y, W)
 
 
 HOLD_KEYS = ("right", "left", "up", "down", "away", "toward", "lost")  # held for a time span; "lost" drops the tracking
-TAP_KEYS = ("reset", "recal", "cue")  # one-shot actions at a time
+TAP_KEYS = ("reset", "recal", "cue", "graph", "help", "focus", "j", "k", "h", "l", "H", "L")  # one-shot actions at a time
 
 
 class Script:

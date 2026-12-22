@@ -83,16 +83,24 @@ class PoseToForce:
         return self._f.copy()
 
 
+def pseudo_image(lm) -> np.ndarray:
+    """Stand-in image coordinates for inputs without a camera (avatar, replay): metres in the estimator frame to [0, 1]."""
+    lm = np.asarray(lm, float)
+    return np.column_stack([0.5 + 0.75 * lm[:, 0], 0.8 + 0.8 * lm[:, 1]])
+
+
 class ReplayPoseInput:
     """Sandbox input from a pose log, indexed by simulation time: deterministic and headless-safe."""
 
     def __init__(self, frames: list[PoseFrame], mapper: PoseToForce | None = None):
         self.frames, self.map, self._i = frames, mapper or PoseToForce(), 0
-        self.f = np.zeros(3)
+        self.f, self.graph = np.zeros(3), (None, None)  # graph: (image xy, vis) for the graph view
 
     def sample(self, sphere, trial, t):
         while self._i < len(self.frames) and self.frames[self._i].t <= t:
-            self.f = self.map.update(self.frames[self._i])
+            fr = self.frames[self._i]
+            self.f = self.map.update(fr)
+            self.graph = (None, None) if fr.lm is None else (pseudo_image(fr.lm), fr.vis)
             self._i += 1
         return self.f
 
@@ -111,7 +119,7 @@ class LivePoseInput:
         from .capture import LiveCamera
 
         self.map, self.f, self.latency_ms, self._stop = mapper or PoseToForce(), np.zeros(3), 0.0, False
-        self.frame, self.wrist_px = None, None
+        self.frame, self.wrist_px, self.graph = None, None, (None, None)
         self._cam = LiveCamera(camera)
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -126,6 +134,7 @@ class LivePoseInput:
             with self._lock:
                 self.f, self.latency_ms = f, out[1].latency_ms
                 self.frame, self.wrist_px = out[0], (out[2][R_WRIST] if out[2] else None)
+                self.graph = (np.array(out[2]), out[1].vis) if out[2] else (None, None)
 
     def sample(self, sphere, trial, t):
         with self._lock:
@@ -160,6 +169,7 @@ class AvatarInput:
         self.base = synthetic_log(seconds=1, fps=fps, seed=0)[0].lm.copy()
         self.base[R_WRIST] = [-0.3, -0.45, -0.05]  # rest: hand at shoulder height
         self.f, self._t, self.offset = np.zeros(3), -1.0, np.zeros(3)
+        self.graph = (None, None)
         self.script, self.lost = script, False  # script: devpanel.Script driving the keys; X (held) hides the body
 
     def sample(self, sphere, trial, t):
@@ -178,7 +188,9 @@ class AvatarInput:
             lm = self.base.copy()
             sx = -1.0 if self.map.mirror else 1.0  # mirrored mapper: arrow right = wrist to image left = sphere right
             lm[R_WRIST] += 0.4 * self.offset * np.array([sx, -1.0, -1.0])  # shoulder width 0.4 m, estimator axes
-            self.f = self.map.update(PoseFrame(t, lm, np.full(len(lm), 0.0 if self.lost else 0.95), 0.0))
+            vis = np.full(len(lm), 0.0 if self.lost else 0.95)
+            self.f = self.map.update(PoseFrame(t, lm, vis, 0.0))
+            self.graph = (pseudo_image(lm), vis)
         return self.f
 
     @property

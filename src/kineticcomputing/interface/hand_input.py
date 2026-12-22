@@ -22,11 +22,13 @@ class HandInput:
         self.normaliser = HandNormaliser(aspect=aspect)
         self.map = PoseToForce(wrist=WRIST, normalise_fn=self.normaliser, mirror=mirror)
         self.f, self.latency_ms, self.frame, self.wrist_px = np.zeros(3), 0.0, None, None
+        self.graph = (None, None)  # (image xy, vis) for the graph view
 
     def push(self, hf: HandFrame, img=None):
         f = self.map.update(hf)
         self.f, self.latency_ms, self.frame = f, hf.latency_ms, img
         self.wrist_px = None if hf.img is None else tuple(hf.img[WRIST])
+        self.graph = (None, None) if hf.img is None else (hf.img, hf.vis)
 
     def sample(self, sphere, trial, t):
         return self.f.copy()
