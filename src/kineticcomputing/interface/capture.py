@@ -45,47 +45,64 @@ def hud(img, lines):
         cv2.putText(img, s, (12, 24 + 22 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.55, FG, 1, cv2.LINE_AA)
 
 
-def run_live(a):
-    import mediapipe as mp
-    from mediapipe.tasks.python import BaseOptions, vision
+class LiveCamera:
+    """Camera + MediaPipe. read() returns (bgr image, PoseFrame, image-space landmarks or None)."""
 
-    if not Path(MODEL).exists():
-        raise SystemExit(f"missing {MODEL}; see the module docstring for the download URL")
-    opts = vision.PoseLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=MODEL), running_mode=vision.RunningMode.VIDEO, num_poses=1)
-    cap = cv2.VideoCapture(a.camera)
-    if not cap.isOpened():
-        raise SystemExit(f"cannot open camera {a.camera}")
-    frames, t0 = [], time.perf_counter()
-    with vision.PoseLandmarker.create_from_options(opts) as lmk:
-        while True:
-            ok, img = cap.read()
-            t_cap = time.perf_counter()
-            if not ok:
-                break
-            t = t_cap - t0
-            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-            res = lmk.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(t * 1000))
-            lat = (time.perf_counter() - t_cap) * 1000
-            if res.pose_world_landmarks:
-                w = res.pose_world_landmarks[0]
-                lm = np.array([[p.x, p.y, p.z] for p in w])
-                vis = np.array([p.visibility for p in w])
-                fr = PoseFrame(t, lm, vis, lat)
-                for p in res.pose_landmarks[0]:
-                    cv2.circle(img, (int(p.x * img.shape[1]), int(p.y * img.shape[0])), 3, GREEN, -1)
-            else:
-                fr = PoseFrame(t, None, None, lat)
-            frames.append(fr)
-            panel = np.full((img.shape[0], 360, 3), (20, 17, 17), np.uint8)
-            draw_normalised(panel, normalise(fr))
-            s = summary(frames[-60:])
-            hud(img, [f"LIVE  {s.get('fps', 0):4.1f} fps  latency {lat:4.0f} ms",
-                      "frames are shown only, never saved"])
-            cv2.imshow("kinetic capture", np.hstack([img, panel]))
-            if (cv2.waitKey(1) & 0xFF) in (27, ord("q")) or (a.seconds and t >= a.seconds):
-                break
-    cap.release()
+    def __init__(self, camera: int = 0):
+        import mediapipe as mp
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        if not Path(MODEL).exists():
+            raise SystemExit(f"missing {MODEL}; see the module docstring for the download URL")
+        self._mp = mp
+        self._lmk = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=MODEL), running_mode=vision.RunningMode.VIDEO, num_poses=1))
+        self._cap = cv2.VideoCapture(camera)
+        if not self._cap.isOpened():
+            raise SystemExit(f"cannot open camera {camera}")
+        self.t0 = time.perf_counter()
+
+    def read(self):
+        ok, img = self._cap.read()
+        t_cap = time.perf_counter()
+        if not ok:
+            return None
+        t = t_cap - self.t0
+        mp = self._mp
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        res = self._lmk.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(t * 1000))
+        lat = (time.perf_counter() - t_cap) * 1000
+        if not res.pose_world_landmarks:
+            return img, PoseFrame(t, None, None, lat), None
+        w = res.pose_world_landmarks[0]
+        fr = PoseFrame(t, np.array([[p.x, p.y, p.z] for p in w]), np.array([p.visibility for p in w]), lat)
+        return img, fr, [(p.x, p.y) for p in res.pose_landmarks[0]]
+
+    def close(self):
+        self._cap.release()
+        self._lmk.close()
+
+
+def run_live(a):
+    cam = LiveCamera(a.camera)
+    frames = []
+    while True:
+        out = cam.read()
+        if out is None:
+            break
+        img, fr, img_lm = out
+        frames.append(fr)
+        for x, y in img_lm or []:
+            cv2.circle(img, (int(x * img.shape[1]), int(y * img.shape[0])), 3, GREEN, -1)
+        panel = np.full((img.shape[0], 360, 3), (20, 17, 17), np.uint8)
+        draw_normalised(panel, normalise(fr))
+        s = summary(frames[-60:])
+        hud(img, [f"LIVE  {s.get('fps', 0):4.1f} fps  latency {fr.latency_ms:4.0f} ms",
+                  "frames are shown only, never saved"])
+        cv2.imshow("kinetic capture", np.hstack([img, panel]))
+        if (cv2.waitKey(1) & 0xFF) in (27, ord("q")) or (a.seconds and fr.t >= a.seconds):
+            break
+    cam.close()
     cv2.destroyAllWindows()
     return frames
 

@@ -67,7 +67,7 @@ def new_trial(rng, sphere):
             return Trial(target=tgt)
 
 
-def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, label):
+def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, label, status=""):
     surf.fill(BG)
     c = [np.array([x, y, z]) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
     edges = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.sum(np.abs(c[i] - c[j])) == 2]
@@ -110,9 +110,26 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, la
     if log:
         r = log[-1]
         lines.append(f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s")
+    if status:
+        lines.append(status)
     lines.append("arrows: x/y   Q/E: depth   R: new cue   Esc: quit")
     for k, s in enumerate(lines):
         surf.blit(font.render(s, True, FG if k < len(lines) - 1 else DIM), (12, 10 + 22 * k))
+
+
+def _make_input(args, pg):
+    from .pose_control import LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
+    from .pose import read_log
+
+    mapper = PoseToForce(mirror=args.mirror)
+    if args.pose_live:
+        return LivePoseInput(mapper), "POSE (webcam)"
+    if args.pose_replay:
+        frames = scripted_motion()[0] if args.pose_replay == "scripted" else read_log(args.pose_replay)[1]
+        return ReplayPoseInput(frames, mapper), f"POSE replay ({args.pose_replay})"
+    if args.headless:
+        return SyntheticInput(), "SYNTHETIC autopilot input"
+    return KeyboardInput(pg), "KEYBOARD input"
 
 
 def run(args):
@@ -128,8 +145,8 @@ def run(args):
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
-    inp = SyntheticInput() if args.headless else KeyboardInput(pg)
-    label = ("SYNTHETIC autopilot input" if args.headless else "KEYBOARD input") + f"  field: {args.field}"
+    inp, name = _make_input(args, pg)
+    label = f"{name}  field: {args.field}"
     trial = new_trial(rng, sphere)
     trial.begin(sphere)
     trail, log, shots = [], [], []
@@ -157,11 +174,11 @@ def run(args):
         trail.append(sphere.r.copy())
         trail = trail[-180:]
         if trial.done:
-            log.append({**trial.result, "target": trial.target.tolist(), "input": "synthetic" if args.headless else "keyboard"})
+            log.append({**trial.result, "target": trial.target.tolist(), "input": name})
             trial = new_trial(rng, sphere)
             trial.begin(sphere)
             trail = []
-        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, label)
+        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, label, getattr(inp, "status", ""))
         pg.display.flip()
         if args.headless:
             for ts in args.shots:
@@ -171,6 +188,8 @@ def run(args):
             if sphere.t >= args.seconds:
                 running = False
     (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log}, indent=1))
+    if hasattr(inp, "close"):
+        inp.close()
     pg.quit()
     return log, time.perf_counter() - t_wall
 
@@ -179,6 +198,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
+    ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
+    ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
+    ap.add_argument("--mirror", action="store_true", help="flip x of the pose input")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

@@ -34,7 +34,7 @@ m r″ = F − γ r′   in the cube [−1, 1]³, semi-implicit Euler at a fixed
 | --- | --- | --- | --- | --- |
 | 7.1 (#5) | Interactive sandbox | none | Physics is stable and the feedback is readable. Observable: tests, rendered views, per-trial log. | milestone 1 built (this PR) |
 | 7.2 (#6) | Pose frontend, replayable log | none | A replayed pose log gives the same view as the webcam. Observable: latency, missing-data rate. | first version built (7.2 section) |
-| 7.3 (#7) | Pose-to-field baseline | 7.1, 7.2 | A transparent mapping (dead zone, damping, calibration) makes the sphere controllable. Observable: latency, stability, target acquisition. | proposed |
+| 7.3 (#7) | Pose-to-field baseline | 7.1, 7.2 | A transparent mapping (dead zone, damping, calibration) makes the sphere controllable. Observable: latency, stability, target acquisition. | first version built; verified on a scripted motion only |
 | 7.4 (#8) | Personalised learning | 7.3, Nicklas | History/dynamics predict the cue better than static pose on held-out trials. Observable: directional error, acquisition time, overshoot, unintended movement, uncertainty. | proposed, needs a human |
 | 7.5 (#9) | Later | 7.4 | Spatial fields, IMU/neural modalities, navigation semantics. | later |
 
@@ -90,3 +90,22 @@ The image is the view driven by a synthetic log (a made-up figure), not a record
 - Wrist visibility varied between runs (one wrist about 0.1 in run 2), so any later mapping should use confidence.
 - Synthetic-log tests cover the format, normalisation invariance, gaps and replay order (4 tests); the live path has no automated test.
 - The log carries no camera calibration, so depth (z) is the estimator's own scale.
+
+## Pose-to-force baseline (7.3, [#7](https://github.com/EternalGoldenBraid/KineticComputing/issues/7))
+
+Deliberately simple, no learning. The right wrist, relative to a neutral position calibrated from the first 20 valid frames (hold still), gives a force per axis: zero inside a dead zone of 0.25 shoulder widths, then linear to saturation at 1.0 shoulder width, smoothed with a 0.08 s time constant. Missing pose lets the force decay to zero; nothing is extrapolated. Hand up gives +y, image-right gives +x, toward the camera gives +z (`--mirror` flips x).
+
+- Code: `pose_control.py` (mapper, replay and live inputs, scripted test motion), wired into the sandbox: `--pose-live` (webcam), `--pose-replay scripted|<log>`.
+- Verification: a scripted motion (rest, hand up, hand right, hand toward the camera, each held 1 s and returned) is replayed through the mapper into the sphere. Each segment must move the sphere along the matching axis by at least 0.15 cube units with the other axes below 20 % of that. 3 tests, including dead-zone rest and decay on missing pose.
+- Headless: `uv run python -m kineticcomputing.interface.sandbox --headless --pose-replay scripted --seconds 10`.
+
+![Scripted hand-up segment](/kinetic-interface/pose-scripted-up.png)
+
+Force arrow (red) points up while the scripted hand is raised, and the sphere rises.
+
+### Limits
+
+- The scripted motion is synthetic, so it tests the mapping, not the estimator or a person. It does not test the sign of x on a live camera; that needs a person (`--mirror` exists for that reason).
+- No real video of a defined motion has been used yet. A bounded Wikimedia Commons search found no clearly suitable clip (hits were push-up and sign-language videos, which do not map cleanly onto three axes).
+- No latency, stability or target-acquisition measurements with a human yet, which are the observables for this experiment.
+- Sphere has no spring: it stops when the force is zero, it does not return.
