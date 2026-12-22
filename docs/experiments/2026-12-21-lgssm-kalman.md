@@ -1,5 +1,5 @@
 ---
-parent: experiments
+parent: experiments/index
 nav: "LGSSM"
 date: 2026-12-21
 status: planned

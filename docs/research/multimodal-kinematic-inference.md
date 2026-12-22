@@ -1,5 +1,5 @@
 ---
-parent: research
+parent: research/index
 nav: "WP5 multimodal"
 status: proposed
 date: 2026-12-21

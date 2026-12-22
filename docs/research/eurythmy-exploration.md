@@ -1,5 +1,5 @@
 ---
-parent: research
+parent: research/index
 nav: "Eurythmy"
 status: proposal
 date: 2026-12-21

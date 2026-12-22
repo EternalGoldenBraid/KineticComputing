@@ -1,5 +1,5 @@
 ---
-parent: experiments
+parent: experiments/index
 nav: "Mocap fusion"
 owner: local-agent
 date: 2026-12-21

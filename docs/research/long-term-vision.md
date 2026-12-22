@@ -1,5 +1,5 @@
 ---
-parent: research
+parent: research/index
 nav: "Long-term vision"
 status: proposal
 date: 2026-12-21

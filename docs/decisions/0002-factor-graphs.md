@@ -1,5 +1,5 @@
 ---
-parent: decisions
+parent: decisions/index
 nav: "0002"
 status: proposed
 date: 2026-12-21
