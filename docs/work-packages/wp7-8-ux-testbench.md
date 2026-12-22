@@ -2,7 +2,7 @@
 parent: research/kinetic-interface
 nav: "7.8 UX test bench"
 status: active
-owner: kinetic-dev
+owner: ux-testbench
 issue: 13
 date: 2026-12-22
 ---
