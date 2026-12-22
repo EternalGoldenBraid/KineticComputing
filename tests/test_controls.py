@@ -148,3 +148,37 @@ def test_mode_and_k_are_panel_parameters(setup):
     p.focus, p.sel = True, 0
     p.handle(pg, key(pg.K_l, "l"))
     assert c.mode == "repel"
+
+
+def test_presets_override_and_saved_values_round_trip(tmp_path, monkeypatch):
+    from kineticcomputing.interface import launcher, sandbox
+
+    seen = {}
+    monkeypatch.setattr(sandbox, "run", lambda a: seen.update(vars(a)) or ([], 0.0))
+    sandbox.main(["--preset", "hand", "--control", "repel"])
+    assert seen["hand_live"] and seen["overlay"] and seen["graph"]
+    assert seen["control"] == "repel" and seen["explicit"] == {"mode"}  # the flag beats the preset
+    sandbox.main(["--preset", "avatar"])
+    assert seen["pose_avatar"] and not seen["hand_live"] and seen["control"] == "attract" and not seen["explicit"]
+
+    path = tmp_path / "s.json"
+    m, c = PoseToForce(), Control(mode="attract", k=9.0)
+    m.gain, m.mirror = 11.0, True
+    launcher.save(launcher.collect(m, c), path)
+    m2, c2 = PoseToForce(), Control()
+    launcher.apply_saved(launcher.load(path), m2, c2, explicit={"k"})
+    assert (m2.gain, m2.mirror, c2.mode, c2.k) == (11.0, True, "attract", 4.0)  # explicit k is kept
+    assert launcher.load(tmp_path / "missing.json") == {}
+
+
+def test_start_menu_keys_select_camera_and_start():
+    from kineticcomputing.interface.launcher import PRESETS, Menu
+
+    m = Menu(cams=[0, 2])
+    for k, ch in ((pg.K_j, "j"), (pg.K_j, "j"), (pg.K_k, "k"), (pg.K_l, "l")):
+        m.key(pg, key(k, ch))
+    assert m.choice == list(PRESETS)[1] and m.camera == 2 and not m.done
+    m.key(pg, key(pg.K_RETURN, "\r"))
+    assert m.done
+    pg.init()
+    m.draw(pg, pg.Surface((960, 720)), (pg.font.SysFont("dejavusans", 30), pg.font.SysFont("dejavusans", 18)))

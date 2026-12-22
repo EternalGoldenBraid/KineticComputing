@@ -263,6 +263,7 @@ def run(args):
         os.environ["SDL_VIDEODRIVER"] = "dummy"
     import pygame as pg
 
+    from . import launcher
     from .controlmode import Control
     from .controls import ControlPanel, build_params, draw_help
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
@@ -273,12 +274,15 @@ def run(args):
     screen = pg.display.set_mode(size)
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
-    view = {"overlay": args.overlay or args.pose_live or args.hand_live, "graph": False}
+    view = {"overlay": args.overlay or args.pose_live or args.hand_live, "graph": bool(getattr(args, "graph", False))}
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     inp, name = _make_input(args, pg)
     ctrl = Control(mode=args.control, k=args.k)
+    explicit = getattr(args, "explicit", ())
+    saved = {} if args.headless else launcher.load()
+    launcher.apply_saved(saved, getattr(inp, "map", None), ctrl, explicit)
     script = getattr(inp, "script", None)
     dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
     title_font = pg.font.SysFont("dejavusans", 20, bold=True)
@@ -382,14 +386,15 @@ def run(args):
         use_ov = view["overlay"]
         rect = scene_rect(pg, size, dev)
         cam = OverlayCamera(rect.size) if use_ov else Camera(rect.size, dist=4.0)
+        mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
         marker = None
         wrist = getattr(inp, "wrist_px", None)
         if use_ov and frame is not None and wrist is not None:
-            wx = (wrist[0] if args.no_mirror else 1 - wrist[0]) * rect.w
+            wx = (1 - wrist[0] if mir else wrist[0]) * rect.w
             marker = (int(wx), int(wrist[1] * rect.h))
         backdrop = None
         if use_ov:
-            backdrop = backdrop_surface(pg, frame, rect.size, not args.no_mirror) if frame is not None else backdrop_cache.setdefault(
+            backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size))
         extra = (lambda scene: draw_graph(pg, scene, inp, font)) if view["graph"] and use_ov and hasattr(inp, "map") else None
         fps = clock.get_fps()
@@ -435,6 +440,8 @@ def run(args):
                     shots.append(ts)
             if sphere.t >= args.seconds:
                 running = False
+    if not args.headless:
+        launcher.save({**saved, **launcher.collect(getattr(inp, "map", None), ctrl)})
     (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log}, indent=1))
     if hasattr(inp, "close"):
         inp.close()
@@ -442,8 +449,16 @@ def run(args):
     return log, time.perf_counter() - t_wall
 
 
-def main():
-    ap = argparse.ArgumentParser()
+def main(argv=None):
+    import sys
+
+    from . import launcher
+
+    argv = sys.argv[1:] if argv is None else list(argv)
+    ap = argparse.ArgumentParser(description="Kinetic sandbox. No arguments: start menu. --preset hand|pose|avatar|replay sets a "
+                                 "sensible session; explicit flags override it.")
+    ap.add_argument("--preset", choices=list(launcher.PRESETS), help="; ".join(f"{n}: {d}" for n, (_, d) in launcher.PRESETS.items()))
+    ap.add_argument("--graph", action="store_true", help="start with the graph view on")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
     ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
@@ -462,7 +477,18 @@ def main():
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])
     ap.add_argument("--out", default="data/sandbox")
-    log, wall = run(ap.parse_args())
+    if not argv:
+        picked = launcher.start_menu()
+        if picked is None:
+            return
+        argv = ["--preset", picked[0], "--camera", str(picked[1])]
+    pre = ap.parse_known_args(argv)[0].preset
+    if pre:
+        ap.set_defaults(**launcher.PRESETS[pre][0])
+    args = ap.parse_args(argv)
+    dests = {"--control": "mode", "--k": "k", "--no-mirror": "mirror"}
+    args.explicit = {d for f, d in dests.items() if any(a == f or a.startswith(f + "=") for a in argv)}
+    log, wall = run(args)
     print(f"{len(log)} trials, wall {wall:.1f} s")
 
 
