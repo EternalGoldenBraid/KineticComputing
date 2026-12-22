@@ -68,3 +68,12 @@ uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run2.js
 uv run python -m kineticcomputing.interface.hand_plots data/hand/run2.jsonl docs/public/exp/hand-pose-benchmark
 ```
 
+
+## Next: RGB vs infrared (hypothesis)
+
+The laptop also has an IR camera (`/dev/video2`, GREY 640x360 at 20 fps; the RGB camera `/dev/video0` is MJPG, up to 30 fps). Nicklas approved trying it. This is a hypothesis: MediaPipe is trained on colour images, so greyscale IR frames may reduce detection or add jitter, and the IR emitter may need a Linux tool to switch on. The comparison is RGB vs IR in the same room; `record --device N` converts greyscale to BGR and prints the driver-reported and achieved fps. Landmarks and timings only; no frames are saved.
+
+```
+uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run3.jsonl --models mediapipe-hand --device 0   # RGB, after exposure_dynamic_framerate=0
+uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run4.jsonl --models mediapipe-hand --device 2   # IR
+```

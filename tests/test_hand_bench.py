@@ -32,3 +32,15 @@ def test_analyse_filter_trades_jitter_for_lag(tmp_path):
     r = hand_bench.analyse(p)["results"]
     assert r["m|OneEuro(1,3)"]["jitter_std_px"] < r["m|none"]["jitter_std_px"] < r["pose|none"]["jitter_std_px"]
     assert r["m|OneEuro(1,3)"]["lag_ms"] > r["m|none"]["lag_ms"] == 0
+
+
+def test_bgr_wrapper_converts_grey_only():
+    class Cap:
+        def __init__(self, img):
+            self.img = img
+
+        def read(self):
+            return True, self.img
+
+    assert hand_bench._Bgr(Cap(np.zeros((4, 6), np.uint8))).read()[1].shape == (4, 6, 3)
+    assert hand_bench._Bgr(Cap(np.zeros((4, 6, 3), np.uint8))).read()[1].shape == (4, 6, 3)

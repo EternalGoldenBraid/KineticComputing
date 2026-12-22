@@ -6,7 +6,7 @@ A new model means a new session; sessions are comparable by protocol, not frame 
 
 Record (landmarks and timings only; the camera image is never shown or stored):
     uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run1.jsonl \
-        [--models mediapipe-hand,rtmpose-hand]
+        [--models mediapipe-hand,rtmpose-hand] [--device N]
 Protocol: a countdown, then STILL seconds holding one hand still in front of the camera, then MOVE seconds
 waving it quickly left-right. Analyse (no camera):
     uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run1.jsonl [--json out.json]
@@ -24,6 +24,7 @@ import sys
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from .filters import OneEuro
@@ -32,12 +33,31 @@ FILTERS = {"none": None, "OneEuro(1,3)": (1.0, 3.0), "OneEuro(0.5,10)": (0.5, 10
 POSE_WRISTS = (15, 16)
 
 
+class _Bgr:
+    """VideoCapture wrapper: single-channel (IR/GREY) frames become 3-channel BGR, colour frames pass through."""
+
+    def __init__(self, cap):
+        self._cap = cap
+
+    def read(self):
+        ok, img = self._cap.read()
+        if ok and (img.ndim == 2 or img.shape[2] == 1):
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        return ok, img
+
+    def __getattr__(self, name):
+        return getattr(self._cap, name)
+
+
 def record(out: Path, still: float, move: float, camera: int, models: list[str]):
     from .capture import LiveCamera
     from .hand import MODELS
 
     cam, hands = LiveCamera(camera), {m: MODELS[m]() for m in models}
+    cam._cap = _Bgr(cam._cap)
     width = cam._cap.get(3)
+    fourcc = int(cam._cap.get(cv2.CAP_PROP_FOURCC)).to_bytes(4, "little").decode("ascii", "replace")
+    print(f"device {camera}: {int(width)}x{int(cam._cap.get(4))} {fourcc}, driver-reported {cam._cap.get(cv2.CAP_PROP_FPS):.1f} fps")
     rows = []
     for phase, dur, msg in (("still", still, "hold ONE hand STILL, close to the camera"),
                             ("move", move, "wave the hand quickly left-right")):
@@ -65,8 +85,12 @@ def record(out: Path, still: float, move: float, camera: int, models: list[str])
             rows.append(row)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     with Path(out).open("w") as f:
-        f.write(json.dumps({"format": "hand-bench-v1", "width_px": width, "models": models, "still_s": still, "move_s": move}) + "\n")
+        f.write(json.dumps({"format": "hand-bench-v1", "width_px": width, "models": models, "device": camera, "fourcc": fourcc, "still_s": still, "move_s": move}) + "\n")
         f.writelines(json.dumps(r) + "\n" for r in rows)
+    for phase in ("still", "move"):
+        ts = [r["t"] for r in rows if r["phase"] == phase]
+        if len(ts) > 1:
+            print(f"{phase}: achieved {(len(ts) - 1) / (ts[-1] - ts[0]):.1f} fps")
     print(f"wrote {len(rows)} frames to {out}")
 
 
@@ -167,7 +191,8 @@ def main():
     r.add_argument("--out", required=True, type=Path)
     r.add_argument("--still", type=float, default=10.0)
     r.add_argument("--move", type=float, default=10.0)
-    r.add_argument("--camera", type=int, default=0)
+    r.add_argument("--device", "--camera", dest="camera", type=int, default=0,
+                   help="V4L2 index; 0 = RGB, 2 = IR on this laptop")
     r.add_argument("--models", default="mediapipe-hand", help="comma list from: mediapipe-hand, rtmpose-hand")
     a = sub.add_parser("analyse")
     a.add_argument("path", type=Path)
