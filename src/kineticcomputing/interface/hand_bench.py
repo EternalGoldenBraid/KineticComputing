@@ -1,7 +1,12 @@
-"""WP7.6 laptop baseline: wrist jitter and filter lag, MediaPipe Pose wrist vs MediaPipe HandLandmarker wrist.
+"""WP7.6 baseline: wrist jitter and filter lag, MediaPipe Pose wrist vs hand models (MediaPipe, RTMPose-hand).
+
+Cross-model comparison without saving video: every model in --models runs live on the same camera frame in
+one session, so all see identical input and only landmarks and timings are logged (hand-bench-v1).
+A new model means a new session; sessions are comparable by protocol, not frame by frame.
 
 Record (landmarks and timings only; the camera image is never shown or stored):
-    uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run1.jsonl
+    uv run --group camera python -m kineticcomputing.interface.hand_bench record --out data/hand/run1.jsonl \
+        [--models mediapipe-hand,rtmpose-hand]
 Protocol: a countdown, then STILL seconds holding one hand still in front of the camera, then MOVE seconds
 waving it quickly left-right. Analyse (no camera):
     uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run1.jsonl [--json out.json]
@@ -27,11 +32,11 @@ FILTERS = {"none": None, "OneEuro(1,3)": (1.0, 3.0), "OneEuro(0.5,10)": (0.5, 10
 POSE_WRISTS = (15, 16)
 
 
-def record(out: Path, still: float, move: float, camera: int):
+def record(out: Path, still: float, move: float, camera: int, models: list[str]):
     from .capture import LiveCamera
-    from .hand import MediaPipeHand
+    from .hand import MODELS
 
-    cam, hand = LiveCamera(camera), MediaPipeHand()
+    cam, hands = LiveCamera(camera), {m: MODELS[m]() for m in models}
     width = cam._cap.get(3)
     rows = []
     for phase, dur, msg in (("still", still, "hold ONE hand STILL, close to the camera"),
@@ -48,17 +53,18 @@ def record(out: Path, still: float, move: float, camera: int):
             if r is None:
                 continue
             img, pf, pose_img = r
-            hf = hand.detect(img, pf.t)
-            rows.append({
-                "phase": phase, "t": round(pf.t, 4), "pose_latency_ms": round(pf.latency_ms, 2),
-                "hand_latency_ms": round(hf.latency_ms, 2),
-                "pose_wrists": None if pose_img is None else [pose_img[i] for i in POSE_WRISTS],
-                "hand_wrist": None if hf.img is None else hf.img[0].tolist(),
-                "hand_score": None if hf.vis is None else float(hf.vis[0]),
-            })
+            row = {"phase": phase, "t": round(pf.t, 4), "pose": {
+                "latency_ms": round(pf.latency_ms, 2),
+                "wrists": None if pose_img is None else [pose_img[i] for i in POSE_WRISTS]}}
+            for name, hand in hands.items():  # every model sees the same frame; no frame is stored
+                hf = hand.detect(img, pf.t)
+                row[name] = {"latency_ms": round(hf.latency_ms, 2),
+                             "wrist": None if hf.img is None else hf.img[0].tolist(),
+                             "score": None if hf.vis is None else float(hf.vis[0])}
+            rows.append(row)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     with Path(out).open("w") as f:
-        f.write(json.dumps({"format": "hand-bench-v1", "width_px": width, "still_s": still, "move_s": move}) + "\n")
+        f.write(json.dumps({"format": "hand-bench-v1", "width_px": width, "models": models, "still_s": still, "move_s": move}) + "\n")
         f.writelines(json.dumps(r) + "\n" for r in rows)
     print(f"wrote {len(rows)} frames to {out}")
 
@@ -66,17 +72,19 @@ def record(out: Path, still: float, move: float, camera: int):
 def _xy(rows, source, side):
     xy = np.full((len(rows), 2), np.nan)
     for k, r in enumerate(rows):
-        v = r["hand_wrist"] if source == "hand" else (None if r["pose_wrists"] is None else r["pose_wrists"][side])
+        v = r["pose"]["wrists"][side] if source == "pose" and r["pose"]["wrists"] else \
+            None if source == "pose" else r[source]["wrist"]
         if v is not None:
             xy[k] = v
     return xy
 
 
-def _pose_side(rows):
-    d = [0.0, 0.0]
+def _pose_side(rows, ref):
+    """The pose wrist (left/right index) that follows the reference hand model's wrist."""
+    d = [np.inf, np.inf]
     for side in (0, 1):
-        diffs = [np.hypot(*(np.subtract(r["pose_wrists"][side], r["hand_wrist"])))
-                 for r in rows if r["pose_wrists"] is not None and r["hand_wrist"] is not None]
+        diffs = [np.hypot(*np.subtract(r["pose"]["wrists"][side], r[ref]["wrist"]))
+                 for r in rows if r["pose"]["wrists"] and r[ref]["wrist"]]
         d[side] = np.mean(diffs) if diffs else np.inf
     return int(np.argmin(d))
 
@@ -118,9 +126,10 @@ def analyse(path: Path):
     with Path(path).open() as f:
         header = json.loads(f.readline())
         rows = [json.loads(line) for line in f]
-    width, side = header["width_px"], _pose_side(rows)
+    models = header.get("models", ["mediapipe-hand"])
+    width, side = header["width_px"], _pose_side(rows, models[0])
     out = {"header": header, "pose_side": side, "results": {}}
-    for source, lat_key in (("pose", "pose_latency_ms"), ("hand", "hand_latency_ms")):
+    for source in ["pose", *models]:
         for fname, cfg in FILTERS.items():
             res = {}
             for phase in ("still", "move"):
@@ -139,8 +148,8 @@ def analyse(path: Path):
                 "lag_ms": _lag_ms(tm, xm[:, 0], fm[:, 0]),
                 "missing_rate": float(np.mean(np.isnan(xy[:, 0]))),
                 "fps": float((len(pr) - 1) / (t[-1] - t[0])) if len(pr) > 1 else float("nan"),
-                "latency_ms_p50": float(np.percentile([r[lat_key] for r in pr], 50)),
-                "latency_ms_p95": float(np.percentile([r[lat_key] for r in pr], 95)),
+                "latency_ms_p50": float(np.percentile([r[source]["latency_ms"] for r in pr], 50)),
+                "latency_ms_p95": float(np.percentile([r[source]["latency_ms"] for r in pr], 95)),
                 "n_still": int(ok.sum()),
             }
     return out
@@ -154,12 +163,13 @@ def main():
     r.add_argument("--still", type=float, default=10.0)
     r.add_argument("--move", type=float, default=10.0)
     r.add_argument("--camera", type=int, default=0)
+    r.add_argument("--models", default="mediapipe-hand", help="comma list from: mediapipe-hand, rtmpose-hand")
     a = sub.add_parser("analyse")
     a.add_argument("path", type=Path)
     a.add_argument("--json", type=Path)
     args = ap.parse_args()
     if args.cmd == "record":
-        record(args.out, args.still, args.move, args.camera)
+        record(args.out, args.still, args.move, args.camera, args.models.split(","))
         return
     out = analyse(args.path)
     print(f"pose wrist side index {out['pose_side']}")
