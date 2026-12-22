@@ -28,6 +28,17 @@ class PoseToForce:
     _buf: list = field(default_factory=list)
     _f: np.ndarray = field(default_factory=lambda: np.zeros(3))
     _t: float | None = None
+    pose: np.ndarray | None = None  # last normalised pose (None = missing); for the dev panel
+    wrist_xyz: np.ndarray | None = None  # last wrist position used (after mirror)
+    n_seen: int = 0
+    n_missing: int = 0
+
+    def recalibrate(self):
+        self.neutral, self._buf = None, []
+
+    @property
+    def calib_progress(self) -> float:
+        return 1.0 if self.neutral is not None else len(self._buf) / self.calib_frames
 
     @property
     def calibrating(self) -> bool:
@@ -35,6 +46,9 @@ class PoseToForce:
 
     def update(self, frame: PoseFrame) -> np.ndarray:
         p = normalise(frame)
+        self.pose = p
+        self.n_seen += 1
+        self.n_missing += p is None
         dt = 0.0 if self._t is None else max(frame.t - self._t, 0.0)
         self._t = frame.t
         target = np.zeros(3)
@@ -42,6 +56,7 @@ class PoseToForce:
             w = p[self.wrist].copy()
             if self.mirror:
                 w[0] = -w[0]
+            self.wrist_xyz = w
             if self.neutral is None:
                 self._buf.append(w)
                 if len(self._buf) >= self.calib_frames:
@@ -66,6 +81,9 @@ class ReplayPoseInput:
             self.f = self.map.update(self.frames[self._i])
             self._i += 1
         return self.f
+
+    def recalibrate(self):
+        self.map.recalibrate()
 
     @property
     def status(self) -> str:
@@ -103,10 +121,48 @@ class LivePoseInput:
     def status(self) -> str:
         return "calibrating: hold your hand still" if self.map.calibrating else f"live pose, {self.latency_ms:.0f} ms"
 
+    def recalibrate(self):
+        self.map.recalibrate()
+
     def close(self):
         self._stop = True
         self._thread.join(timeout=2)
         self._cam.close()
+
+
+class AvatarInput:
+    """Virtual body for testing without a camera: keys move a virtual right wrist; the pose goes through the real mapper.
+
+    Arrows = wrist right/up, Q/E = away from / toward the camera. The deflection is a position (not a force),
+    so the dead zone, calibration and smoothing are exercised exactly as with a real estimator.
+    """
+
+    REACH = 0.6  # shoulder widths of wrist travel at full key deflection
+
+    def __init__(self, pygame, mapper: PoseToForce | None = None, fps: float = 30.0):
+        from .pose import synthetic_log
+
+        self.pg, self.map, self.fps = pygame, mapper or PoseToForce(), fps
+        self.base = synthetic_log(seconds=1, fps=fps, seed=0)[0].lm.copy()
+        self.base[R_WRIST] = [-0.3, -0.45, -0.05]  # rest: hand at shoulder height
+        self.f, self._t, self.offset = np.zeros(3), -1.0, np.zeros(3)
+
+    def sample(self, sphere, trial, t):
+        pg, k = self.pg, self.pg.key.get_pressed()
+        self.offset = self.REACH * np.array([k[pg.K_RIGHT] - k[pg.K_LEFT], k[pg.K_UP] - k[pg.K_DOWN], k[pg.K_e] - k[pg.K_q]], float)
+        if t - self._t >= 1 / self.fps:
+            self._t = t
+            lm = self.base.copy()
+            lm[R_WRIST] += 0.4 * self.offset * np.array([1.0, -1.0, -1.0])  # shoulder width 0.4 m, estimator axes
+            self.f = self.map.update(PoseFrame(t, lm, np.full(len(lm), 0.95), 0.0))
+        return self.f
+
+    @property
+    def status(self) -> str:
+        return "avatar: calibrating, hold still" if self.map.calibrating else "avatar (virtual body)"
+
+    def recalibrate(self):
+        self.map.recalibrate()
 
 
 def scripted_motion(fps: float = 30.0, rest: float = 1.5, move: float = 1.0) -> tuple[list[PoseFrame], list[tuple[str, float, float]]]:

@@ -152,7 +152,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, la
 
 
 def _make_input(args, pg):
-    from .pose_control import LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
+    from .pose_control import AvatarInput, LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
     from .pose import read_log
 
     mapper = PoseToForce(mirror=args.mirror)
@@ -161,6 +161,8 @@ def _make_input(args, pg):
     if args.pose_replay:
         frames = scripted_motion()[0] if args.pose_replay == "scripted" else read_log(args.pose_replay)[1]
         return ReplayPoseInput(frames, mapper), f"POSE replay ({args.pose_replay})"
+    if args.pose_avatar:
+        return AvatarInput(pg, mapper), "AVATAR (virtual body)"
     if args.headless:
         return SyntheticInput(), "SYNTHETIC autopilot input"
     return KeyboardInput(pg), "KEYBOARD input"
@@ -181,6 +183,7 @@ def run(args):
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     inp, name = _make_input(args, pg)
+    dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
     label = f"{name}  field: {args.field}"
     trial = new_trial(rng, sphere)
     trial.begin(sphere)
@@ -193,6 +196,10 @@ def run(args):
         for e in pg.event.get():
             if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
                 running = False
+            if e.type == pg.KEYDOWN and e.key == pg.K_d and hasattr(inp, "map"):
+                dev = not dev
+            if e.type == pg.KEYDOWN and e.key == pg.K_c and hasattr(inp, "recalibrate"):
+                inp.recalibrate()
             if e.type == pg.KEYDOWN and e.key == pg.K_v:
                 overlay = not overlay
             if e.type == pg.KEYDOWN and e.key == pg.K_r:
@@ -224,6 +231,10 @@ def run(args):
             marker = (int(wx), int(wrist[1] * size[1]))
         draw(pg, screen, font, ov_cam if use_ov else cam, sphere, trial, field, f, trail, log, label,
              getattr(inp, "status", ""), backdrop_surface(pg, frame, size, args.mirror) if use_ov else None, marker)
+        if dev:
+            from .devpanel import draw_dev
+
+            draw_dev(pg, screen, font, inp, f, clock.get_fps())
         pg.display.flip()
         if args.headless:
             for ts in args.shots:
@@ -244,6 +255,7 @@ def main():
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
     ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
+    ap.add_argument("--pose-avatar", action="store_true", help="virtual body driven by the keys through the real pose mapper (no camera)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--mirror", action="store_true", help="flip x of the pose input")

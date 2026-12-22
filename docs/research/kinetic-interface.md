@@ -37,6 +37,9 @@ m r″ = F − γ r′   in the cube [−1, 1]³, semi-implicit Euler at a fixed
 | 7.3 (#7) | Pose-to-field baseline | 7.1, 7.2 | A transparent mapping (dead zone, damping, calibration) makes the sphere controllable. Observable: latency, stability, target acquisition. | first version built; verified on a scripted motion only |
 | 7.4 (#8) | Personalised learning | 7.3, Nicklas | History/dynamics predict the cue better than static pose on held-out trials. Observable: directional error, acquisition time, overshoot, unintended movement, uncertainty. | proposed, needs a human |
 | 7.5 (#9) | Later | 7.4 | Spatial fields, IMU/neural modalities, navigation semantics. | later |
+| 7.6 (#11) | Hand-pose model survey and benchmark | 7.7 | Some hand model gives usable, low-latency keypoints at close range on a laptop and on an embedded GPU board. Observable: fps, latency, missing rate, z usefulness. | proposed; owner hand-pose-research |
+| 7.7 (#12) | Adaptive keypoint subgraph | 7.3 | Control quality degrades gracefully as the interpreted subgraph shrinks (full body, upper body, hand and torso, hand). Observable: acquisition time, overshoot, latency and compute vs node count. | proposed; owner adaptive-subgraph |
+| 7.8 (#13) | UX test bench: dev panel, virtual avatar | 7.3 | A developer panel and a virtual avatar make the pose-to-force mapping inspectable without a camera. Observable: calibration/neutral/dead-zone shown live; headless avatar runs. | first version built, uncommitted; owner kinetic-dev |
 
 The vision constraint holds throughout: the computer presents the directional cue, the human invents the movement ([vision](/vision)). Learned intent is never claimed from synthetic data.
 
