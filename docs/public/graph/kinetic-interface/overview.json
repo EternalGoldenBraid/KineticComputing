@@ -1,0 +1,180 @@
+{
+ "nodes": [
+  {
+   "id": "root",
+   "title": "WP7 root: Kinetic interface",
+   "body": "Body \u2192 pose \u2192 z(t) \u2192 field \u2192\nobject \u2192 feedback \u2192 adaptation\nIssue #4",
+   "status": "proposed",
+   "parent": null,
+   "kind": "node",
+   "fill": "#2e2208",
+   "stroke": "#f59e0b",
+   "font": "#f8fafc",
+   "x": 600,
+   "y": 0,
+   "w": 260,
+   "h": 150,
+   "topics": [],
+   "link": "/research/kinetic-interface"
+  },
+  {
+   "id": "c1",
+   "title": "7.1 Sandbox",
+   "body": "Sphere in cube, force input\nMilestone 1: runnable",
+   "status": "doing",
+   "parent": null,
+   "kind": "node",
+   "fill": "#0c2a24",
+   "stroke": "#34d399",
+   "font": "#f8fafc",
+   "x": 0,
+   "y": 260,
+   "w": 260,
+   "h": 150,
+   "topics": [],
+   "link": "/research/kinetic-interface#child-experiments"
+  },
+  {
+   "id": "c2",
+   "title": "7.2 Pose frontend",
+   "body": "Existing estimator, replayable\npose log, live view",
+   "status": "proposed",
+   "parent": null,
+   "kind": "node",
+   "fill": "#0c2438",
+   "stroke": "#38bdf8",
+   "font": "#f8fafc",
+   "x": 300,
+   "y": 260,
+   "w": 260,
+   "h": 150,
+   "topics": [],
+   "link": "/research/kinetic-interface#child-experiments"
+  },
+  {
+   "id": "c3",
+   "title": "7.3 Pose\u2192field baseline",
+   "body": "Transparent mapping, dead zone,\nlatency and stability",
+   "status": "proposed",
+   "parent": null,
+   "kind": "node",
+   "fill": "#201a38",
+   "stroke": "#a78bfa",
+   "font": "#f8fafc",
+   "x": 600,
+   "y": 260,
+   "w": 260,
+   "h": 150,
+   "topics": [],
+   "link": "/research/kinetic-interface#child-experiments"
+  },
+  {
+   "id": "c4",
+   "title": "7.4 Personalized learning",
+   "body": "Cue \u2192 free movement \u2192 fit\nStatic vs history; needs Nicklas",
+   "status": "proposed",
+   "parent": null,
+   "kind": "node",
+   "fill": "#201a38",
+   "stroke": "#a78bfa",
+   "font": "#f8fafc",
+   "x": 900,
+   "y": 260,
+   "w": 260,
+   "h": 150,
+   "topics": [],
+   "link": "/research/kinetic-interface#child-experiments"
+  },
+  {
+   "id": "c5",
+   "title": "7.5 Later",
+   "body": "Spatial fields, IMU/neural,\nnavigation semantics",
+   "status": "later",
+   "parent": null,
+   "kind": "node",
+   "fill": "#1e293b",
+   "stroke": "#94a3b8",
+   "font": "#f8fafc",
+   "x": 1200,
+   "y": 260,
+   "w": 260,
+   "h": 150,
+   "topics": [],
+   "link": "/research/kinetic-interface#child-experiments"
+  }
+ ],
+ "edges": [
+  {
+   "id": "r1",
+   "source": "root",
+   "target": "c1",
+   "color": "#f59e0b",
+   "dashed": false,
+   "label": ""
+  },
+  {
+   "id": "r2",
+   "source": "root",
+   "target": "c2",
+   "color": "#f59e0b",
+   "dashed": false,
+   "label": ""
+  },
+  {
+   "id": "r3",
+   "source": "root",
+   "target": "c3",
+   "color": "#f59e0b",
+   "dashed": false,
+   "label": ""
+  },
+  {
+   "id": "r4",
+   "source": "root",
+   "target": "c4",
+   "color": "#f59e0b",
+   "dashed": false,
+   "label": ""
+  },
+  {
+   "id": "r5",
+   "source": "root",
+   "target": "c5",
+   "color": "#f59e0b",
+   "dashed": true,
+   "label": ""
+  },
+  {
+   "id": "d1",
+   "source": "c1",
+   "target": "c3",
+   "color": "#34d399",
+   "dashed": false,
+   "label": "needs"
+  },
+  {
+   "id": "d2",
+   "source": "c2",
+   "target": "c3",
+   "color": "#38bdf8",
+   "dashed": false,
+   "label": "needs"
+  },
+  {
+   "id": "d3",
+   "source": "c3",
+   "target": "c4",
+   "color": "#a78bfa",
+   "dashed": false,
+   "label": "needs"
+  },
+  {
+   "id": "d4",
+   "source": "c4",
+   "target": "c5",
+   "color": "#94a3b8",
+   "dashed": true,
+   "label": "later"
+  }
+ ]
+}
