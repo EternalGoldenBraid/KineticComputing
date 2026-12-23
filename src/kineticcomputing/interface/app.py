@@ -432,7 +432,7 @@ def run(args):
         if dev:
             draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font)
         if panel.help:
-            draw_help(pg, screen, fonts, screen.get_rect())
+            draw_help(pg, screen, fonts, screen.get_rect(), panel.params, panel.page)
         disp.present()
         if args.headless:
             for ts in args.shots:

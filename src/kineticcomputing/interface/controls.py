@@ -18,9 +18,25 @@ HELP = [
     ("Flux", [(":set substrate spatial", "field over the cube (default); uniform = one force everywhere"), (":set slice x", "slice axis of the arrow field")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :reset :cue :pause", "same as the keys"),
-                      (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
+                      (":help kappa", "what a parameter does"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
+
+
+# Single source of truth for what each parameter means: name -> (unit, one-line effect). Read by the panel hint, `?`
+# help, `:help <param>` and the docs generator (param_clips).
+PARAM_DOC = {
+    "kappa": ("force per s", "how hard a gesture pushes: larger = stronger force from the same motion"),
+    "tau_s": ("s", "how long the field remembers a gesture: larger = longer glide"),
+    "substrate": ("choice", "uniform: one force everywhere from the mean motion; spatial: each node pushes near itself"),
+    "sigma": ("cube half-sides", "how far a node's push spreads: larger = broader, softer field"),
+    "diffuse": ("1/s", "how fast the field smooths out: larger = blurrier field"),
+    "slice": ("axis", "view only: the arrow slice is normal to this axis"),
+    "mirror": ("switch", "flip left/right so the sphere moves like your reflection (recalibrates)"),
+    "mouth": ("switch", "face only: an open mouth multiplies kappa by 1 to 3"),
+    "overlay": ("switch", "view only: camera image behind the cube"),
+    "graph": ("switch", "view only: draw the skeleton and the nodes that count"),
+}
 
 
 @dataclass
@@ -37,6 +53,15 @@ class Param:
     @property
     def is_bool(self) -> bool:
         return self.step == 0.0 and not self.choices
+
+    @property
+    def range_text(self) -> str:
+        return "/".join(self.choices) if self.choices else "on/off" if self.is_bool else f"{self.lo:g} to {self.hi:g}"
+
+    @property
+    def doc(self) -> str:
+        unit, effect = PARAM_DOC[self.name]
+        return f"{self.name} ({unit}; {self.range_text}): {effect}"
 
     def text(self) -> str:
         v = self.get()
@@ -95,6 +120,7 @@ class ControlPanel:
     def __init__(self, params: list[Param], actions: dict[str, Callable[[list[str]], str]]):
         self.params, self.actions = params, actions
         self.focus, self.sel, self.cmd, self.help, self.msg = False, 0, None, False, ""
+        self.page = 0  # help page: 0 keys, 1 parameters
 
     @property
     def shown(self) -> list[Param]:
@@ -107,13 +133,16 @@ class ControlPanel:
         if self.cmd is not None:
             return self._cmd_key(pg, e, ch)
         if self.help:
-            self.help = False
+            if e.key in (pg.K_TAB, pg.K_RIGHT) or ch == "?":  # next page; any other key closes
+                self.page = 1 - self.page
+            else:
+                self.help, self.page = False, 0
             return True
         if ch == ":":
             self.cmd = ""
             return True
         if ch == "?":
-            self.help = True
+            self.help, self.page = True, 0
             return True
         if e.key in (pg.K_TAB, pg.K_BACKQUOTE):
             self.focus = not self.focus
@@ -159,6 +188,9 @@ class ControlPanel:
             return f"{rest[0]} = {names[rest[0]].text()}"
         verb = {"q": "quit", "recalibrate": "recal"}.get(verb, verb)
         if verb == "help":
+            if rest:
+                hit = {p.name: p for p in self.params}.get(rest[0])
+                return hit.doc if hit else f"no parameter {rest[0]!r}; try :help {self.params[0].name}"
             self.help = True
             return ""
         if verb in self.actions:
@@ -177,6 +209,17 @@ class ControlPanel:
             surf.blit(font.render(("> " if sel else "  ") + p.name, True, col), (x, y))
             surf.blit(font.render(p.text(), True, col), (x + 150, y))
             y += 20
+        shown = self.shown
+        if self.focus and shown:  # hint for the selected row: what it is, its unit and range, what it does
+            hint, line, y = shown[min(self.sel, len(shown) - 1)].doc, "", y + 6
+            for word in hint.split():
+                if line and font.size(line + " " + word)[0] > w - 12:
+                    surf.blit(font.render(line, True, (170, 176, 186)), (x, y))
+                    line, y = word, y + 18
+                else:
+                    line = (line + " " + word).strip()
+            surf.blit(font.render(line, True, (170, 176, 186)), (x, y))
+            y += 18
         return y
 
     def draw_cmdline(self, pg, surf, font, x, y):
@@ -184,14 +227,23 @@ class ControlPanel:
             surf.blit(font.render(":" + self.cmd + "_", True, ACCENT), (x, y))
 
 
-def draw_help(pg, surf, fonts, rect):
+def draw_help(pg, surf, fonts, rect, params=(), page=0):
     big, small = fonts
     box = pg.Surface(rect.size, pg.SRCALPHA)
     box.fill((10, 12, 15, 255))
     surf.blit(box, rect.topleft)
     pg.draw.rect(surf, ACCENT, rect, 2)
-    surf.blit(big.render("KEYS", True, ACCENT), (rect.x + 16, rect.y + 8))
+    surf.blit(big.render("PARAMETERS" if page else "KEYS", True, ACCENT), (rect.x + 16, rect.y + 8))
+    surf.blit(small.render("Tab / ?: " + ("keys" if page else "parameters") + "    any other key closes", True, DIM), (rect.right - 330, rect.y + 16))
     y = rect.y + 48
+    if page:
+        for p in params:
+            unit, effect = PARAM_DOC[p.name]
+            surf.blit(small.render(p.name, True, FG), (rect.x + 28, y))
+            surf.blit(small.render(f"{unit};  {p.range_text}", True, ACCENT), (rect.x + 150, y))
+            surf.blit(small.render(effect, True, DIM), (rect.x + 28, y + 18))
+            y += 44
+        return
     for title, rows in HELP:
         surf.blit(small.render(title, True, ACCENT), (rect.x + 16, y))
         y += 20

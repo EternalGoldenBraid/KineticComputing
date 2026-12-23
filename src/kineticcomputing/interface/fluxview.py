@@ -30,7 +30,7 @@ def slice_points(axis: int, level: float, a: np.ndarray, b: np.ndarray) -> np.nd
     return P
 
 
-def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells: int, font, arrows: int = 9):
+def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells: int, font, arrows: int = 9, legend: bool = True):
     """Heatmap (cells at the substrate's own resolution) under a dense arrow field; `f_ref` is the |F| that maps to the top colour."""
     half = 1.0 / (n_cells - 1)
     g = np.linspace(-1.0, 1.0, n_cells)
@@ -63,6 +63,8 @@ def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells
         b, _, _ = cam.project(p + F / n * min(0.25, 0.25 * n / f_ref + 0.04))
         pg.draw.line(surf, col, a, b, 2)
         pg.draw.circle(surf, col, b, 3)
+    if not legend:
+        return
     x, y = 10, surf.get_height() - 62
     for k in range(70):
         pg.draw.line(surf, ramp(k / 69), (x + k, y), (x + k, y + 8))

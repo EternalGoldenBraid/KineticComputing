@@ -410,3 +410,34 @@ def test_face_nodes_draw_in_dev_panel_and_graph_view():
     draw_dev(pg, surf, font, inp, np.zeros(3), 60.0)
     draw_graph(pg, surf, inp, font)
     draw_flux(pg, surf, inp, Flux(), font)
+
+
+def test_every_panel_param_is_documented_and_help_command_prints_it(setup):
+    from kineticcomputing.interface.controls import PARAM_DOC
+
+    panel = setup[3]
+    face = build_params(PoseToForce(), {"overlay": False, "graph": False, "has_mouth": True}, lambda: None, lambda k, v: None, Flux())
+    for p in face:
+        assert p.name in PARAM_DOC and p.doc.startswith(p.name)
+    msg = panel.run("help tau_s")
+    assert "tau_s" in msg and "(s;" in msg and "0.05 to 5" in msg
+    assert "no parameter" in panel.run("help nope")
+    panel.run("help")
+    assert panel.help
+    panel.handle(pg, key(pg.K_TAB))  # second page, then any other key closes
+    assert panel.help and panel.page == 1
+    panel.handle(pg, key(pg.K_x, "x"))
+    assert not panel.help
+
+
+def test_param_clip_numbers_follow_the_parameter_and_clip_encodes(tmp_path):
+    import shutil
+
+    from kineticcomputing.interface.param_clips import make_clip
+
+    pg.init()
+    res = make_clip(pg, "pose", "kappa", tmp_path if shutil.which("ffmpeg") else None)
+    peaks = [r["peak_force"] for r in res["rows"]]
+    assert peaks == sorted(peaks) and peaks[0] < peaks[-1]  # same motion, stronger kappa, stronger force
+    if shutil.which("ffmpeg"):
+        assert 0 < (tmp_path / res["clip"]).stat().st_size < 500_000
