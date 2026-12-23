@@ -13,7 +13,7 @@ from . import cameras as cams_mod
 
 SETTINGS = Path("data/kinetic_settings.json")
 OLD_SETTINGS = Path("data/sandbox_settings.json")  # read once if the new file does not exist yet
-SAVED = ("kappa", "tau_s", "sigma", "diffuse", "substrate", "mirror")
+SAVED = ("kappa", "tau_s", "sigma", "diffuse", "substrate", "mirror", "selection")
 
 PRESETS = {
     "hand": ({"hand_live": True, "overlay": True, "graph": True},
@@ -26,6 +26,12 @@ PRESETS = {
                "no camera: virtual body, W/S lift both hands, flux"),
     "people": ({"people_demo": True, "graph": True, "overlay": True},
                "no camera: two virtual bodies, the second enters and leaves (multi-person)"),
+    "hands+feet": ({"pose_live": True, "overlay": True, "graph": True, "select": "hands+feet"},
+                   "body on the webcam, only hands and feet count (WP7.16)"),
+    "face-min": ({"pose_live": True, "overlay": True, "graph": True, "select": "face-min"},
+                 "body on the webcam, only the 5 coarse face nodes count (head motion)"),
+    "foot": ({"pose_live": True, "overlay": True, "graph": True, "select": "foot"},
+             "body on the webcam, only the left foot counts (needs the foot in view)"),
     "replay": ({"pose_replay": "scripted"}, "no camera: the built-in scripted motion, flux"),
 }
 
@@ -108,25 +114,25 @@ class Menu:
         surf.blit(big.render("KINETIC", True, (255, 210, 70)), (40, 30))
         surf.blit(font.render("j / k select    Enter start    h / l camera    Esc quit", True, (140, 150, 165)), (40, 78))
         for i, n in enumerate(self.names):
-            y, on = 130 + i * 62, i == self.sel
+            y, on = 116 + i * 34, i == self.sel
             if on:
-                pg.draw.rect(surf, (36, 44, 60), (30, y - 6, 900, 54), border_radius=6)
-            surf.blit(big.render(("> " if on else "  ") + n, True, (255, 210, 70) if on else (200, 205, 215)), (40, y))
-            surf.blit(font.render(PRESETS[n][1], True, (160, 170, 185)), (230, y + 8))
+                pg.draw.rect(surf, (36, 44, 60), (30, y - 4, 900, 32), border_radius=6)
+            surf.blit(font.render(("> " if on else "  ") + n, True, (255, 210, 70) if on else (200, 205, 215)), (40, y))
+            surf.blit(font.render(PRESETS[n][1], True, (160, 170, 185)), (200, y))
         self.preview.show(self.cams[self.pos] if self.cams and self.uses_camera else None)
         title = "camera (h / l)" if self.uses_camera else "camera (not used by this preset)"
-        surf.blit(font.render(title, True, (140, 150, 165)), (40, 400))
+        surf.blit(font.render(title, True, (140, 150, 165)), (40, 440))
         for i, d in enumerate(self.cams):
             on = i == self.pos
-            surf.blit(font.render(("> " if on else "  ") + d.label, True, (110, 210, 150) if on else (150, 160, 175)), (40, 428 + 28 * i))
+            surf.blit(font.render(("> " if on else "  ") + d.label, True, (110, 210, 150) if on else (150, 160, 175)), (40, 468 + 28 * i))
         if not self.cams:
-            surf.blit(font.render("no capture device found", True, (230, 120, 100)), (40, 428))
+            surf.blit(font.render("no capture device found", True, (230, 120, 100)), (40, 468))
         self._draw_preview(pg, surf, font)
         surf.blit(font.render("Any flag you type still overrides a preset; panel values are remembered between runs.", True, (120, 130, 145)), (40, 660))
 
 
     def _draw_preview(self, pg, surf, font) -> None:
-        box = pg.Rect(620, 400, 300, 225)
+        box = pg.Rect(620, 440, 300, 225)
         pg.draw.rect(surf, (24, 28, 36), box)
         pg.draw.rect(surf, (60, 68, 84), box, 1)
         rgb = self.preview.frame()

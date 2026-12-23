@@ -283,6 +283,7 @@ def run(args):
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
     from .fluxview import AXES
     from .graphview import draw_flux, draw_graph
+    from .selectstate import SelectState
     from .slotstate import slots_of
 
     pg.init()
@@ -302,6 +303,15 @@ def run(args):
     explicit = getattr(args, "explicit", ())
     saved = {} if args.headless else launcher.load()
     launcher.apply_saved(saved, getattr(inp, "map", None), fx, explicit)
+    sel = SelectState()
+    if (d := saved.get("selection")) and not args.select:
+        sel.load(d)
+    if args.select:
+        try:
+            sel.choose(args.select)
+        except KeyError as e:
+            raise SystemExit(e.args[0])
+    view.update(select=sel, has_select=not (args.hand_live or args.face_live))
     script = getattr(inp, "script", None)
     dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
     title_font = pg.font.SysFont("dejavusans", 20, bold=True)
@@ -363,6 +373,20 @@ def run(args):
 
     actions = {n: (lambda a, n=n: act(n) or "") for n in ("recal", "reset", "cue", "pause", "quit", "graph")}
     actions["mode"] = mode_text
+
+    def cmd_select(a):
+        if not a:
+            return f"selection: {sel.name}; choices: {', '.join(sel.names)}"
+        sel.choose(a[0])
+        return f"selection: {sel.name}"
+
+    def cmd_group(a):
+        if not a:
+            return f"groups: {', '.join(sel.groups)}"
+        sel.toggle(a[0])
+        return f"group {a[0]}: {'in' if sel.has(a[0]) else 'out'} ({sel.name})"
+
+    actions["select"], actions["group"] = cmd_select, cmd_group
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph"}
     while running:
@@ -392,7 +416,7 @@ def run(args):
             u = inp.sample(sphere, trial, sphere.t)
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
-                fx.tick(slots_of(inp), sphere.dt)
+                fx.tick(slots_of(inp, sel.sel), sphere.dt)
                 fx.felt = fx.force(sphere.r)
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
             f = u + field.force(sphere.r, sphere.t)
@@ -419,7 +443,7 @@ def run(args):
         if use_ov:
             backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size))
-        extra = (lambda scene: (draw_graph(pg, scene, inp, font), draw_flux(pg, scene, inp, fx, font))) \
+        extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None), draw_flux(pg, scene, inp, fx, font))) \
             if view["graph"] and use_ov and hasattr(inp, "map") else None
         fps = clock.get_fps()
         mode = mode_info(args, inp, fps)
@@ -457,7 +481,7 @@ def run(args):
             if sphere.t >= args.seconds:
                 running = False
     if not args.headless:
-        launcher.save({**saved, **launcher.collect(getattr(inp, "map", None), fx)})
+        launcher.save({**saved, **launcher.collect(getattr(inp, "map", None), fx), "selection": sel.save()})
     (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log}, indent=1))
     if hasattr(inp, "close"):
         inp.close()
@@ -474,6 +498,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Kinetic. No arguments: start menu. --preset hand|pose|avatar|replay sets a "
                                  "sensible session; explicit flags override it.")
     ap.add_argument("--preset", choices=list(launcher.PRESETS), help="; ".join(f"{n}: {d}" for n, (_, d) in launcher.PRESETS.items()))
+    ap.add_argument("--select", default=None, metavar="NAME", help="pose nodes that count (WP7.16): all, hands+feet, face-min, face-full, foot, leg-to-hip, hand-torso; "
+                    "pose inputs only; the panel toggles node groups")
     ap.add_argument("--graph", action="store_true", help="start with the graph view on")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")

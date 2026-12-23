@@ -16,6 +16,7 @@ class SlotState:
         self.X, self.m = np.zeros((capacity, n_nodes, 3)), np.zeros((capacity, n_nodes))
         self.img = np.zeros((capacity, n_nodes, 2))
         self.n_seen = self.n_missing = 0
+        self.selection = None  # graph.Selection of the pose input (None: every node); inputs with their own normaliser apply it themselves
         self.t, self.started, self.norms = 0.0, set(), None  # norms: per-slot normaliser objects, when the input has them
 
     def set(self, t: float, X, m, img=None, started=()) -> None:
@@ -53,9 +54,10 @@ class SlotState:
         return f"{int(self.occupied.sum())}/{self.capacity}"
 
 
-def slots_of(inp) -> SlotState:
+def slots_of(inp, selection=None) -> SlotState:
     """The input's slot state; a single-person input (one pose, hand or face through its mapper) is one filled slot."""
     if getattr(inp, "slots", None) is not None:
+        inp.slots.selection = selection
         return inp.slots
     m = inp.map
     st = SlotState(1, 0, m.mirror, m.full)
@@ -65,4 +67,6 @@ def slots_of(inp) -> SlotState:
         st.X = m.pose[None]
         st.m = (np.ones((1, len(m.pose))) if vis is None or len(vis) != len(m.pose) else np.asarray(vis, float)[None])
         st.norms = [m.normalise_fn]
+        if selection is not None and st.X.shape[1] == len(selection.mask()):
+            st.m = st.m * selection.mask()  # already shoulder-normalised: mask only, the origin and unit stay
     return st

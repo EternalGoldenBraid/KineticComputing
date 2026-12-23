@@ -50,11 +50,12 @@ class Geometry:
         return self.origin + np.array([p[0], -p[1]]) * self.k
 
 
+C_DIM = (70, 76, 88)
 SLOT_COLOURS = ((110, 200, 255), (255, 190, 90), (190, 150, 255), (140, 230, 160))
 
 
-def draw_graph(pg, surf, inp, font):
-    """Skeleton of every filled slot: bones in the slot colour, node dots by visibility."""
+def draw_graph(pg, surf, inp, font, sel=None):
+    """Skeleton of every filled slot: bones in the slot colour, node dots by visibility; nodes outside `sel` (a graph.Selection) dimmed."""
     W, H = surf.get_size()
     slots = getattr(inp, "slots", None)
     if slots is not None and slots.occupied.any():
@@ -69,16 +70,20 @@ def draw_graph(pg, surf, inp, font):
     n = len(people[0][1])
     hand = n == HAND21.n
     edges = getattr(inp, "edges", None) or (HAND21.edges if hand else BONES)
+    in_sel = sel.mask() > 0 if sel is not None and len(sel.mask()) == n else np.ones(n, bool)
     for s, xy, vis in people:
         pts = np.array([geo._disp(p) for p in xy])
         col = SLOT_COLOURS[s % len(SLOT_COLOURS)] if slots is not None and slots.capacity > 1 else C_EDGE
         for a, b in edges:
-            pg.draw.line(surf, col, pts[a], pts[b], 1)
+            pg.draw.line(surf, col if in_sel[a] and in_sel[b] else C_DIM, pts[a], pts[b], 1)
         for i, p in enumerate(pts):
-            pg.draw.circle(surf, vis_colour(1.0 if vis is None else vis[i]), p, 4)
+            if in_sel[i]:
+                pg.draw.circle(surf, vis_colour(1.0 if vis is None else vis[i]), p, 5)
+            else:
+                pg.draw.circle(surf, C_DIM, p, 2)
         if slots is not None and slots.capacity > 1:
             surf.blit(font.render(f"#{s}", True, col), pts[0] + (8, -22))
-    surf.blit(font.render(f"graph: {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   node colour = visibility", True, (230, 230, 230)), (10, 8))
+    surf.blit(font.render(f"graph: {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   colour = visibility" + (f"   sel: {sel.name} (grey unused)" if sel is not None else ""), True, (230, 230, 230)), (10, 8))
 
 
 def draw_flux(pg, surf, inp, flux, font):

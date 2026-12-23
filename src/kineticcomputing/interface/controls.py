@@ -34,6 +34,9 @@ PARAM_DOC = {
     "slice": ("axis", "view only: the arrow slice is normal to this axis"),
     "mirror": ("switch", "flip left/right so the sphere moves like your reflection (recalibrates)"),
     "slots": ("count", "how many people or hands are tracked at once (each gets its own slot; all push the one shared field); changing it restarts tracking"),
+    "select": ("choice", "which pose nodes count: all, a preset (hands+feet, face-min, ...) or custom; the others are dimmed in the graph and add no momentum"),
+    "group": ("choice", "the node group the next row acts on (face.min, hand, foot, arm, ...)"),
+    "use_group": ("switch", "add or remove the chosen group from the selection (makes it custom; the origin is then the centroid of the visible selected nodes)"),
     "mouth": ("switch", "face only: an open mouth multiplies kappa by 1 to 3"),
     "overlay": ("switch", "view only: camera image behind the cube"),
     "graph": ("switch", "view only: draw the skeleton and the nodes that count"),
@@ -70,7 +73,9 @@ class Param:
 
     def adjust(self, direction: int, coarse: bool = False):
         if self.choices:
-            self.set(self.choices[(self.choices.index(self.get()) + direction) % len(self.choices)])
+            cur = self.get()
+            i = self.choices.index(cur) if cur in self.choices else 0  # a custom selection is not among the presets
+            self.set(self.choices[(i + direction) % len(self.choices)])
         elif self.is_bool:
             self.set(not self.get())
         else:
@@ -112,6 +117,11 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
         P.append(Param("mirror", lambda: m.mirror, set_mirror))
         P.append(Param("slots", lambda: state.get("slots", 1), lambda v: on_view("slots", int(round(v))), 1, 1, 4, when=lambda: state.get("has_slots", False)))
         P.append(Param("mouth", lambda: state.get("mouth", False), lambda v: on_view("mouth", bool(v)), when=lambda: state.get("has_mouth", False)))  # mouth_open scales kappa (face input)
+    if (sel := state.get("select")) is not None:
+        has = lambda: state.get("has_select", False)
+        P += [Param("select", lambda: sel.name, sel.choose, choices=tuple(sel.names), when=has),
+              Param("group", lambda: sel.group, lambda v: setattr(sel, "group", v), choices=sel.groups, when=has),
+              Param("use_group", lambda: sel.has(sel.group), lambda v: sel.toggle(on=bool(v)), when=has)]
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:
         P.append(Param("graph", lambda: state["graph"], lambda v: on_view("graph", bool(v))))
@@ -196,7 +206,10 @@ class ControlPanel:
             self.help = True
             return ""
         if verb in self.actions:
-            return self.actions[verb](rest)
+            try:
+                return self.actions[verb](rest)
+            except KeyError as err:
+                return str(err.args[0])
         return f"unknown command: {verb}"
 
     def draw(self, pg, surf, font, x, y, w):

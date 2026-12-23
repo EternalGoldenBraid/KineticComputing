@@ -49,3 +49,11 @@ Status: selectors implemented in `interface/graph.py` and tested on synthetic la
 - **Open questions answered provisionally:** scale without a torso comes from the anchor pair or the selection's own spread, so it is relative to the selection, not the body: a foot and a hand are not on a common metric unless they share one anchor. One field or one per group is not decided here.
 - **Not covered:** the 478-point face mesh and per-hand slots are outside `mp_pose33`; the face groups use the 11 pose face nodes. A hand-only preset needs `HandNormaliser` (image-based), not `Selection.normalise`.
 - **For the panel:** toggle = add or remove a group name in `spec` and rebuild the mask; a preset is a `Selection`; persist with `save_presets`.
+
+## Wired into the app (2026-12-23, ux-testbench)
+
+- `uv run kinetic --preset people --select hands+feet` (no camera) or `--preset hands+feet|face-min|foot` (webcam body); `--select NAME` works with any pose input, `all` clears it. Hand and face inputs have their own normalisers and ignore it.
+- Panel rows `select` (cycle presets, shows `custom` after a toggle), `group` (cycle the node group) and `use_group` (add or remove it). Commands `:select NAME`, `:group NAME` (toggle). The last custom selection is saved in `data/kinetic_settings.json` and reloaded.
+- Multi-person pose uses `Selection.normalise` (re-anchored on the selection); single-person avatar and replay inputs only mask the already shoulder-normalised nodes, so their origin stays at the shoulders.
+- The graph view draws unselected nodes and bones dim grey and selected nodes by visibility. A selection with fewer than two visible nodes empties the slot (TRACKING LOST).
+- Unverified: real camera with feet or face in view.

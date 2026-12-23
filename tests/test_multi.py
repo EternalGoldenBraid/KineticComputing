@@ -126,3 +126,51 @@ def test_empty_frames_free_slots_after_timeout():
     tr.update(0.2, [])
     tr.update(1.0, [])
     assert tr.state.count == "0/2" and not tr.assigner.occupied
+
+
+def test_selection_state_toggles_and_roundtrips():
+    from kineticcomputing.interface.selectstate import SelectState
+
+    s = SelectState()
+    assert s.name == "all"
+    s.choose("hands+feet")
+    s.toggle("face.min")
+    assert s.name == "custom" and s.has("face.min") and s.has("hand")
+    saved = s.save()
+    t = SelectState()
+    t.load(saved)
+    assert t.sel.spec == s.sel.spec
+    t.toggle("face.min", on=False)
+    t.toggle("hand", on=False)
+    t.toggle("foot", on=False)
+    assert t.name == "all"
+    t.load({"junk": 1})  # a damaged saved selection is ignored
+    assert t.name == "all"
+
+
+def test_selection_masks_single_person_and_renormalises_multi():
+    from kineticcomputing.interface.graph import SELECTIONS
+
+    sel = SELECTIONS["hands+feet"]
+    tr = MultiTracker("pose", 2, mirror=False)
+    tr.state.selection = sel
+    av = _avatar()
+    tr.update(0.0, [_det(av, 0.5)])
+    m = tr.state.m[0]
+    assert m[sel.mask() > 0].min() > 0 and m[sel.mask() == 0].max() == 0
+    inp = type("I", (), {"map": type("M", (), {"pose": np.zeros((33, 3)), "n_seen": 1, "n_missing": 0, "_t": 0.0, "mirror": False, "full": 1.0,
+                                             "normalise_fn": None})(), "graph": (None, np.ones(33))})()
+    st = slots_of(inp, sel)
+    assert st.m[0][sel.mask() == 0].max() == 0 and st.m[0][sel.mask() > 0].min() == 1
+
+
+def test_select_panel_rows_and_commands():
+    from kineticcomputing.interface.controls import ControlPanel, build_params
+    from kineticcomputing.interface.selectstate import SelectState
+
+    sel = SelectState()
+    state = {"overlay": False, "graph": False, "select": sel, "has_select": True}
+    names = [p.name for p in build_params(PoseToForce(), state, lambda: None, lambda k, v: None, Flux())]
+    assert {"select", "group", "use_group"} <= set(names)
+    state["has_select"] = False
+    assert "select" not in [p.name for p in ControlPanel(build_params(PoseToForce(), state, lambda: None, lambda k, v: None, Flux()), {}).shown]

@@ -66,7 +66,7 @@ class MultiTracker:
         upd = self.assigner.assign(t, [self._anchor(d) for d in dets], [d.label for d in dets])
         if self.kind == "pose":
             Xw, m = fill_slots(S, self.n, upd, [d.lm for d in dets], [d.vis for d in dets])
-            X, m = PEOPLE.normalise_slots(Xw, m)
+            X, m = PEOPLE.normalise_slots(Xw, m) if st.selection is None else st.selection.normalise(Xw, m)
         else:
             X, m = np.zeros((S, self.n, 3)), np.zeros((S, self.n))
             for s in upd.started:
