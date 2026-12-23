@@ -32,6 +32,8 @@ The information-theoretic analogy is adaptive decoding / changing effective deci
 ## Open questions
 
 - Selection event: dwell, explicit gesture, threshold crossing, or another intentional commit?
+- The substrate now has inertia ([WP7.13](/work-packages/wp7-13-body-flux-force) stage 3), so a sphere overshoots a character cell. A commit rule needs hold-to-commit, extra damping near a cell, or direct hand contact. Settle this with the [adaptive sphere control](/work-packages/wp7-4-adaptive-sphere-control) prediction-error work first.
+- Metrics: also report standard typing measures (corrected and uncorrected error rate) and Fitts-style throughput in bits/s for the selection step, so results are comparable with the literature.
 - Cursor/sphere-mediated selection versus direct hand contact with the grid.
 - How to handle repeated characters, corrections, no selection and differing motion capabilities.
 - How quickly to adapt without destabilising the user's learned mapping.
