@@ -43,7 +43,8 @@ class SlotAssigner:
 
     def assign(self, t: float, anchors, labels=None) -> SlotUpdate:
         """`anchors` (D, k) per detection; `labels` optional list of str ("" = unknown)."""
-        anchors = np.asarray(anchors, float).reshape(len(anchors), -1)
+        anchors = np.asarray(anchors, float)
+        anchors = anchors.reshape(len(anchors), -1) if len(anchors) else np.zeros((0, 1))
         labels = list(labels) if labels is not None else [""] * len(anchors)
         freed = {s for s, tr in self._tr.items() if t - tr["t"] > self.timeout}
         for s in freed:

@@ -82,3 +82,12 @@ def test_block_adjacency_has_no_cross_slot_edges():
     n = MP_POSE33.n
     assert A.shape == (2 * n, 2 * n) and (A == A.T).all()
     assert A[:n, n:].sum() == 0 and A[n:, :n].sum() == 0 and A[:n, :n].sum() == 2 * len(MP_POSE33.edges)
+
+
+def test_empty_frames_are_valid_and_still_time_out_slots():
+    a = SlotAssigner(capacity=2, timeout=0.2)
+    a.assign(0.0, [[0.5, 0.5]])
+    assert a.assign(0.1, []).slot_of == [] and a.occupied == {0}
+    u = a.assign(0.5, [])
+    assert u.freed == {0} and a.occupied == set()
+    assert a.assign(0.6, [[0.5, 0.5]]).started == {0}
