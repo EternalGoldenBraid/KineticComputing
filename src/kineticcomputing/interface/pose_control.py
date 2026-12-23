@@ -90,7 +90,7 @@ def pseudo_image(lm) -> np.ndarray:
 
 
 class ReplayPoseInput:
-    """Sandbox input from a pose log, indexed by simulation time: deterministic and headless-safe."""
+    """Kinetic input from a pose log, indexed by simulation time: deterministic and headless-safe."""
 
     def __init__(self, frames: list[PoseFrame], mapper: PoseToForce | None = None):
         self.frames, self.map, self._i = frames, mapper or PoseToForce(), 0
@@ -113,7 +113,7 @@ class ReplayPoseInput:
 
 
 class LivePoseInput:
-    """Sandbox input from the webcam: a thread keeps the newest frame; sampling never blocks the viewer."""
+    """Kinetic input from the webcam: a thread keeps the newest frame; sampling never blocks the viewer."""
 
     def __init__(self, mapper: PoseToForce | None = None, camera: int = 0):
         from .capture import LiveCamera

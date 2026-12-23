@@ -97,14 +97,14 @@ def test_graph_geometry_puts_filtered_wrist_on_the_raw_wrist_at_rest(mirror):
 
 
 def test_presets_override_and_saved_values_round_trip(tmp_path, monkeypatch):
-    from kineticcomputing.interface import launcher, sandbox
+    from kineticcomputing.interface import launcher, app
 
     seen = {}
-    monkeypatch.setattr(sandbox, "run", lambda a: seen.update(vars(a)) or ([], 0.0))
-    sandbox.main(["--preset", "hand", "--no-mirror"])
+    monkeypatch.setattr(app, "run", lambda a: seen.update(vars(a)) or ([], 0.0))
+    app.main(["--preset", "hand", "--no-mirror"])
     assert seen["hand_live"] and seen["overlay"] and seen["graph"]
     assert seen["no_mirror"] and seen["explicit"] == {"mirror"}  # the flag beats the preset
-    sandbox.main(["--preset", "avatar"])
+    app.main(["--preset", "avatar"])
     assert seen["pose_avatar"] and not seen["hand_live"] and not seen["explicit"]
 
     path = tmp_path / "s.json"
@@ -227,10 +227,10 @@ def test_display_resize_clamps_and_scales_to_the_window():
 
 
 @pytest.mark.parametrize("size", ["960x600", "1920x1080"])
-def test_sandbox_renders_at_window_sizes(tmp_path, size):
-    from kineticcomputing.interface import sandbox
+def test_app_renders_at_window_sizes(tmp_path, size):
+    from kineticcomputing.interface import app
 
-    sandbox.main(["--preset", "avatar", "--headless", "--size", size, "--seconds", "0.5", "--shots", "0.4", "--out", str(tmp_path)])
+    app.main(["--preset", "avatar", "--headless", "--size", size, "--seconds", "0.5", "--shots", "0.4", "--out", str(tmp_path)])
     img = pg.image.load(str(next(tmp_path.glob("*.png"))))
     assert img.get_size() == tuple(int(v) for v in size.split("x"))
 
@@ -329,7 +329,7 @@ def test_sphere_force_is_the_trilinearly_sampled_field_and_uniform_is_unchanged(
 
 def test_fluxview_draws_every_slice_axis():
     from kineticcomputing.interface.fluxview import draw_slice
-    from kineticcomputing.interface.sandbox import Camera
+    from kineticcomputing.interface.app import Camera
 
     pg.init()
     surf = pg.Surface((400, 300))

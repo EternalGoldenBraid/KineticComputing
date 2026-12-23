@@ -1,4 +1,4 @@
-"""One short command for a sensible sandbox session: presets, a start menu, and remembered panel values.
+"""One short command for a sensible Kinetic session: presets, a start menu, and remembered panel values.
 
 Presets set argparse defaults, so any explicit flag still wins. The last-used flux values (kappa, tau_s, sigma, diffuse, substrate) and mirror
 are stored in a gitignored JSON file and reloaded on the next run, unless the matching flag is given explicitly.
@@ -11,7 +11,8 @@ import numpy as np
 
 from . import cameras as cams_mod
 
-SETTINGS = Path("data/sandbox_settings.json")
+SETTINGS = Path("data/kinetic_settings.json")
+OLD_SETTINGS = Path("data/sandbox_settings.json")  # read once if the new file does not exist yet
 SAVED = ("kappa", "tau_s", "sigma", "diffuse", "substrate", "mirror")
 
 PRESETS = {
@@ -26,6 +27,8 @@ PRESETS = {
 
 
 def load(path: Path = SETTINGS) -> dict:
+    if path == SETTINGS and not path.exists():
+        path = OLD_SETTINGS
     try:
         d = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -98,7 +101,7 @@ class Menu:
     def draw(self, pg, surf, fonts) -> None:
         big, font = fonts
         surf.fill((14, 16, 22))
-        surf.blit(big.render("KINETIC SANDBOX", True, (255, 210, 70)), (40, 30))
+        surf.blit(big.render("KINETIC", True, (255, 210, 70)), (40, 30))
         surf.blit(font.render("j / k select    Enter start    h / l camera    Esc quit", True, (140, 150, 165)), (40, 78))
         for i, n in enumerate(self.names):
             y, on = 130 + i * 62, i == self.sel

@@ -1,4 +1,4 @@
-"""Sandbox input from one hand (WP7.8 / WP7.7): HandFrame -> HandNormaliser -> PoseToForce (wrist = 0).
+"""Kinetic input from one hand (WP7.8 / WP7.7): HandFrame -> HandNormaliser -> PoseToForce (wrist = 0).
 
 `HandInput` takes frames pushed by the caller (tests, replays). `HandLiveInput` adds the webcam and MediaPipeHand in a
 thread; camera pixels stay in memory and are never saved. Exposes the same surface as `LivePoseInput`

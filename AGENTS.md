@@ -15,4 +15,4 @@ Entry point for any agent joining Kinetic Computing. Keep this short; content li
 
 **Commands.** `uv sync`; `uv run pytest`; review site: `adr docs --name kinetic` (adr-docs is a separate checkout at `~/Projects/Personal/adr/adr-docs`, not vendored).
 
-**Layout.** `src/kineticcomputing/` code · `docs/` adr-docs site · `docs/public/graph/` DocGraph JSON · `src/kineticcomputing/interface/` kinetic-interface sandbox (WP7).
+**Layout.** `src/kineticcomputing/` code · `docs/` adr-docs site · `docs/public/graph/` DocGraph JSON · `src/kineticcomputing/interface/` the Kinetic app (WP7).

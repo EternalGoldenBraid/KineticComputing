@@ -18,7 +18,7 @@ def canvas_size(win, fixed=None) -> tuple[int, int]:
 
 
 class Display:
-    def __init__(self, pg, window=(960, 720), fixed=None, title="kinetic sandbox", resizable=True):
+    def __init__(self, pg, window=(960, 720), fixed=None, title="Kinetic", resizable=True):
         self.pg, self.fixed, self.resizable, self.fullscreen = pg, fixed, resizable, False
         self.windowed = tuple(window)
         self.window = self._set_mode(self.windowed)

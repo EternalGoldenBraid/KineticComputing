@@ -14,7 +14,8 @@ dependencies = [
 
 [project.scripts]
 kineticcomputing = "kineticcomputing:main"
-kinetic-sandbox = "kineticcomputing.interface.sandbox:main"
+kinetic = "kineticcomputing.interface.app:main"
+kinetic-sandbox = "kineticcomputing.interface.app:main"  # old name
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]

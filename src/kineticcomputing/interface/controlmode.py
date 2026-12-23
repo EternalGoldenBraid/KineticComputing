@@ -1,4 +1,4 @@
-"""Flux, the sandbox's force model (WP7.13): the mean motion of the visible nodes drives a decaying substrate.
+"""Flux, Kinetic's force model (WP7.13): the mean motion of the visible nodes drives a decaying substrate.
 
 Uniform substrate: F = p with p' = -p / tau_s + kappa * shape(v_mean), v_mean the mean velocity of the visible nodes of
 the whole pose. Spatial substrate (default): a coarse vector grid over the cube; each node injects momentum at its

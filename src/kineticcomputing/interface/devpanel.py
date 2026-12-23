@@ -1,4 +1,4 @@
-"""Developer panel for the pose-driven sandbox: shows what the flux sees, so the user can see why the sphere moves.
+"""Developer panel for the pose-driven Kinetic app: shows what the flux sees, so the user can see why the sphere moves.
 
 Two normalised views of the skeleton (front: x/y, side: z/y), force bars and tracking health.
 Units are shoulder widths. Drawn with pygame only.

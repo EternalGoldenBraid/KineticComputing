@@ -1,7 +1,7 @@
 import numpy as np
 
 from kineticcomputing.interface.physics import Sphere, Trial, UniformField, WellField, numeric_gradient_force
-from kineticcomputing.interface.sandbox import SyntheticInput
+from kineticcomputing.interface.app import SyntheticInput
 
 
 def test_terminal_velocity_matches_force_over_drag():
