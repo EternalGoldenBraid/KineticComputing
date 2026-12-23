@@ -50,6 +50,22 @@ L(θ) = Σ_t  ‖ r̂_{t+h}(θ) − c ‖² / 2s²  +  μ · ‖ v̂_{t+h}(θ) �
 - **Gradient.** The flux and sphere update are differentiable (the deadband uses the smooth shrinkage from [7.17](/work-packages/wp7-17-calibration)), so `∇θ L` is computed by backpropagating through the rollout. A derivative-free fit (as in 7.17) is the fallback.
 - **Which windows count.** Only deliberate approaches: cue active, tracking valid, sphere moving toward the cue. Skip rest, tracking loss and ambiguous trials. The distance left over comes partly from the user's error, not the dynamics, so the loss should only be read as the part that θ can change.
 
+### Gaussian rollout of the state trajectory (proposal)
+
+Refinement from Nicklas, 2026-12-23: do not sample. Propagate the belief over the full state `x = (r, v, a, …)` (order N) as a mean and covariance, and compare the *trajectory* with a target trajectory.
+
+```text
+m_{k+1} = f(m_k, u_k; θ)                      mean (user input u_k is the actuator)
+P_{k+1} = J_k P_k J_kᵀ + Q                    covariance, J_k = ∂f/∂x at m_k
+L(θ)    = Σ_{k=1..h} KL( N(m_k, P_k) ‖ N(x*_k, S_k) )     x*_k: target state at step k
+```
+
+- **Horizon h** is the number of steps the current state is propagated under the current dynamics, `h·dt` seconds. It is a short-horizon, model-predictive picture, with the difference that the user is the actuator: the optimiser chooses θ, not `u`.
+- For fixed drive the flux and sphere update is linear in the state, so the propagation is a Kalman predict step. It is exact there, with no sampling. The coupling `F(r)` (trilinear sampling at the sphere) and the deadband are nonlinear, so use the linearisation `J_k` (extended Kalman) and treat the result as approximate. This connects the work to the linear-Gaussian core of [WP3](/work-packages/wp3-kalman).
+- The state is Nth order, so the target need not be only a point. `x*_k` can be a trajectory: arrive at the cue with zero velocity and acceleration. That puts the settling requirement in the target and replaces the ad hoc velocity term above. The covariance enters the loss: `E‖r−c‖² = ‖m−c‖² + tr P`, so dynamics with large predicted uncertainty are penalised.
+- An Nth-order state gives a local Taylor prediction of order N. A longer horizon needs the dynamics; the extra derivatives only make the first few steps sharper.
+- **Visual:** a toggle in the app that draws the predicted mean path with a covariance tube (ellipsoids per step), next to the sphere and the cue.
+
 ### Caveats
 
 - **The user adapts too.** A person who has learned the old θ compensates for it. Replaying their motion under a new θ is off-policy, so updates must be small and slow (`λ`, a rate limit), with freeze and reset. Without counterbalanced blocks and a fixed-θ control, an improvement cannot be attributed to the decoder rather than to the participant.
