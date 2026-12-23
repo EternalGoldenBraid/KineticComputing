@@ -1,11 +1,11 @@
 ---
-parent: research/index
+parent: work-packages/wp7-6-hand-pose-benchmark
 nav: "Hand-pose benchmark"
 ---
 
 # Hand-pose benchmark (WP7.6)
 
-**Status: finding, hypothesis-level.** Four short recordings, one person, one room, laptop CPU. Work package: [WP7.6](/work-packages/wp7-6-hand-pose-benchmark), issue #11. Parent: [WP7 Kinetic interface](/research/kinetic-interface).
+**Status: finding, hypothesis-level.** Four short recordings, one person, one room, laptop CPU. Work package: [WP7.6](/work-packages/wp7-6-hand-pose-benchmark), issue #11. Part of [WP7](/research/kinetic-interface).
 
 ## Result in one line
 

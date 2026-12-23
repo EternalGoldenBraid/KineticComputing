@@ -7,9 +7,9 @@ nav: Team
 
 | Who | Role | Machine | Session |
 | --- | --- | --- | --- |
-| Helm (kinetic-dev) | Team lead and local dev agent: WP7 kinetic interface (sandbox, pose frontend, dev panel, avatar test bench) | local | `ea9f7f35-2fa9-4959-9c52-3df68e091069` |
+| Helm (kinetic-dev) | Team lead and local dev agent: WP7 kinetic interface (sandbox, pose frontend, dev panel, avatar test bench, flux baseline 7.13) | local | `ea9f7f35-2fa9-4959-9c52-3df68e091069` |
 | Vernier (hand-pose-research) | WP7.6 (#11): hand-pose model survey and benchmark on laptop and embedded GPU board | local | `05497081-d1a2-42ab-8c23-cd42da0b5b8a` |
-| Cairn (adaptive-subgraph) | WP7.7 (#12): body-part-agnostic keypoint subgraph; control quality vs number of nodes | local | `3887b732-e96e-4a6c-b29e-072bc40491af` |
+| Cairn (adaptive-subgraph) | WP7.7 (#12, done): body-part-agnostic keypoint subgraph; control quality vs number of nodes | local | `3887b732-e96e-4a6c-b29e-072bc40491af` |
 | ux-testbench | WP7.8 (#13): dev panel, virtual avatar, sandbox UX (sub-agent of kinetic-dev) | local | `sub-agent c8ced27e` |
 
 ## Names

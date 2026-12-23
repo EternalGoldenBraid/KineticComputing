@@ -1,7 +1,7 @@
 ---
 parent: research/kinetic-interface
 nav: "7.13 Whole-body motion-flux force"
-status: proposed
+status: active
 owner: unassigned
 issue: 18
 date: 2026-12-22
@@ -9,13 +9,15 @@ date: 2026-12-22
 
 # WP7.13: Whole-body motion-flux force
 
-Issue [#18](https://github.com/EternalGoldenBraid/KineticComputing/issues/18). Proposal from Nicklas, 2026-12-22. Nothing here is implemented or validated.
+Issue [#18](https://github.com/EternalGoldenBraid/KineticComputing/issues/18). Proposed by Nicklas 2026-12-22; made the baseline of the kinetic interface by Nicklas on 2026-12-23 ([decision 0004](/decisions/0004-flux-baseline)).
 
-**Problem.** The body-pose input follows the wrist node only. Whole-body movement carries intent (a lift, a sweep) that no single node shows.
+**Status: active (baseline).** Stage 1 and stage 2 are implemented (`--control flux`, spatial substrate by default). Hypothesis-level: not verified with a real camera or a person; node weights and scale are unverified. Stage 3 is a proposal.
+
+**Problem.** Whole-body movement carries intent (a lift, a sweep) that no single node shows, so the control reads every tracked node.
 
 **Idea.** Infer a 3D intent force from the dynamics of all tracked nodes, with no labels. Raising both hands should create a lift. That lift is stored in a substrate with momentum that decays, and the substrate is the force field the sphere flows in.
 
-## Model (proposal)
+## Model
 
 Notation: `x_i(t)` normalised position of node `i` (shoulder-width units, y up), `v_i = dx_i/dt` smoothed by the existing One-Euro filter, `w_i ≥ 0` node weight.
 
@@ -30,9 +32,9 @@ m r'' = F - γ r'                            (existing sphere physics)
 
 ## Stages
 
-1. *Uniform mean.* All visible nodes weigh equally. Uniform force field. Demo: raise and lower both hands, sphere rises and settles.
-2. *Weighted and spatial.* Weights from node visibility and node mobility; the substrate becomes a spatial field (nodes act as sources), connecting to [7.11](/work-packages/wp7-11-pose-force-field).
-3. *Self-supervised weights.* Learn which nodes predict useful intent from the dynamics alone, per user. Links to #8 and [7.10](/work-packages/wp7-10-whole-body-conditioning).
+1. *Uniform mean (implemented).* All visible nodes weigh equally. Uniform force field. Demo: raise and lower both hands, sphere rises and settles.
+2. *Spatial (implemented; weights still equal).* Weights from node visibility and node mobility; the substrate becomes a spatial field (nodes act as sources), connecting to [7.11](/work-packages/wp7-11-pose-force-field).
+3. *Self-supervised weights (proposal).* Learn which nodes predict useful intent from the dynamics alone, per user. Links to #8 and [7.10](/work-packages/wp7-10-whole-body-conditioning).
 
 ## Open questions and risks
 
@@ -40,6 +42,7 @@ m r'' = F - γ r'                            (existing sphere physics)
 - The mean mixes opposite motions (one hand up, one down cancels). Is cancelling the desired behaviour?
 - Camera jitter mapped through a mean over many nodes is averaged down; fast arm swings may dominate. Needs a measured check.
 - Laptop cameras do not see the hips; the node set is the upper body.
+- Face mapping: what should a face input mean in the substrate: where the face is, or its configuration ([7.14](/work-packages/wp7-14-face-mode))?
 
 ## Demo (stage 1)
 

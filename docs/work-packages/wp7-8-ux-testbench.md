@@ -13,7 +13,9 @@ Issue [#13](https://github.com/EternalGoldenBraid/KineticComputing/issues/13). D
 
 **Status: active.** First version committed (`devpanel.py`, `--pose-avatar`); not yet exercised with a keyboard or a real camera. Open: lead agreement to close, a live keyboard and camera pass.
 
-## Progress
+## Progress (log)
+
+Current control is flux ([decision 0004](/decisions/0004-flux-baseline)); the push, attract and repel modes in the entries below were discarded on 2026-12-23. The entries are kept as a dated log.
 
 - 2026-12-22: sandbox layout fixed (cube in a viewport between the text strip and a key legend, left of the dev panel; before, the legend overlapped the cube and the panel clipped it). Big CALIBRATING banner with progress, TRACKING LOST banner, toasts for recalibrate / reset / new cue / calibrated, REACHED / TIMEOUT flash, time-left in the HUD. `Space` resets the sphere to the centre and restarts the trial on the same cue (physics untouched), `P` pauses, `R` new cue, `C` recalibrates.
 - 2026-12-22: `--avatar-script "right:1.5-2.2,lost:4-4.6,recal@5.2,reset@8"` drives the avatar headless (holds: right left up down away toward lost; taps: reset recal cue; simulation seconds). The overlay view uses a synthetic gradient backdrop when there is no camera frame. Avatar key `X` (held) simulates lost tracking.

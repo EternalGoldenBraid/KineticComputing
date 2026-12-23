@@ -1,11 +1,11 @@
 ---
-parent: research/index
+parent: work-packages/wp7-7-adaptive-subgraph
 nav: "WP7.7 Adaptive subgraph"
 ---
 
 # WP7.7: Adaptive keypoint subgraph
 
-**Status: proposal.** Source: [issue #12](https://github.com/EternalGoldenBraid/KineticComputing/issues/12), part of [WP7](/research/kinetic-interface). Nothing here is an accepted decision.
+**Status: design note, finished (work package done).** Measured through the wrist mapper, since replaced by flux ([decision 0004](/decisions/0004-flux-baseline)). Source: [issue #12](https://github.com/EternalGoldenBraid/KineticComputing/issues/12), part of [WP7](/research/kinetic-interface). Nothing here is an accepted decision.
 
 ## Question
 

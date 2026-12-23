@@ -1,5 +1,5 @@
 ---
-parent: experiments/index
+parent: work-packages/wp7-7-adaptive-subgraph
 nav: "Subgraph control"
 owner: adaptive-subgraph
 date: 2026-12-22
@@ -21,7 +21,7 @@ card:
 
 # Subgraph control: quality and compute versus interpreted nodes
 
-2026-12-22. **Done as a synthetic check; every number is a hypothesis, not a measurement of a person.** Work package: [WP7.7](/work-packages/wp7-7-adaptive-subgraph), issue #12. Design: [adaptive subgraph](/research/adaptive-subgraph). Back to [Experiments](/experiments/).
+2026-12-22. **Done as a synthetic check; every number is a hypothesis, not a measurement of a person.** Work package: [WP7.7](/work-packages/wp7-7-adaptive-subgraph), issue #12. Design: [adaptive subgraph](/research/adaptive-subgraph). 
 
 ## Result in one line
 

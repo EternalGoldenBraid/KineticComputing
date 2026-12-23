@@ -22,4 +22,5 @@ Issue [#14](https://github.com/EternalGoldenBraid/KineticComputing/issues/14). P
 **Scope limits.**
 - Simulated IMU first, as in the [mocap fusion experiment](/experiments/2026-12-21-mocap-fusion); real IMU later.
 - IMU drift is expected to dominate after a few seconds. The page will say how long the fallback is usable, not that it replaces the camera.
-- Depends on 7.3 and on a model from [7.6](/work-packages/wp7-6-hand-pose-benchmark) for the camera side. Not started.
+- **Re-scope needed.** The problem statement assumes the wrist mapper, which was discarded for the flux baseline ([decision 0004](/decisions/0004-flux-baseline)). Under flux the question becomes which nodes an IMU could stand in for; not scoped.
+- Depends on a wrist-state model and on a model from [7.6](/work-packages/wp7-6-hand-pose-benchmark) for the camera side. Not started.

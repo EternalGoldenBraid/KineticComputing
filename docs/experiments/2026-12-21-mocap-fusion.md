@@ -1,5 +1,5 @@
 ---
-parent: experiments/index
+parent: research/multimodal-kinematic-inference
 nav: "Mocap fusion"
 owner: local-agent
 date: 2026-12-21
@@ -20,7 +20,7 @@ card:
 
 # Mocap fusion: spatial and temporal inference on one recorded motion
 
-2026-12-21. **Done: the pipeline runs end to end; results are exploratory and come from one recording with simulated sensors.** Back to [Experiments](/experiments/). Context: issue #1, [WP5](/research/multimodal-kinematic-inference) fallback path.
+2026-12-21. **Done: the pipeline runs end to end; results are exploratory and come from one recording with simulated sensors.** Context: issue #1, [WP5](/research/multimodal-kinematic-inference) fallback path.
 
 ## Result in one line
 

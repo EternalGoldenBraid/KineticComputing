@@ -1,5 +1,5 @@
 ---
-parent: research/index
+parent: work-packages/wp7-12-imu-wearables
 nav: "IMU wearables survey"
 ---
 

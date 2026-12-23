@@ -19,4 +19,4 @@ Status vocabulary: **open**, **supported**, **refuted**, each linking to the exp
 Long-horizon direction, not a research question yet: [personalized kinematic language](/research/long-term-vision).
 Exploratory, separate from the milestones: [speech eurythmy](/research/eurythmy-exploration).
 
-Current primary direction (proposal): [WP7 Kinetic interface](/research/kinetic-interface), pose state interpreted as intentional control.
+Current primary direction: [WP7 Kinetic interface](/research/kinetic-interface), baseline whole-body flux control ([decision 0004](/decisions/0004-flux-baseline)). Hand-pose and IMU findings, and past experiments, live under their [work packages](/work-packages).

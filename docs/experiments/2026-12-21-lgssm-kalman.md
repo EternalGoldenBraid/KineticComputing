@@ -1,5 +1,5 @@
 ---
-parent: experiments/index
+parent: work-packages/wp2-lgssm-reference
 nav: "LGSSM"
 date: 2026-12-21
 status: planned
@@ -15,7 +15,7 @@ card:
 
 # LGSSM, factor graph and Kalman filter
 
-2026-12-21. **Planned, not started.** Back to [Experiments](/experiments/).
+2026-12-21. **Planned, not started.** Work package: [WP2](/work-packages/wp2-lgssm-reference).
 
 ## Question
 
