@@ -1,7 +1,7 @@
 ---
 parent: research/kinetic-interface
 nav: "7.16 Subgraph selection and presets"
-status: proposed
+status: active
 owner: Cairn (adaptive-subgraph)
 issue: 21
 date: 2026-12-23
@@ -38,3 +38,14 @@ m_eff = m · m_sel effective weight fed to flux (visibility times selection)
 - How should scale be chosen when the selection excludes the torso?
 
 **Observable.** Selecting a subgraph changes only the nodes that inject into the field, shown in the graph view; presets reload identically.
+
+## Findings (2026-12-23, Cairn)
+
+Status: selectors implemented in `interface/graph.py` and tested on synthetic landmarks; not wired into the app.
+
+- **API.** `Selection(name, skeleton, spec, anchor=None)`; `spec` items are a group name, `("chain", start, end)` or `("nodes", name, ...)`. `.mask()` gives m_sel (N,), `.nodes()` the indices, `.normalise(X, m)` returns `(Xn, m_eff)` in the input layout, so it works on (N, 3) and on slots (S, N, 3) alike. `effective_mask(m, selection)` is m * m_sel. `SELECTIONS` holds presets `hands+feet`, `face-min`, `face-full`, `foot`, `leg-to-hip`, `hand-torso`; `save_presets` / `load_presets` write and read them as JSON (round trip tested).
+- **Groups** for `mp_pose33`: `face.min` (nose, eyes), `face.full` (nodes 0-10), `torso`, `shoulders`, `arm.*`, `hand.*`, `foot.*` (ankle, heel, foot index), `leg.to_hip.*`, plus the both-sides names `hand`, `foot`, `arm`, `leg.to_hip`. `hand21` has `hand`, `fingertips`, `palm`. `chain(skeleton, a, b)` is the shortest edge path (ankle to hip passes the knee).
+- **Normalisation** comes from nodes inside the selection: with `anchor` (two node names) the origin is their midpoint and the unit their distance (foot: heel to foot index; face: eye to eye; leg: hip to ankle); without it, the centroid and RMS spread of the visible selected nodes. A frame or slot with an unseen anchor or fewer than two visible selected nodes is masked like an empty slot. Nodes outside the selection do not change the result (tested).
+- **Open questions answered provisionally:** scale without a torso comes from the anchor pair or the selection's own spread, so it is relative to the selection, not the body: a foot and a hand are not on a common metric unless they share one anchor. One field or one per group is not decided here.
+- **Not covered:** the 478-point face mesh and per-hand slots are outside `mp_pose33`; the face groups use the 11 pose face nodes. A hand-only preset needs `HandNormaliser` (image-based), not `Selection.normalise`.
+- **For the panel:** toggle = add or remove a group name in `spec` and rebuild the mask; a preset is a `Selection`; persist with `save_presets`.
