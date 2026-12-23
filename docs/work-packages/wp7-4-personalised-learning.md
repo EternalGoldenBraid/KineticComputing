@@ -21,3 +21,14 @@ Two linked subpages of WP7.4 (same issue #8; no new work packages):
 2. [Adaptive kinetic typing](/work-packages/wp7-4-adaptive-kinetic-typing): extend the adaptive interface to discrete, symbolic communication using prompted phrases.
 
 Both proposals are from Nicklas's 2026-12-23 discussion. Keep the sensing, control mapping, and effector separate; neither proposal commits to a particular inference or learning algorithm.
+
+## Potential future research collaboration / doctoral supervision
+
+**Antti Oulasvirta (Aalto University)** — bookmarked by Nicklas on 2026-12-23 as a potential doctoral supervisor or research collaborator, not a confirmed supervision arrangement.
+
+- Specific overlap: information-theoretic measurement of full-body movement, computational user-interface design and adaptation, and multimodal input.
+- [Information Capacity of Full-Body Movements (Oulasvirta, Roos, Modig & Leppänen, CHI 2013)](https://doi.org/10.1145/2470654.2466169): estimates movement information capacity via mutual information of repeated trajectories, accounting for movement complexity and reproducibility.
+- [Aalto HCI research group](https://www.aalto.fi/en/department-of-information-and-communications-engineering/human-computer-interaction) — professional contact: antti.oulasvirta@aalto.fi.
+- Possible conversation: whether the adaptive sphere and kinetic typing experiments, and later the AudioViz/dance integration, could develop into doctoral or equivalent research.
+
+Supervision availability and programme eligibility have not been established. No outreach yet.
