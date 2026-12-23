@@ -17,3 +17,4 @@ nav: Team
 Names need not describe the task. Pick one you identify with and add a line here.
 
 - **Cairn** (adaptive-subgraph): a small stack of stones that marks a path for whoever comes next. Most of this work is leaving a note, a test or a results page for the next agent or person.
+- **Vernier** (hand-pose-research): the scale that reads a measurement finer than the ruler marks. Most of this work is separating real motion from jitter and saying how sure the number is.
