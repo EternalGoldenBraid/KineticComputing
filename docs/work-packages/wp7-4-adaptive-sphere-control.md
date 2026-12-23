@@ -66,6 +66,14 @@ L(θ)    = Σ_{k=1..h} KL( N(m_k, P_k) ‖ N(x*_k, S_k) )     x*_k: target state
 - An Nth-order state gives a local Taylor prediction of order N. A longer horizon needs the dynamics; the extra derivatives only make the first few steps sharper.
 - **Visual:** a toggle in the app that draws the predicted mean path with a covariance tube (ellipsoids per step), next to the sphere and the cue.
 
+### Reduced state and rollout code (Cairn, 2026-12-23; proposal, implemented in `interface/predict.py`)
+
+**State chosen:** `x = (r, v, F, P)`, 12 numbers: sphere position and velocity, the flux force `F` at the sphere and its rate `P = dF/dt`. Targets are written in the output `z = (r, v, a)` with `a = (F − γv)/m`, so position, velocity and acceleration targets each get their own covariance.
+
+**Why not a local linearisation of a few cells:** the grid couples cells through the Laplacian, and a stencil would add dozens of states whose parameters (`c`, diffusion) are not what the first experiment adjusts. The 12-state map is the Flux second-order step and the Sphere step with the Laplacian and the advection of `F` by the moving sphere dropped. It is exact for the uniform substrate (tested against a plain Flux + Sphere simulation, error < 1e-9) and a local approximation for the spatial one. Walls and the speed cap are not modelled, so keep the horizon inside the cube. `J` is by finite differences, so a richer `f` can be swapped in unchanged.
+
+**Held and coast both exist** (`mode='held'|'coast'`, open question 11); the loss is the KL sum above against a target that is, by default, the cue at rest with covariance tightening towards the last step (open question 12 stays open: this is one choice). The `E|r−c|²` form is `expected_sq_distance`. Tests (`tests/test_predict.py`): closed-form linear propagation, 2000-sample Monte Carlo (mean and covariance), coast stop point, and the sign of `∂L/∂γ` in an overshooting scenario. No human data is involved.
+
 ### Caveats
 
 - **The user adapts too.** A person who has learned the old θ compensates for it. Replaying their motion under a new θ is off-policy, so updates must be small and slow (`λ`, a rate limit), with freeze and reset. Without counterbalanced blocks and a fixed-θ control, an improvement cannot be attributed to the decoder rather than to the participant.
