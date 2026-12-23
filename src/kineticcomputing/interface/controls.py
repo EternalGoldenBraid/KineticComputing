@@ -15,7 +15,7 @@ C_OK, C_BAD = T.SAGE, T.CLAY
 
 HELP = [
     ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
-                ("R", "new cue"), ("P", "pause")]),
+                ("R", "new cue (skips the trial in trial mode)"), ("P", "pause"), ("T", "cue trials on / off"), ("N", "skip trial")]),
     ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton)"),
               ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
     ("Flux", [(":set substrate spatial", "spatial (default) or uniform"), (":set slice x", "slice axis of the arrow field")]),
@@ -49,6 +49,9 @@ PARAM_DOC = {
     "group": ("choice", "the node group the next row acts on (face.min, hand, foot, arm, ...)"),
     "use_group": ("switch", "add or remove the chosen group from the selection (makes it custom; the origin is then the centroid of the visible selected nodes)"),
     "mouth": ("switch", "face only: an open mouth multiplies kappa by 1 to 3"),
+    "trials": ("switch", "cue trials: a translucent target appears, steer the sphere onto it and hold; each trial is logged to data/trials/ (node positions only); the cue exerts no force"),
+    "cue_radius": ("cube half-sides", "how close the sphere must come to the cue to count; smaller = harder"),
+    "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "overlay": ("switch", "view only: camera image behind the cube"),
     "graph": ("switch", "view only: draw the skeleton and the nodes that count"),
 }
@@ -105,7 +108,7 @@ class Param:
             self.set(round(min(max(float(s), self.lo), self.hi), 4))
 
 
-def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, flux=None) -> list[Param]:
+def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, flux=None, loop=None) -> list[Param]:
     """Parameters edited live. `mapper` is a PoseToForce (the input's pose normaliser) or None; `state` holds the viewer
     flags overlay and graph; `flux` is a controlmode.Flux."""
     P = []
@@ -142,6 +145,10 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
         P += [Param("select", lambda: sel.name, sel.choose, choices=tuple(sel.names), when=has),
               Param("group", lambda: sel.group, lambda v: setattr(sel, "group", v), choices=sel.groups, when=has),
               Param("use_group", lambda: sel.has(sel.group), lambda v: sel.toggle(on=bool(v)), when=has)]
+    if loop is not None:
+        P += [Param("trials", lambda: loop.enabled, lambda v: on_view("trials", bool(v))),
+              Param("cue_radius", lambda: loop.radius, lambda v: setattr(loop, "radius", max(v, 0.03)), 0.01, 0.03, 0.5),
+              Param("hold_time", lambda: loop.hold, lambda v: setattr(loop, "hold", max(v, 0.05)), 0.1, 0.05, 3.0)]
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:
         P.append(Param("graph", lambda: state["graph"], lambda v: on_view("graph", bool(v))))

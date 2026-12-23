@@ -159,23 +159,24 @@ def draw_pill(pg, surf, font, x, y, title, colour):
 
 
 def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mode, status="", backdrop=None,
-         rect=None, title_font=None, extra=None, viz=None):
+         rect=None, title_font=None, extra=None, viz=None, loop=None):
     """Scene into `rect` (cam must be sized to it), HUD text above, key legend below. `extra(scene)` draws on top of the scene."""
     rect = rect or surf.get_rect()
     surf.fill(BG)
     scene = surf.subsurface(rect)
     if backdrop is not None:
         scene.blit(backdrop, (0, 0))
-    _scene(pg, scene, cam, sphere, trial, field, force, trail, viz)
+    _scene(pg, scene, cam, sphere, trial, field, force, trail, viz, loop)
     if extra is not None:
         extra(scene)
     draw_pill(pg, surf, title_font or font, 12, 6, mode[0], mode[1])
     surf.blit(font.render(mode[2], True, FG), (12, 40))
-    d = np.linalg.norm(sphere.r - trial.target)
-    left = max(trial.timeout - (sphere.t - trial.t0), 0)
+    on = loop is not None and loop.used
+    d = np.linalg.norm(sphere.r - (loop.cue if on else trial.target))
+    left = loop.left(sphere.t) if on else max(trial.timeout - (sphere.t - trial.t0), 0)
     fx_ = np.asarray(force, float)
     # fixed grid: dim label, bone value, dim unit; columns never move as the numbers change
-    cells = (("t", f"{sphere.t:5.1f}", "s"), ("trial", f"{len(log) + 1}", ""), ("to cue", f"{d:4.2f}", ""), ("left", f"{left:3.1f}", "s"),
+    cells = (("t", f"{sphere.t:5.1f}", "s"), ("trial", f"{max(loop.index, 1) if on else len(log) + 1}", ""), ("to cue", f"{d:4.2f}", ""), ("left", f"{left:3.1f}", "s"),
              ("force", f"{fx_[0]:+5.1f} {fx_[1]:+5.1f} {fx_[2]:+5.1f}", ""), ("speed", f"{np.linalg.norm(sphere.v):4.2f}", ""))
     cw = font.size("to cue 0.00 s  ")[0] + 28  # column pitch from the font, so labels never collide at any scale
     lw = font.size("to cue ")[0] + 6
@@ -185,8 +186,8 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
         surf.blit(font.render(value, True, FG), (x + lw, y))
         if unit:
             surf.blit(font.render(unit, True, DIM), (x + lw + font.size(value)[0] + 4, y))
-    last = ""
-    if log:
+    last = loop.hud() if on else ""
+    if log and not on:
         r = log[-1]
         last = f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s"
     tail = "   ".join(x for x in (last, status) if x)
@@ -194,7 +195,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
     surf.blit(font.render(T.fit(font, LEGEND, rect.width - 24), True, DIM), (12, surf.get_height() - LEGEND_H + 6))
 
 
-def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None):
+def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=None):
     c = [np.array([x, y, z]) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
     edges = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.sum(np.abs(c[i] - c[j])) == 2]
     nearest = min(range(8), key=lambda i: cam.project(c[i])[2])
@@ -228,9 +229,15 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None):
             draw_slice(pg, surf, cam, fn, spatial["axis"], sphere.r[spatial["axis"]], spatial["f_ref"], spatial["n"], spatial["font"],
                        **{k: spatial[k] for k in ("efn", "e_ref", "kind") if k in spatial})
     # target: ring plus a drop line to the floor
-    tp, ts, _ = cam.project(trial.target)
-    pg.draw.line(surf, T.BARK, tp, cam.project([trial.target[0], -1, trial.target[2]])[0], 1)
-    pg.draw.circle(surf, C_TARGET, tp, max(3, int(trial.tol * ts)), 2)
+    cue, tol, show = (loop.cue, loop.radius, loop.cue_visible) if loop is not None and loop.used else (trial.target, trial.tol, True)
+    if show:  # a small translucent amber sphere; it exerts no force
+        tp, ts, _ = cam.project(cue)
+        rad = max(3, int(tol * ts))
+        pg.draw.line(surf, T.BARK, tp, cam.project([cue[0], -1, cue[2]])[0], 1)
+        glass = pg.Surface((2 * rad + 2, 2 * rad + 2), pg.SRCALPHA)
+        pg.draw.circle(glass, (*C_TARGET, 70), (rad + 1, rad + 1), rad)
+        surf.blit(glass, (tp[0] - rad - 1, tp[1] - rad - 1))
+        pg.draw.circle(surf, C_TARGET, tp, rad, 2)
     pts = [cam.project(p)[0] for p in trail]
     if len(pts) > 1:
         pg.draw.lines(surf, T.SAGE, False, pts, 2)
@@ -246,7 +253,7 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None):
         pg.draw.circle(surf, C_FORCE, tip, 4)
 
 
-def _make_input(args, pg):
+def _make_input(args, pg, reach=None):
     from .pose_control import AvatarInput, LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
     from .pose import read_log
 
@@ -278,7 +285,7 @@ def _make_input(args, pg):
     if args.pose_avatar or args.avatar_script:
         from .devpanel import Script
 
-        return AvatarInput(pg, mapper, script=Script(args.avatar_script) if args.avatar_script else None), "AVATAR (virtual body)"
+        return AvatarInput(pg, mapper, script=reach or (Script(args.avatar_script) if args.avatar_script else None)), "AVATAR (virtual body)"
     if args.headless:
         return SyntheticInput(), "SYNTHETIC autopilot input"
     return KeyboardInput(pg), "KEYBOARD input"
@@ -309,7 +316,13 @@ def run(args):
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
-    inp, name = _make_input(args, pg)
+    from .trials import ReachScript, TrialLoop
+
+    loop = TrialLoop(n=args.trials, radius=args.cue_radius, hold=args.hold_time, seed=args.seed)
+    reach = None
+    if args.trials and args.pose_avatar and not args.avatar_script and args.headless:
+        reach = ReachScript(loop, sphere)  # the synthetic user reaches for each cue, so the loop runs without a camera
+    inp, name = _make_input(args, pg, reach)
     view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"), has_slots=hasattr(inp, "set_capacity"), slots=args.slots)
     fx = Flux()
     from .calibrate import Calibration
@@ -320,6 +333,8 @@ def run(args):
     launcher.apply_saved(saved, getattr(inp, "map", None), fx, explicit)
     if args.dynamics:
         fx.dynamics = args.dynamics
+    if reach is not None:
+        fx.substrate = "uniform"
     sel = SelectState()
     if (d := saved.get("selection")) and not args.select:
         sel.load(d)
@@ -335,6 +350,9 @@ def run(args):
     trial = new_trial(rng, sphere)
     trial.begin(sphere)
     trail, log, shots = [], [], []
+    from .trials import TrialLoop, TrialLog, frame_record, log_path
+
+    tlog = None
     clock, acc, t_wall, running, paused = pg.time.Clock(), 0.0, time.perf_counter(), True, False
     fb = Feedback()
     backdrop_cache = {}
@@ -342,8 +360,21 @@ def run(args):
     out.mkdir(parents=True, exist_ok=True)
     f = np.zeros(3)
 
+    def trials_on(on, n=None):
+        nonlocal tlog
+        if on and not loop.enabled:
+            loop.start(sphere.t, n)
+            if tlog is None:
+                tlog = TrialLog(log_path(args.trial_name or args.preset or "session"))
+            fb.say("toast", f"trials on, logging to {tlog.path}", sphere.t, C_OK, dur=4.0)
+        elif not on and loop.used:
+            loop.stop()
+            fb.say("toast", "trials off", sphere.t)
+
     def set_view(key, value):
         view[key] = value
+        if key == "trials":
+            trials_on(value)
         if key == "slots":
             inp.set_capacity(value)
             fb.say("toast", f"tracking {value} slot(s), restarted", sphere.t, C_NEUTRAL)
@@ -376,11 +407,17 @@ def run(args):
         elif name == "recal" and hasattr(inp, "recalibrate"):
             inp.recalibrate()
             fb.say("toast", "reset: pose normalisation re-anchored", sphere.t, C_NEUTRAL)
+        elif name == "trial":
+            trials_on(not loop.enabled)
         elif name == "reset":  # sphere to the centre, same cue, fresh trial clock; physics itself is untouched
             sphere.r, sphere.v, trail = np.zeros(3), np.zeros(3), []
+            loop.restart_cue(sphere.t)
             trial = Trial(target=trial.target)
             trial.begin(sphere)
             fb.say("toast", "sphere reset to the centre, trial restarted", sphere.t, C_OK)
+        elif name == "cue" and loop.used:
+            loop.skip(sphere.t)
+            fb.say("toast", "trial skipped", sphere.t)
         elif name == "cue":
             trial = new_trial(rng, sphere)
             trial.begin(sphere)
@@ -406,9 +443,23 @@ def run(args):
         sel.toggle(a[0])
         return f"group {a[0]}: {'in' if sel.has(a[0]) else 'out'} ({sel.name})"
 
-    actions["select"], actions["group"] = cmd_select, cmd_group
-    panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate"}
+    def cmd_trial(a):
+        what = a[0] if a else ""
+        if what == "start":
+            trials_on(True, int(a[1]) if len(a) > 1 else None)
+        elif what == "stop":
+            trials_on(False)
+        elif what == "skip":
+            loop.skip(sphere.t)
+        else:
+            return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
+        return loop.hud() or "trials off"
+
+    actions["select"], actions["group"], actions["trial"] = cmd_select, cmd_group, cmd_trial
+    panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue"}
+    if args.trials:
+        trials_on(True)
     while running:
         for e in pg.event.get():
             if disp.handle(e):
@@ -448,11 +499,29 @@ def run(args):
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
             f = u + field.force(sphere.r, sphere.t)
             sphere.step(f)
-            trial.update(sphere)
+            if not loop.used:
+                trial.update(sphere)
+        state = input_state(inp)
+        if loop.used and not paused:
+            ev = loop.step(sphere.t, sphere.r, state != "lost")
+            if ev in ("acquired", "timeout", "lost"):
+                fb.say("result", {"acquired": "REACHED", "timeout": "TIMEOUT", "lost": "TRACKING LOST, trial void"}[ev], sphere.t,
+                       C_OK if ev == "acquired" else C_BAD, dur=1.5)
+            if loop.done:
+                fb.say("toast", f"trials done: {loop.hud()}", sphere.t, C_OK, dur=6.0)
+            if tlog is not None and (loop.enabled or ev):
+                X = m = None
+                if has_map:
+                    st = slots_of(inp, sel.sel)
+                    k = st.first or 0
+                    X, m = (st.X[k], st.m[k]) if st.X.size else (None, None)
+                theta = {"rho": fx.rho, "gamma_s": fx.gamma_s, "k_s": fx.k_s, "c": fx.c, "kappa": fx.kappa, "sigma": fx.sigma}
+                tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
+                                        {"dynamics": fx.dynamics, "select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1}))
         if not paused:
             trail.append(sphere.r.copy())
             trail = trail[-180:]
-        if trial.done:
+        if trial.done and not loop.used:
             log.append({**trial.result, "target": trial.target.tolist(), "input": name})
             r = trial.result
             fb.say("result", f"REACHED in {r['time_to_acquire']:.1f} s" if r["success"] else f"TIMEOUT, {r['final_distance']:.2f} from the cue",
@@ -483,8 +552,7 @@ def run(args):
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, getattr(inp, "status", ""), backdrop, rect,
-             title_font, extra, viz)
-        state = input_state(inp)
+             title_font, extra, viz, loop)
         if calib.active:
             rem = calib.remaining(sphere.t)
             if calib.phase == "countdown":
@@ -518,11 +586,13 @@ def run(args):
                 running = False
     if not args.headless:
         launcher.save({**saved, **launcher.collect(getattr(inp, "map", None), fx), "selection": sel.save()})
-    (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log}, indent=1))
+    (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log, "cue_trials": loop.results}, indent=1))
+    if tlog is not None:
+        tlog.close()
     if hasattr(inp, "close"):
         inp.close()
     pg.quit()
-    return log, time.perf_counter() - t_wall
+    return loop.results or log, time.perf_counter() - t_wall
 
 
 def main(argv=None):
@@ -556,6 +626,10 @@ def main(argv=None):
     ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live / --face-live: device index or a name substring (e.g. rgb, ir, integrated)")
     ap.add_argument("--size", type=lambda v: [int(x) for x in v.lower().split("x")], default=[960, 720], metavar="WxH",
                     help="initial window size; the window is resizable, F11 toggles fullscreen")
+    ap.add_argument("--trials", type=int, default=0, metavar="N", help="run N cue trials (a translucent target to steer the sphere onto) and log them to data/trials/ (WP7.4); 0 = off")
+    ap.add_argument("--cue-radius", type=float, default=0.15, help="the sphere must come within this distance of the cue (cube half-sides)")
+    ap.add_argument("--hold-time", type=float, default=0.3, help="seconds the sphere must stay within the cue radius")
+    ap.add_argument("--trial-name", default="", help="name part of the trial log file data/trials/<date>-<name>.jsonl (default: the preset)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

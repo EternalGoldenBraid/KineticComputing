@@ -182,7 +182,11 @@ class AvatarInput:
 
     def sample(self, sphere, trial, t):
         pg = self.pg
-        if self.script is not None:
+        if self.script is not None and hasattr(self.script, "analog"):  # a synthetic user (trials.ReachScript) gives the deflection directly
+            h = set()
+            d = self.script.analog(t)
+            self.lost, ramp = False, 0.0
+        elif self.script is not None:
             h = self.script.held(t)
             d = np.array([("right" in h) - ("left" in h), ("up" in h) - ("down" in h), ("toward" in h) - ("away" in h)], float)
             self.lost = "lost" in h
