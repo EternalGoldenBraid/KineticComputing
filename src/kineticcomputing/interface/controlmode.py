@@ -3,7 +3,7 @@
 Uniform substrate: F = p with p' = -p / tau_s + kappa * shape(v_mean), v_mean the mean velocity of the visible nodes of
 the whole pose. Spatial substrate (default): a coarse vector grid over the cube; each node injects momentum at its
 position along its own velocity with a Gaussian kernel, the grid decays and diffuses, and F(r) is its trilinear sample.
-Reads the mapper's normalised pose, never changes it. A missing pose stops the injection and the field fades.
+Reads the slot state (S people or hands, N nodes, presence mask) and never changes it. A missing node stops its injection and the field fades.
 """
 
 from dataclasses import dataclass, field
@@ -36,7 +36,8 @@ class Flux:
     n: int = GRID
     grid: np.ndarray = field(default_factory=lambda: np.zeros((GRID, GRID, GRID, 3)))
     drive: np.ndarray = field(default_factory=lambda: np.zeros((GRID, GRID, GRID, 3)))
-    nodes: np.ndarray | None = None  # node positions in the cube, (N, 3), for the view
+    nodes: np.ndarray | None = None  # node positions in the cube, (S, N, 3), for the view
+    nodes_ok: np.ndarray | None = None  # (S, N): which of them carry a measurement
     felt: np.ndarray = field(default_factory=lambda: np.zeros(3))  # force the sphere feels now
     node_filter: OneEuro = field(default_factory=lambda: OneEuro(min_cutoff=2.0, beta=0.2, d_cutoff=2.0))
     _prev: np.ndarray | None = None
@@ -48,38 +49,49 @@ class Flux:
         n = float(np.linalg.norm(v))
         return v / n * np.clip((n - self.v_dead) / (self.v_full - self.v_dead), 0.0, 1.0) if n > 1e-9 else np.zeros(3)
 
-    def observe(self, pose, t: float, vis=None, mirror: bool = False, min_vis: float = 0.5, full: float = 1.0) -> None:
-        """One pose frame (normalised (N, 3) or None = missing) at time t; vis (N,) marks the nodes that count."""
-        if pose is None:
-            self._prev, self.v_mean, self.nodes = None, np.zeros(3), None
+    def observe(self, X, m, t: float, mirror: bool = False, min_vis: float = 0.5, full: float = 1.0, started=()) -> None:
+        """One frame of the slot state: X (S, N, 3) normalised nodes, m (S, N) presence in [0, 1], at time t.
+
+        An empty slot is m = 0, so one person is one filled slot and nobody in view is all zeros. Slots in `started` begin
+        a new identity this frame: their velocity history and filter state are dropped.
+        """
+        X, m = np.asarray(X, float), np.asarray(m, float)
+        ok = m >= min_vis
+        if X.shape != getattr(self._prev, "shape", None):
+            self._prev = None
+            self.vel_filter.reset()
+            self.node_filter.reset()
+        if not ok.any():
+            self._prev, self.v_mean, self.nodes, self.nodes_ok = None, np.zeros(3), None, None
             self.vel_filter.reset()
             self.node_filter.reset()
             self.drive[:] = 0.0
             return
-        ok = np.ones(len(pose), bool) if vis is None or len(vis) != len(pose) else np.asarray(vis) >= min_vis
-        if self._prev is not None and len(pose) == len(self._prev) and t > self._t:
-            both = ok & self._ok
-            v = (pose - self._prev)[both].mean(axis=0) / (t - self._t) if both.any() else np.zeros(3)
+        if self._prev is not None and t > self._t:
+            fresh = np.zeros(len(X), bool)
+            fresh[[s for s in started if s < len(X)]] = True
+            both = ok & self._ok & ~fresh[:, None]
+            vi = (X - self._prev) / (t - self._t)
             if mirror:
-                v[0] = -v[0]
+                vi[..., 0] = -vi[..., 0]
+            v = vi[both].mean(axis=0) if both.any() else np.zeros(3)
             self.v_mean = self.vel_filter(v, t)
-            vi = (pose - self._prev) / (t - self._t)
-            if mirror:
-                vi[:, 0] = -vi[:, 0]
-            self._set_drive(pose, self.node_filter(vi, t), both, mirror, full)
-        self._prev, self._t, self._ok = pose.copy(), t, ok
+            self.node_filter.restart(np.flatnonzero(fresh), vi)
+            self._set_drive(X, self.node_filter(vi, t), both, mirror, full)
+        self._prev, self._t, self._ok, self.nodes_ok = X.copy(), t, ok, ok
 
-    def _set_drive(self, pose, vi, counts, mirror, full) -> None:
+    def _set_drive(self, X, vi, counts, mirror, full) -> None:
         """Each counted node injects momentum at its cube position along its own velocity, with a Gaussian kernel."""
-        pos = pose * np.array([-1.0 if mirror else 1.0, 1.0, 1.0]) * (self.reach / max(full, 1e-6))
+        pos = X * np.array([-1.0 if mirror else 1.0, 1.0, 1.0]) * (self.reach / max(full, 1e-6))
         self.nodes = np.clip(pos, -1.0, 1.0)
-        shaped = np.array([self.shape(v) for v in vi]) * counts[:, None]
+        flat, vflat, cflat = self.nodes.reshape(-1, 3), vi.reshape(-1, 3), counts.reshape(-1)
+        shaped = np.array([self.shape(v) for v in vflat]) * cflat[:, None]
         act = np.linalg.norm(shaped, axis=1) > 0
         self.drive[:] = 0.0
         if act.any():
             g = np.linspace(-1.0, 1.0, self.n)
-            X = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3)
-            d2 = ((X[None, :, :] - self.nodes[act][:, None, :]) ** 2).sum(-1)
+            Xg = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3)
+            d2 = ((Xg[None, :, :] - flat[act][:, None, :]) ** 2).sum(-1)
             K = np.exp(-d2 / (2.0 * self.sigma**2))
             self.drive[:] = (self.inject * np.einsum("ng,nc->gc", K, shaped[act])).reshape(self.drive.shape)
 
@@ -110,9 +122,9 @@ class Flux:
     def force(self, r) -> np.ndarray:
         return self.sample(r) if self.substrate == "spatial" else self.p.copy()
 
-    def tick(self, m, dt: float, vis=None) -> None:
-        """Per simulation step: observe a new frame from mapper `m` (detected by its frame counter), then step."""
-        if m.n_seen != self._seen:
-            self._seen = m.n_seen
-            self.observe(m.pose, m._t if m._t is not None else 0.0, vis, m.mirror, full=m.full)
+    def tick(self, st, dt: float) -> None:
+        """Per simulation step: observe a new frame of slot state `st` (detected by its frame counter), then step."""
+        if st.n_seen != self._seen:
+            self._seen = st.n_seen
+            self.observe(st.X, st.m, st.t, st.mirror, full=st.full, started=st.take_started())
         self.step(dt)

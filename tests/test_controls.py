@@ -12,6 +12,7 @@ from kineticcomputing.interface.devpanel import Script
 from kineticcomputing.interface.graphview import Geometry
 from kineticcomputing.interface.hand_input import HandInput
 from kineticcomputing.interface.pose_control import AvatarInput, PoseToForce
+from kineticcomputing.interface.slotstate import slots_of
 from test_devpanel import _hand
 
 
@@ -244,7 +245,7 @@ def _flux_run(script, seconds, substrate="uniform"):
     dt, t, out = 1 / 120, 0.0, []
     while t < seconds:
         u = inp.sample(None, None, t)
-        c.tick(inp.map, dt, inp.graph[1])
+        c.tick(slots_of(inp), dt)
         out.append((t, c.force(np.zeros(3))))
         t += dt
     return out, c
@@ -274,16 +275,16 @@ def test_flux_cancels_opposite_node_velocities_and_ignores_hidden_nodes():
 
     f = Flux()
     pose = np.zeros((4, 3))
-    f.observe(pose, 0.0)
+    f.observe(pose[None], 0.0, np.ones((1, 4)))
     moved = pose.copy()
     moved[0, 1], moved[1, 1] = 0.2, -0.2  # one node up, one down
-    f.observe(moved, 0.1)
+    f.observe(moved[None], 0.1, np.ones((1, 4)))
     assert np.allclose(f.v_mean, 0)
     g = Flux()
-    g.observe(pose, 0.0, vis=[1, 1, 1, 0])
+    g.observe(pose[None], 0.0, np.array([[1, 1, 1, 0.0]]))
     moved = pose.copy()
     moved[3, 1] = 5.0  # only the hidden node moves
-    g.observe(moved, 0.1, vis=[1, 1, 1, 0])
+    g.observe(moved[None], 0.1, np.array([[1, 1, 1, 0.0]]))
     assert np.allclose(g.v_mean, 0)
 
 
@@ -304,7 +305,7 @@ def test_spatial_flux_injects_near_the_moving_node_and_decays():
     fx = c
     mag = np.linalg.norm(fx.grid, axis=-1)
     g = np.linspace(-1, 1, fx.n)
-    hand = fx.nodes[16]  # moving wrist
+    hand = fx.nodes[0][16]  # moving wrist
     ix = [int(np.abs(g - h).argmin()) for h in hand]
     far = np.array([0.0, -1.0, -1.0])  # far from every node
     assert mag[tuple(ix)] > 3 * np.linalg.norm(fx.sample(far))
@@ -362,7 +363,7 @@ def _face_run(motion, seconds=3.0, mirror=False, mouth=False):
             inp.push(_face(t, *motion(t), mouth=0.5 if mouth else 0.0))
             next_frame += 1 / 30
         fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if mouth else 1.0
-        fx.tick(inp.map, dt, inp.graph[1])
+        fx.tick(slots_of(inp), dt)
         if abs(fx.p[1]) > abs(peak[1]):
             peak = fx.p.copy()
         t += dt

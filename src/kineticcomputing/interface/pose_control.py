@@ -175,6 +175,7 @@ class AvatarInput:
         self.base = synthetic_log(seconds=1, fps=fps, seed=0)[0].lm.copy()
         self.base[R_WRIST] = [-0.3, -0.45, -0.05]  # rest: hand at shoulder height
         self.f, self._t, self._lt, self.offset = np.zeros(3), -1.0, None, np.zeros(3)
+        self.lm = self.base.copy()  # last world landmarks (the multi-person demo reads them)
         self.graph = (None, None)
         self.lift = 0.0  # both hands raised, 0..1: W / S ramp it, so the whole arms move (WP7.13 flux demo)
         self.script, self.lost = script, False  # script: devpanel.Script driving the keys; X (held) hides the body
@@ -201,6 +202,7 @@ class AvatarInput:
             sx = -1.0 if self.map.mirror else 1.0  # mirrored mapper: arrow right = wrist to image left = sphere right
             lm[R_WRIST] += 0.4 * self.offset * np.array([sx, -1.0, -1.0])  # shoulder width 0.4 m, estimator axes
             lm[ARM_NODES, 1] -= 0.4 * self.LIFT_HEIGHT * self.lift * ARM_WEIGHT  # estimator y is down
+            self.lm = lm
             vis = np.full(len(lm), 0.0 if self.lost else 0.95)
             self.f = self.map.update(PoseFrame(t, lm, vis, 0.0))
             self.graph = (pseudo_image(lm), vis)

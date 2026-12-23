@@ -19,6 +19,7 @@ import numpy as np
 
 from .controlmode import Flux
 from .controls import PARAM_DOC
+from .slotstate import slots_of
 from .devpanel import Script
 from .face import FaceFrame
 from .face_input import FACE_NODES, TEMPLATE, FaceInput
@@ -111,7 +112,7 @@ def simulate(motion: str, param: str, value) -> dict:
         if k % push_every == 0:
             m.push(t)
         fx.gain_mod = 1.0 + 2.0 * m.inp.mouth_open if use_mouth else 1.0
-        fx.tick(m.inp.map, sphere.dt, (getattr(m.inp, "graph", None) or (None, None))[1])
+        fx.tick(slots_of(m.inp), sphere.dt)
         fx.felt = fx.force(sphere.r)
         sphere.step(fx.felt)
         path += float(np.linalg.norm(sphere.r - prev))
@@ -159,7 +160,7 @@ def render_frame(pg, runs, labels, i, motion: Motion, fonts):
         if fx.substrate == "spatial" or fx.substrate == "uniform":
             draw_slice(pg, view, cam, fx.force, 2, s["r"][2], F_REF, fx.n, tiny, arrows=7, legend=False)
         if fx.nodes is not None:
-            for nd in fx.nodes:
+            for nd in fx.nodes[fx.nodes_ok]:
                 pg.draw.circle(view, (170, 175, 185), cam.project(nd)[0], 2)
         pts = [cam.project(p)[0] for p in s["trail"]]
         if len(pts) > 1:

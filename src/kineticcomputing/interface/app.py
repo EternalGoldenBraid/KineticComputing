@@ -132,6 +132,8 @@ def mode_info(args, inp, fps=0.0):
         title, model, cam = "HAND-LIVE", "MediaPipe hand_landmarker", True
     elif args.pose_live:
         title, model, cam = "POSE-LIVE", "MediaPipe pose_landmarker_lite", True
+    elif args.people_demo:
+        title, model, cam = "AVATAR-PEOPLE", "two virtual bodies, no camera", False
     elif args.pose_avatar or args.avatar_script:
         title, model, cam = "AVATAR", "virtual body, no camera", False
     elif args.pose_replay:
@@ -237,6 +239,15 @@ def _make_input(args, pg):
     from .pose import read_log
 
     mapper = PoseToForce(mirror=not args.no_mirror)
+    if args.people_demo:
+        from .multi_input import MultiAvatarInput
+
+        return MultiAvatarInput(pg, args.avatar_script or "lift:1.0-2.0,lower:3.0-4.0", args.slots, not args.no_mirror), "AVATAR PEOPLE (two virtual bodies, no camera)"
+    if (args.hand_live or args.pose_live) and args.slots > 1 and not args.headless:
+        from .multi_input import MultiLiveInput
+
+        kind = "hand" if args.hand_live else "pose"
+        return MultiLiveInput(kind, args.slots, not args.no_mirror, args.camera), f"{kind.upper()} x{args.slots} (webcam, MediaPipe)"
     if args.face_live:
         from .face_input import FaceDemoInput, FaceLiveInput
 
@@ -272,6 +283,7 @@ def run(args):
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
     from .fluxview import AXES
     from .graphview import draw_flux, draw_graph
+    from .slotstate import slots_of
 
     pg.init()
     from .display import Display
@@ -285,7 +297,7 @@ def run(args):
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     inp, name = _make_input(args, pg)
-    view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"))
+    view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"), has_slots=hasattr(inp, "set_capacity"), slots=args.slots)
     fx = Flux()
     explicit = getattr(args, "explicit", ())
     saved = {} if args.headless else launcher.load()
@@ -305,6 +317,9 @@ def run(args):
 
     def set_view(key, value):
         view[key] = value
+        if key == "slots":
+            inp.set_capacity(value)
+            fb.say("toast", f"tracking {value} slot(s), restarted", sphere.t, C_NEUTRAL)
         if key == "graph" and value and hasattr(inp, "map"):
             view["overlay"] = True  # the graph lives in image space
         if key == "overlay" and not value:
@@ -377,7 +392,7 @@ def run(args):
             u = inp.sample(sphere, trial, sphere.t)
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
-                fx.tick(inp.map, sphere.dt, (getattr(inp, "graph", None) or (None, None))[1])
+                fx.tick(slots_of(inp), sphere.dt)
                 fx.felt = fx.force(sphere.r)
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
             f = u + field.force(sphere.r, sphere.t)
@@ -468,6 +483,9 @@ def main(argv=None):
     ap.add_argument("--pose-avatar", action="store_true", help="virtual body driven by the keys through the real pose mapper (no camera)")
     ap.add_argument("--avatar-script", default="", help="drive the avatar headless: 'right:1.5-2.5,up:3-4,lost:5-6,reset@7' (implies --pose-avatar; sim seconds; "
                     "holds: right left up down away toward lost; taps: reset recal cue)")
+    ap.add_argument("--slots", type=int, default=2, choices=range(1, 5), metavar="S", help="people (--pose-live) or hands (--hand-live) tracked at once, 1 to 4; "
+                    "all feed the one shared field (1 keeps the single-person input)")
+    ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")

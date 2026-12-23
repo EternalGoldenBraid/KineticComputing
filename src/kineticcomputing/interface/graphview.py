@@ -50,20 +50,34 @@ class Geometry:
         return self.origin + np.array([p[0], -p[1]]) * self.k
 
 
+SLOT_COLOURS = ((110, 200, 255), (255, 190, 90), (190, 150, 255), (140, 230, 160))
+
+
 def draw_graph(pg, surf, inp, font):
+    """Skeleton of every filled slot: bones in the slot colour, node dots by visibility."""
     W, H = surf.get_size()
-    xy, vis = getattr(inp, "graph", None) or (None, None)
+    slots = getattr(inp, "slots", None)
+    if slots is not None and slots.occupied.any():
+        people = [(s, slots.img[s], slots.m[s]) for s in np.flatnonzero(slots.occupied)]
+    else:
+        xy, vis = getattr(inp, "graph", None) or (None, None)
+        people = [] if xy is None else [(0, xy, vis)]
     geo = Geometry(inp, W, H)
-    if xy is None:
+    if not people:
         surf.blit(font.render("graph: no nodes (input missing)", True, C_FILT), (10, 8))
         return
-    pts = np.array([geo._disp(p) for p in xy])
-    hand = len(xy) == HAND21.n
+    n = len(people[0][1])
+    hand = n == HAND21.n
     edges = getattr(inp, "edges", None) or (HAND21.edges if hand else BONES)
-    for a, b in edges:
-        pg.draw.line(surf, C_EDGE, pts[a], pts[b], 1)
-    for i, p in enumerate(pts):
-        pg.draw.circle(surf, vis_colour(1.0 if vis is None else vis[i]), p, 4)
+    for s, xy, vis in people:
+        pts = np.array([geo._disp(p) for p in xy])
+        col = SLOT_COLOURS[s % len(SLOT_COLOURS)] if slots is not None and slots.capacity > 1 else C_EDGE
+        for a, b in edges:
+            pg.draw.line(surf, col, pts[a], pts[b], 1)
+        for i, p in enumerate(pts):
+            pg.draw.circle(surf, vis_colour(1.0 if vis is None else vis[i]), p, 4)
+        if slots is not None and slots.capacity > 1:
+            surf.blit(font.render(f"#{s}", True, col), pts[0] + (8, -22))
     surf.blit(font.render(f"graph: {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   node colour = visibility", True, (230, 230, 230)), (10, 8))
 
 

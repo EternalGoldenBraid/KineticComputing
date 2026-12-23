@@ -48,7 +48,7 @@ def hud(img, lines):
 class LiveCamera:
     """Camera + MediaPipe. read() returns (bgr image, PoseFrame, image-space landmarks or None)."""
 
-    def __init__(self, camera: int = 0):
+    def __init__(self, camera: int = 0, num_poses: int = 1):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
 
@@ -56,7 +56,7 @@ class LiveCamera:
             raise SystemExit(f"missing {MODEL}; see the module docstring for the download URL")
         self._mp = mp
         self._lmk = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=MODEL), running_mode=vision.RunningMode.VIDEO, num_poses=1))
+            base_options=BaseOptions(model_asset_path=MODEL), running_mode=vision.RunningMode.VIDEO, num_poses=num_poses))
         self._cap = cv2.VideoCapture(camera)
         if not self._cap.isOpened():
             raise SystemExit(f"cannot open camera {camera}")
@@ -77,6 +77,19 @@ class LiveCamera:
         w = res.pose_world_landmarks[0]
         fr = PoseFrame(t, np.array([[p.x, p.y, p.z] for p in w]), np.array([p.visibility for p in w]), lat)
         return img, fr, [(p.x, p.y) for p in res.pose_landmarks[0]]
+
+    def read_all(self):
+        """(bgr image, t, latency ms, people): each person is (world landmarks (33, 3), visibility (33,), image xy (33, 2)). None at end."""
+        ok, img = self._cap.read()
+        t_cap = time.perf_counter()
+        if not ok:
+            return None
+        t, mp = t_cap - self.t0, self._mp
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        res = self._lmk.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(t * 1000))
+        people = [(np.array([[p.x, p.y, p.z] for p in w]), np.array([p.visibility for p in w]), np.array([[p.x, p.y] for p in im]))
+                  for w, im in zip(res.pose_world_landmarks, res.pose_landmarks)]
+        return img, t, (time.perf_counter() - t_cap) * 1000, people
 
     def close(self):
         self._cap.release()

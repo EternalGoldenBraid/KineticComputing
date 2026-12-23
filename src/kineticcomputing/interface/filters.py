@@ -37,3 +37,9 @@ class OneEuro:
         self._x = self._x + a * (x - self._x)
         self._t = t
         return self._x.copy()
+
+    def restart(self, rows, x) -> None:
+        """Re-seed the given leading-axis rows from x and leave the other rows alone (a new identity in one slot)."""
+        if self._x is not None:
+            for r in rows:
+                self._x[r], self._dx[r] = x[r], 0.0

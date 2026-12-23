@@ -24,6 +24,8 @@ PRESETS = {
              "your face on the webcam: head motion and expression drive the flux"),
     "avatar": ({"pose_avatar": True, "graph": True, "overlay": True},
                "no camera: virtual body, W/S lift both hands, flux"),
+    "people": ({"people_demo": True, "graph": True, "overlay": True},
+               "no camera: two virtual bodies, the second enters and leaves (multi-person)"),
     "replay": ({"pose_replay": "scripted"}, "no camera: the built-in scripted motion, flux"),
 }
 

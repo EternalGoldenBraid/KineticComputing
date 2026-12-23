@@ -33,6 +33,7 @@ PARAM_DOC = {
     "diffuse": ("1/s", "how fast the field smooths out: larger = blurrier field"),
     "slice": ("axis", "view only: the arrow slice is normal to this axis"),
     "mirror": ("switch", "flip left/right so the sphere moves like your reflection (recalibrates)"),
+    "slots": ("count", "how many people or hands are tracked at once (each gets its own slot; all push the one shared field); changing it restarts tracking"),
     "mouth": ("switch", "face only: an open mouth multiplies kappa by 1 to 3"),
     "overlay": ("switch", "view only: camera image behind the cube"),
     "graph": ("switch", "view only: draw the skeleton and the nodes that count"),
@@ -65,7 +66,7 @@ class Param:
 
     def text(self) -> str:
         v = self.get()
-        return str(v) if self.choices else ("on" if v else "off") if self.is_bool else f"{v:.2f}"
+        return str(v) if self.choices else ("on" if v else "off") if self.is_bool else f"{v:.0f}" if self.step >= 1 else f"{v:.2f}"
 
     def adjust(self, direction: int, coarse: bool = False):
         if self.choices:
@@ -109,6 +110,7 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
             recalibrate()  # the normaliser and velocity history live in the mirrored frame
 
         P.append(Param("mirror", lambda: m.mirror, set_mirror))
+        P.append(Param("slots", lambda: state.get("slots", 1), lambda v: on_view("slots", int(round(v))), 1, 1, 4, when=lambda: state.get("has_slots", False)))
         P.append(Param("mouth", lambda: state.get("mouth", False), lambda v: on_view("mouth", bool(v)), when=lambda: state.get("has_mouth", False)))  # mouth_open scales kappa (face input)
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:
