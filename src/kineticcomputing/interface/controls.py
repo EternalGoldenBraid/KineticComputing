@@ -21,7 +21,8 @@ HELP = [
     ("Flux", [(":set substrate spatial", "spatial (default) or uniform"), (":set slice x", "slice axis of the arrow field")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
-                      (":help kappa", "what a parameter does"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
+                      (":help kappa", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
+                      (":rollout held|coast|off", "predicted path (key O)"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
 
@@ -52,6 +53,7 @@ PARAM_DOC = {
     "trials": ("switch", "cue trials: a translucent target appears, steer the sphere onto it and hold; each trial is logged to data/trials/ (node positions only); the cue exerts no force"),
     "cue_radius": ("cube half-sides", "how close the sphere must come to the cue to count; smaller = harder"),
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
+    "rollout": ("choice", "view only: predicted sphere path with a 2-sigma covariance tube; held = your present motion continues, coast = where it stops if you let go"),
     "overlay": ("switch", "view only: camera image behind the cube"),
     "graph": ("switch", "view only: draw the skeleton and the nodes that count"),
 }
@@ -149,6 +151,7 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
         P += [Param("trials", lambda: loop.enabled, lambda v: on_view("trials", bool(v))),
               Param("cue_radius", lambda: loop.radius, lambda v: setattr(loop, "radius", max(v, 0.03)), 0.01, 0.03, 0.5),
               Param("hold_time", lambda: loop.hold, lambda v: setattr(loop, "hold", max(v, 0.05)), 0.1, 0.05, 3.0)]
+    P.append(Param("rollout", lambda: state.get("rollout", "off"), lambda v: on_view("rollout", v), choices=("off", "held", "coast"), when=lambda: mapper is not None))
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:
         P.append(Param("graph", lambda: state["graph"], lambda v: on_view("graph", bool(v))))

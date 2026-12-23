@@ -127,7 +127,9 @@ def synthetic_backdrop(pg, size):
 
 def mode_info(args, inp, fps=0.0):
     """(title, colour, detail line) of the active input: what is driving the sphere, which model and camera, mirror, fps."""
-    if args.face_live:
+    if args.replay_trials:
+        title, model, cam = "TRIAL REPLAY", f"log {Path(args.replay_trials).name}", False
+    elif args.face_live:
         title, model, cam = "FACE-LIVE", "MediaPipe face_landmarker", True
     elif args.hand_live:
         title, model, cam = "HAND-LIVE", "MediaPipe hand_landmarker", True
@@ -312,7 +314,8 @@ def run(args):
     screen = disp.canvas
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
-    view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False))}
+    view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
+            "rollout": args.rollout}
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
@@ -355,6 +358,15 @@ def run(args):
     tlog = None
     clock, acc, t_wall, running, paused = pg.time.Clock(), 0.0, time.perf_counter(), True, False
     fb = Feedback()
+    from . import rollview
+
+    pred, frame_no, nodes = None, 0, None
+    rep = None
+    if args.replay_trials:
+        from .trials import frames as trial_frames
+
+        rep = trial_frames(args.replay_trials)
+        loop.enabled, loop.state = True, "rest"
     backdrop_cache = {}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -407,6 +419,9 @@ def run(args):
         elif name == "recal" and hasattr(inp, "recalibrate"):
             inp.recalibrate()
             fb.say("toast", "reset: pose normalisation re-anchored", sphere.t, C_NEUTRAL)
+        elif name == "rollout":
+            view["rollout"] = {"off": "held", "held": "coast", "coast": "off"}[view["rollout"]]
+            fb.say("toast", f"rollout {view['rollout']}", sphere.t, dur=1.5)
         elif name == "trial":
             trials_on(not loop.enabled)
         elif name == "reset":  # sphere to the centre, same cue, fresh trial clock; physics itself is untouched
@@ -443,6 +458,25 @@ def run(args):
         sel.toggle(a[0])
         return f"group {a[0]}: {'in' if sel.has(a[0]) else 'out'} ({sel.name})"
 
+    def cmd_rollout(a):
+        v = {"on": "held"}.get(a[0], a[0]) if a else ""
+        if v not in ("off", "held", "coast"):
+            return f"usage: rollout held|coast|off   (now {view['rollout']})"
+        view["rollout"] = v
+        return f"rollout {v}"
+
+    def cmd_theta(a):
+        from . import thetastore
+
+        if a and a[0] == "list":
+            return "saved: " + (", ".join(thetastore.names()) or "none")
+        if len(a) != 2 or a[0] not in ("save", "load"):
+            return "usage: theta save NAME | load NAME[@version] | list"
+        if a[0] == "save":
+            return f"saved {thetastore.save(a[1], launcher.collect(getattr(inp, 'map', None), fx))}"
+        launcher.apply_saved(thetastore.load(a[1]), getattr(inp, "map", None), fx)
+        return f"loaded {a[1]}"
+
     def cmd_trial(a):
         what = a[0] if a else ""
         if what == "start":
@@ -455,9 +489,9 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions["select"], actions["group"], actions["trial"] = cmd_select, cmd_group, cmd_trial
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, rollout=cmd_rollout, theta=cmd_theta)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue"}
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "rollout"}
     if args.trials:
         trials_on(True)
     while running:
@@ -483,7 +517,26 @@ def run(args):
             acc += clock.tick(60) / 1000.0
             n_steps, acc = int(acc / sphere.dt), acc % sphere.dt
         has_map = hasattr(inp, "map")
-        for _ in range(0 if paused else n_steps):
+        if rep is not None and not paused:  # play a trial log back: the logged sphere, cue and nodes replace the simulation
+            rec = next(rep, None)
+            if rec is None:
+                running = False
+            else:
+                sphere.t, sphere.r, sphere.v = rec["t"], np.array(rec["r"]), np.array(rec["v"])
+                loop.cue, loop.index = np.array(rec["cue"]), rec["trial"]
+                ev = rec["event"]
+                if ev in ("start", "cue_on"):
+                    loop.state, loop._t_state = "cue_on", loop._t_state if ev == "cue_on" else rec["t"]
+                elif ev in ("acquired", "timeout", "lost"):
+                    loop.results.append({"trial": rec["trial"], "outcome": ev, "time": 0.0, "final_distance": 0.0})
+                    loop.state = "rest"
+                    fb.say("result", {"acquired": "REACHED", "timeout": "TIMEOUT", "lost": "TRACKING LOST, trial void"}[ev], sphere.t,
+                           C_OK if ev == "acquired" else C_BAD, dur=1.5)
+                elif ev == "rest":
+                    loop.state = "rest"
+                X, m = np.array(rec["X"]), np.array(rec["m"])
+                nodes = X[m >= 0.5] * np.array([-1.0, 1.0, 1.0]) * 0.9 if X.size else None  # mirrored default
+        for _ in range(0 if paused or rep is not None else n_steps):
             u = inp.sample(sphere, trial, sphere.t)
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
@@ -502,7 +555,7 @@ def run(args):
             if not loop.used:
                 trial.update(sphere)
         state = input_state(inp)
-        if loop.used and not paused:
+        if loop.used and not paused and rep is None:
             ev = loop.step(sphere.t, sphere.r, state != "lost")
             if ev in ("acquired", "timeout", "lost"):
                 fb.say("result", {"acquired": "REACHED", "timeout": "TIMEOUT", "lost": "TRACKING LOST, trial void"}[ev], sphere.t,
@@ -541,6 +594,18 @@ def run(args):
                 rect.size, synthetic_backdrop(pg, rect.size))
         extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None), draw_flux(pg, scene, inp, fx, font))) \
             if view["graph"] and use_ov and hasattr(inp, "map") else None
+        pred_loss = None
+        if nodes is not None:
+            dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
+            extra = dots
+        if has_map and view["rollout"] != "off":
+            if frame_no % 3 == 0 or pred is None:
+                pred = rollview.predict_path(fx, sphere, view["rollout"], loop.cue if loop.cue_visible else None)
+            means, covs, pred_loss = pred
+            col = rollview.MODE_COLOUR[view["rollout"]]
+            roll = lambda scene: rollview.draw_rollout(pg, scene, cam, means, covs, col)
+            extra = roll if extra is None else (lambda scene, a=extra: (a(scene), roll(scene)))
+        frame_no += 1
         fps = clock.get_fps()
         mode = mode_info(args, inp, fps)
         viz = None
@@ -551,7 +616,8 @@ def run(args):
                 if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
-        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, getattr(inp, "status", ""), backdrop, rect,
+        status = (f"pred loss {pred_loss:.0f}   " if pred_loss is not None else "") + getattr(inp, "status", "")
+        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop)
         if calib.active:
             rem = calib.remaining(sphere.t)
@@ -630,6 +696,8 @@ def main(argv=None):
     ap.add_argument("--cue-radius", type=float, default=0.15, help="the sphere must come within this distance of the cue (cube half-sides)")
     ap.add_argument("--hold-time", type=float, default=0.3, help="seconds the sphere must stay within the cue radius")
     ap.add_argument("--trial-name", default="", help="name part of the trial log file data/trials/<date>-<name>.jsonl (default: the preset)")
+    ap.add_argument("--replay-trials", default="", metavar="FILE", help="play a trial log (data/trials/*.jsonl) back in the viewer: logged sphere, cue and nodes")
+    ap.add_argument("--rollout", choices=("off", "held", "coast"), default="off", help="draw the predicted sphere path with a covariance tube (key O)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

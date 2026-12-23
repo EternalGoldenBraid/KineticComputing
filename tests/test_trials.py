@@ -88,3 +88,55 @@ def test_panel_rows_drive_the_loop():
     P["cue_radius"].parse("0.3")
     P["hold_time"].parse("1")
     assert seen == {"trials": True} and loop.radius == 0.3 and loop.hold == 1.0
+
+
+def test_theta_store_versions_and_roundtrip(tmp_path):
+    from kineticcomputing.interface import launcher, thetastore
+    from kineticcomputing.interface.controlmode import Flux
+
+    fx = Flux()
+    fx.rho = 1.5
+    p1 = thetastore.save("mine", launcher.collect(None, fx), tmp_path)
+    fx.rho = 0.2
+    p2 = thetastore.save("mine", launcher.collect(None, fx), tmp_path)
+    assert (p1.name, p2.name) == ("mine.v1.json", "mine.v2.json") and thetastore.names(tmp_path) == ["mine"]
+    other = Flux()
+    launcher.apply_saved(thetastore.load("mine@1", tmp_path), None, other)
+    assert other.rho == 1.5
+    launcher.apply_saved(thetastore.load("mine", tmp_path), None, other)
+    assert other.rho == 0.2
+
+
+def test_rollout_view_held_vs_coast_and_loss():
+    from kineticcomputing.interface import rollview
+    from kineticcomputing.interface.controlmode import Flux
+    from kineticcomputing.interface.physics import Sphere
+
+    fx, sp = Flux(substrate="uniform"), Sphere()
+    fx.p, fx.v_mean = np.array([1.0, 0, 0]), np.array([0.3, 0, 0])
+    sp.v = np.array([0.5, 0, 0])
+    held, cov, loss = rollview.predict_path(fx, sp, "held", cue=np.array([0.5, 0, 0]))
+    coast, _, _ = rollview.predict_path(fx, sp, "coast")
+    assert held.shape == (30, 12) and cov.shape == (30, 12, 12) and loss is not None
+    assert held[-1, 0] > coast[-1, 0] > 0  # holding the drive goes further than letting go
+    assert np.all(np.linalg.eigvalsh(cov[-1, :3, :3]) >= -1e-12)
+
+
+def test_replay_plays_a_log_back(tmp_path, monkeypatch):
+    from kineticcomputing.interface.app import main
+
+    monkeypatch.chdir(tmp_path)
+    loop = TrialLoop(n=1, rest=0.2, hold=0.1, timeout=1)
+    loop.start(0.0)
+    log = TR.TrialLog(tmp_path / "r.jsonl")
+    theta = dict(rho=0.5, gamma_s=1.0, k_s=0.6, c=0.4, kappa=8.0, sigma=0.3)
+    t = 0.0
+    while loop.enabled and t < 10:
+        ev = loop.step(t, loop.cue, True)
+        log.write(TR.frame_record(loop, t, loop.cue, np.zeros(3), np.zeros((5, 3)), np.ones(5), theta, ev, {"dynamics": "second", "select": "all", "slots": 1}))
+        t += 1 / 30
+    log.close()
+    out = tmp_path / "o"
+    main(["--headless", "--replay-trials", str(tmp_path / "r.jsonl"), "--seconds", "30", "--shots", "0.5", "--out", str(out)])
+    res = json.loads((out / "trials.json").read_text())["cue_trials"]
+    assert [r["outcome"] for r in res] == ["acquired"]
