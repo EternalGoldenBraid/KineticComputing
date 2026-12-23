@@ -20,8 +20,10 @@ import numpy as np
 from .fluxview import draw_slice
 from .physics import Field, Sphere, Trial, UniformField, WellField
 
-BG, FG, DIM = (17, 20, 24), (230, 230, 230), (90, 96, 106)
-C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = (79, 195, 247), (255, 213, 79), (239, 83, 80), (79, 195, 247), (186, 104, 200)
+from . import theme as T
+from .theme import BG, DIM, TEXT as FG
+
+C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.ACCENT, T.GOLD, T.SAGE, T.LILAC
 GAIN = 6.0  # force magnitude for full key deflection
 
 
@@ -99,9 +101,8 @@ def new_trial(rng, sphere):
             return Trial(target=tgt)
 
 
-HUD_H, LEGEND_H = 128, 46  # text strip above and key legend below the scene, so neither overlaps the cube
-LEGEND = ["arrows x/y  Q/E depth  W/S lift   Space reset   R cue   P pause   C recal",
-          "Tab panel  : cmd  ? help  G graph  V view  D dev  K calibrate  Esc quit"]
+HUD_H, LEGEND_H = 128, 28  # text strip above and one quiet key line below the scene, so neither overlaps the cube
+LEGEND = "? all keys   Space reset   R cue   P pause   C recal   K calibrate   Tab panel   : command   Esc quit"
 
 
 def scene_rect(pg, size, dev):
@@ -118,9 +119,9 @@ def synthetic_backdrop(pg, size):
     rgb = (np.array([40, 52, 66]) * (1 - x) * 0.6 + np.array([70, 58, 80]) * x * 0.6 + 30 * (1 - y)).astype(np.uint8)
     surf = pg.surfarray.make_surface(rgb)
     for gx in range(0, size[0], 80):
-        pg.draw.line(surf, (60, 66, 76), (gx, 0), (gx, size[1]), 1)
+        pg.draw.line(surf, T.FAINT, (gx, 0), (gx, size[1]), 1)
     for gy in range(0, size[1], 80):
-        pg.draw.line(surf, (60, 66, 76), (0, gy), (size[0], gy), 1)
+        pg.draw.line(surf, T.FAINT, (0, gy), (size[0], gy), 1)
     return surf
 
 
@@ -146,7 +147,7 @@ def mode_info(args, inp, fps=0.0):
     parts = [model] + ([f"camera {args.camera}"] if cam else []) + ([f"mirror {'ON' if m.mirror else 'off'}"] if m else [])
     parts += ["flux"] if m else []
     parts += [f"{fps:.0f} fps"] + ([f"field {args.field}"] if args.field != "uniform" else [])
-    return title, (129, 199, 132) if cam else (255, 213, 79), "  |  ".join(parts)
+    return title, T.SAGE if cam else T.ACCENT, "  |  ".join(parts)
 
 
 def draw_pill(pg, surf, font, x, y, title, colour):
@@ -171,16 +172,26 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
     draw_pill(pg, surf, title_font or font, 12, 6, mode[0], mode[1])
     surf.blit(font.render(mode[2], True, FG), (12, 40))
     d = np.linalg.norm(sphere.r - trial.target)
-    lines = [f"t {sphere.t:5.1f} s   trial {len(log) + 1}   distance to cue {d:4.2f}   time left {max(trial.timeout - (sphere.t - trial.t0), 0):3.1f} s",
-             f"force ({force[0]:+.1f}, {force[1]:+.1f}, {force[2]:+.1f})   speed {np.linalg.norm(sphere.v):.2f}",
-             status]
+    left = max(trial.timeout - (sphere.t - trial.t0), 0)
+    fx_ = np.asarray(force, float)
+    # fixed grid: dim label, bone value, dim unit; columns never move as the numbers change
+    cells = (("t", f"{sphere.t:5.1f}", "s"), ("trial", f"{len(log) + 1}", ""), ("to cue", f"{d:4.2f}", ""), ("left", f"{left:3.1f}", "s"),
+             ("force", f"{fx_[0]:+5.1f} {fx_[1]:+5.1f} {fx_[2]:+5.1f}", ""), ("speed", f"{np.linalg.norm(sphere.v):4.2f}", ""))
+    cw = font.size("to cue 0.00 s  ")[0] + 28  # column pitch from the font, so labels never collide at any scale
+    lw = font.size("to cue ")[0] + 6
+    for k, (label, value, unit) in enumerate(cells):
+        x, y = 12 + (k % 4) * cw if k < 4 else 12 + (k - 4) * cw * 2, 64 + 20 * (k // 4)
+        surf.blit(font.render(label, True, DIM), (x, y))
+        surf.blit(font.render(value, True, FG), (x + lw, y))
+        if unit:
+            surf.blit(font.render(unit, True, DIM), (x + lw + font.size(value)[0] + 4, y))
+    last = ""
     if log:
         r = log[-1]
-        lines[2] = f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s   |   {status}"
-    for k, line in enumerate(lines):
-        surf.blit(font.render(line, True, FG if k < 2 else DIM), (12, 66 + 20 * k))
-    for k, line in enumerate(LEGEND):
-        surf.blit(font.render(line, True, DIM), (12, surf.get_height() - LEGEND_H + 4 + 20 * k))
+        last = f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s"
+    tail = "   ".join(x for x in (last, status) if x)
+    surf.blit(font.render(T.fit(font, tail, rect.width - 24), True, DIM), (12, 64 + 40))
+    surf.blit(font.render(T.fit(font, LEGEND, rect.width - 24), True, DIM), (12, surf.get_height() - LEGEND_H + 6))
 
 
 def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None):
@@ -191,8 +202,8 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None):
         near = nearest in (i, j)
         pg.draw.line(surf, FG if near else DIM, cam.project(c[i])[0], cam.project(c[j])[0], 2 if near else 1)
     for g in np.linspace(-1, 1, 5):  # floor grid at y = -1 for a depth cue
-        pg.draw.line(surf, (38, 43, 50), cam.project([g, -1, -1])[0], cam.project([g, -1, 1])[0], 1)
-        pg.draw.line(surf, (38, 43, 50), cam.project([-1, -1, g])[0], cam.project([1, -1, g])[0], 1)
+        pg.draw.line(surf, T.FAINT, cam.project([g, -1, -1])[0], cam.project([g, -1, 1])[0], 1)
+        pg.draw.line(surf, T.FAINT, cam.project([-1, -1, g])[0], cam.project([1, -1, g])[0], 1)
     if not isinstance(field, UniformField):  # field slice at z = 0
         for gx in np.linspace(-0.8, 0.8, 5):
             for gy in np.linspace(-0.8, 0.8, 5):
@@ -217,14 +228,14 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None):
             draw_slice(pg, surf, cam, fn, spatial["axis"], sphere.r[spatial["axis"]], spatial["f_ref"], spatial["n"], spatial["font"])
     # target: ring plus a drop line to the floor
     tp, ts, _ = cam.project(trial.target)
-    pg.draw.line(surf, (70, 62, 30), tp, cam.project([trial.target[0], -1, trial.target[2]])[0], 1)
+    pg.draw.line(surf, T.BARK, tp, cam.project([trial.target[0], -1, trial.target[2]])[0], 1)
     pg.draw.circle(surf, C_TARGET, tp, max(3, int(trial.tol * ts)), 2)
     pts = [cam.project(p)[0] for p in trail]
     if len(pts) > 1:
-        pg.draw.lines(surf, (40, 100, 130), False, pts, 2)
+        pg.draw.lines(surf, T.SAGE, False, pts, 2)
     # shadow on floor, then sphere (size encodes depth)
     sh, ss, _ = cam.project([sphere.r[0], -1, sphere.r[2]])
-    pg.draw.ellipse(surf, (30, 36, 44), (sh[0] - sphere.radius * ss, sh[1] - sphere.radius * ss * 0.35,
+    pg.draw.ellipse(surf, T.PANEL, (sh[0] - sphere.radius * ss, sh[1] - sphere.radius * ss * 0.35,
                                         2 * sphere.radius * ss, 0.7 * sphere.radius * ss))
     sp, ssz, _ = cam.project(sphere.r)
     pg.draw.circle(surf, C_SPHERE, sp, max(3, int(sphere.radius * ssz)))

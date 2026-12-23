@@ -6,18 +6,12 @@ density 0.5 |F|^2. Flux is not curl-free, so F has no true potential; the energy
 
 import numpy as np
 
+from . import theme
+
 AXES = "xyz"
 
 
-def ramp(x: float) -> tuple[int, int, int]:
-    """0 -> dark navy, 0.5 -> teal, 1 -> yellow."""
-    x = float(np.clip(x, 0.0, 1.0))
-    stops = ((0.0, (24, 34, 70)), (0.5, (40, 170, 160)), (1.0, (255, 220, 80)))
-    for (x0, c0), (x1, c1) in zip(stops, stops[1:]):
-        if x <= x1:
-            t = (x - x0) / (x1 - x0)
-            return tuple(int(a + t * (b - a)) for a, b in zip(c0, c1))
-    return stops[-1][1]
+ramp = theme.ramp
 
 
 def slice_points(axis: int, level: float, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -58,17 +52,19 @@ def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells
         n = float(np.linalg.norm(F))
         if n < 1e-3:
             continue
-        col = ramp(n / f_ref)
+        col = ramp(0.3 + 0.7 * n / f_ref)
         a, _, _ = cam.project(p)
         b, _, _ = cam.project(p + F / n * min(0.25, 0.25 * n / f_ref + 0.04))
         pg.draw.line(surf, col, a, b, 2)
         pg.draw.circle(surf, col, b, 3)
     if not legend:
         return
-    x, y = 10, surf.get_height() - 62
+    lines = ("heat: energy density 0.5|F|^2 (flux has no potential)", "arrows: F, colour |F|", f"slice {AXES[axis]} = {level:+.2f} through the sphere")
+    lh = font.get_linesize() + 1
+    w = max(font.size(t)[0] for t in lines) + 86
+    x, y = 8, surf.get_height() - lh * len(lines) - 10
+    theme.backing(pg, surf, pg.Rect(x - 4, y - 4, w, lh * len(lines) + 8))
     for k in range(70):
-        pg.draw.line(surf, ramp(k / 69), (x + k, y), (x + k, y + 8))
-    for dy, text, col in ((-4, "heat: energy density 0.5|F|^2 (not a potential: flux is", (200, 205, 215)),
-                          (12, "not curl-free)   arrows: F, colour |F|", (200, 205, 215)),
-                          (28, f"slice {AXES[axis]} = {level:+.2f} through the sphere", (140, 150, 165))):
-        surf.blit(font.render(text, True, col), (x + (80 if dy < 28 else 0), y + dy))
+        pg.draw.line(surf, ramp(k / 69), (x + k, y + 4), (x + k, y + lh - 4))
+    for k, t in enumerate(lines):
+        surf.blit(font.render(t, True, theme.TEXT if k == 0 else theme.DIM), (x + (78 if k == 0 else 0), y + k * lh))

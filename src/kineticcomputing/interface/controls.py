@@ -8,16 +8,19 @@ handled here). `:` and `?` work from either focus. While the command line or the
 from dataclasses import dataclass
 from typing import Callable
 
-FG, DIM, ACCENT, C_OK, C_BAD = (230, 230, 230), (90, 96, 106), (255, 213, 79), (129, 199, 132), (239, 83, 80)
+from . import theme as T
+from .theme import ACCENT, DIM, TEXT as FG
+
+C_OK, C_BAD = T.SAGE, T.CLAY
 
 HELP = [
     ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue"), ("P", "pause")]),
-    ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton, node colour = visibility)"),
+    ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton)"),
               ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
-    ("Flux", [(":set substrate spatial", "field over the cube (default); uniform = one force everywhere"), (":set slice x", "slice axis of the arrow field")]),
+    ("Flux", [(":set substrate spatial", "spatial (default) or uniform"), (":set slice x", "slice axis of the arrow field")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
-    ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :reset :cue :pause :calibrate", "same as the keys (K = calibrate: hold still for 3 + 4 s)"),
+    ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help kappa", "what a parameter does"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
@@ -218,29 +221,38 @@ class ControlPanel:
                 return str(err.args[0])
         return f"unknown command: {verb}"
 
-    def draw(self, pg, surf, font, x, y, w):
-        head = "PARAMETERS  [panel focus]" if self.focus else "PARAMETERS  (Tab: focus)"
+    def draw(self, pg, surf, font, x, y, w, h=10**6):
+        """Parameter list from (x, y) down to `h`; scrolls to keep the selected row visible; hint for the selected row below."""
+        head = "PARAMETERS" + ("" if self.focus else "   Tab to edit")
         surf.blit(font.render(head, True, ACCENT if self.focus else DIM), (x, y))
-        y += 22
-        for i, p in enumerate(self.shown):
-            sel = self.focus and i == self.sel
-            if sel:
-                pg.draw.rect(surf, (45, 50, 58), (x - 4, y - 1, w - 8, 19))
-            col = ACCENT if sel else FG
-            surf.blit(font.render(("> " if sel else "  ") + p.name, True, col), (x, y))
-            surf.blit(font.render(p.text(), True, col), (x + 150, y))
-            y += 20
+        lh = font.get_linesize() + 2
+        y += lh + 2
         shown = self.shown
+        hint_h = 5 * lh + 8 if self.focus else 0
+        rows = max(3, min(len(shown), (h - y - hint_h) // lh))
+        cur = min(self.sel, len(shown) - 1)
+        first = min(max(cur - rows + 1, 0), len(shown) - rows)
+        for i in range(first, first + rows):
+            p = shown[i]
+            on = self.focus and i == cur
+            if on:
+                pg.draw.rect(surf, T.RAISED, (x - 4, y - 1, w - 8, lh))
+                pg.draw.rect(surf, ACCENT, (x - 4, y - 1, 3, lh))
+            surf.blit(font.render(p.name, True, ACCENT if on else FG), (x + 6, y))
+            surf.blit(font.render(p.text(), True, ACCENT if on else DIM), (x + 150, y))
+            y += lh
+        if first + rows < len(shown):
+            surf.blit(font.render(f"+ {len(shown) - first - rows} more (j/k scrolls)", True, DIM), (x + 6, y))
         if self.focus and shown:  # hint for the selected row: what it is, its unit and range, what it does
-            hint, line, y = shown[min(self.sel, len(shown) - 1)].doc, "", y + 6
+            hint, line, y = shown[cur].doc, "", y + lh + 4
             for word in hint.split():
                 if line and font.size(line + " " + word)[0] > w - 12:
-                    surf.blit(font.render(line, True, (170, 176, 186)), (x, y))
-                    line, y = word, y + 18
+                    surf.blit(font.render(line, True, T.DIM), (x, y))
+                    line, y = word, y + lh
                 else:
                     line = (line + " " + word).strip()
-            surf.blit(font.render(line, True, (170, 176, 186)), (x, y))
-            y += 18
+            surf.blit(font.render(line, True, T.DIM), (x, y))
+            y += lh
         return y
 
     def draw_cmdline(self, pg, surf, font, x, y):
@@ -249,27 +261,37 @@ class ControlPanel:
 
 
 def draw_help(pg, surf, fonts, rect, params=(), page=0):
+    """Keys page or parameter page: bone names, dim descriptions on a measured grid, quiet section labels."""
     big, small = fonts
     box = pg.Surface(rect.size, pg.SRCALPHA)
-    box.fill((10, 12, 15, 255))
+    box.fill((*T.BG, 255))
     surf.blit(box, rect.topleft)
-    pg.draw.rect(surf, ACCENT, rect, 2)
-    surf.blit(big.render("PARAMETERS" if page else "KEYS", True, ACCENT), (rect.x + 16, rect.y + 8))
-    surf.blit(small.render("Tab / ?: " + ("keys" if page else "parameters") + "    any other key closes", True, DIM), (rect.right - 330, rect.y + 16))
-    y = rect.y + 48
+    pg.draw.rect(surf, T.BARK, rect, 1)
+    surf.blit(big.render("Parameters" if page else "Keys", True, T.TEXT), (rect.x + 24, rect.y + 14))
+    foot = "Tab or ?  " + ("keys" if page else "parameters") + "      any other key closes"
+    surf.blit(small.render(foot, True, T.DIM), (rect.x + 24, rect.bottom - small.get_linesize() - 12))
+    lh = small.get_linesize() + 1
+    y = rect.y + 18 + big.get_linesize() + 8
+    inner = rect.width - 48
     if page:
         for p in params:
             unit, effect = PARAM_DOC[p.name]
-            surf.blit(small.render(p.name, True, FG), (rect.x + 28, y))
-            surf.blit(small.render(f"{unit};  {p.range_text}", True, ACCENT), (rect.x + 150, y))
-            surf.blit(small.render(effect, True, DIM), (rect.x + 28, y + 18))
-            y += 44
+            surf.blit(small.render(p.name, True, T.TEXT), (rect.x + 24, y))
+            surf.blit(small.render(T.fit(small, f"{unit};  {p.range_text}", inner - 150), True, T.ACCENT), (rect.x + 24 + 150, y))
+            surf.blit(small.render(T.fit(small, effect, inner), True, T.DIM), (rect.x + 24, y + lh))
+            y += 2 * lh + 4
         return
-    for title, rows in HELP:
-        surf.blit(small.render(title, True, ACCENT), (rect.x + 16, y))
-        y += 20
-        for k, d in rows:
-            surf.blit(small.render(k, True, FG), (rect.x + 28, y))
-            surf.blit(small.render(d, True, DIM), (rect.x + 260, y))
-            y += 18
-        y += 4
+    half = (len(HELP) + 1) // 2
+    colw = (inner - 24) // 2
+    for c, sections in enumerate((HELP[:half], HELP[half:])):
+        x, yy = rect.x + 24 + c * (colw + 24), y
+        kw = max(small.size(k)[0] for _, rows in sections for k, _ in rows) + 20
+        for title, rows in sections:
+            surf.blit(small.render(title.upper(), True, T.DIM), (x, yy))
+            pg.draw.line(surf, T.BARK, (x + small.size(title.upper())[0] + 12, yy + lh // 2), (x + colw, yy + lh // 2), 1)
+            yy += lh + 2
+            for k, d in rows:
+                surf.blit(small.render(k, True, T.TEXT), (x + 10, yy))
+                surf.blit(small.render(T.fit(small, d, colw - kw - 10), True, T.DIM), (x + 10 + kw, yy))
+                yy += lh
+            yy += 6

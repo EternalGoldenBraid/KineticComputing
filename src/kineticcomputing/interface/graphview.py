@@ -1,6 +1,6 @@
 """Graph view: the full skeleton an input sees, drawn in image space over the (camera or synthetic) backdrop.
 
-Draws the 33-node pose bones or the 21-node hand edges, node colour by visibility (red low, green high), and the flux
+Draws the 33-node pose bones or the 21-node hand edges, node colour by visibility (clay-grey low, fern high), and the flux
 arrows. Drawn in displayed coordinates, i.e. mirrored when the mapper is mirrored, so it matches the force.
 Inputs publish `graph = (xy (N, 2) normalised image coordinates or None, vis (N,) or None)`.
 Mapper units to pixels is approximate for pose (shoulder width from the 2-D image) and exact for hand (the normaliser's rest anchor).
@@ -13,13 +13,13 @@ from .face_input import FaceNormaliser
 from .graph import HAND21, HandNormaliser
 from .pose_control import pseudo_image  # noqa: F401  (re-exported for callers)
 
-C_FILT, C_EDGE = (239, 83, 80), (79, 195, 247)
+from . import theme as T
+
+C_FILT, C_EDGE = T.ACCENT, T.MIST
 POSE_ANCHORS = (11, 12)
 
 
-def vis_colour(v: float) -> tuple[int, int, int]:
-    v = min(max(float(v), 0.0), 1.0)
-    return (int(239 * (1 - v) + 100 * v), int(83 * (1 - v) + 220 * v), int(80 * (1 - v) + 120 * v))
+vis_colour = T.vis_colour
 
 
 class Geometry:
@@ -50,8 +50,8 @@ class Geometry:
         return self.origin + np.array([p[0], -p[1]]) * self.k
 
 
-C_DIM = (70, 76, 88)
-SLOT_COLOURS = ((110, 200, 255), (255, 190, 90), (190, 150, 255), (140, 230, 160))
+C_DIM = T.FAINT
+SLOT_COLOURS = T.SLOTS
 
 
 def draw_graph(pg, surf, inp, font, sel=None):
@@ -65,7 +65,7 @@ def draw_graph(pg, surf, inp, font, sel=None):
         people = [] if xy is None else [(0, xy, vis)]
     geo = Geometry(inp, W, H)
     if not people:
-        surf.blit(font.render("graph: no nodes (input missing)", True, C_FILT), (10, 8))
+        surf.blit(font.render("graph: no nodes (input missing)", True, T.CLAY), (10, 8))
         return
     n = len(people[0][1])
     hand = n == HAND21.n
@@ -83,18 +83,26 @@ def draw_graph(pg, surf, inp, font, sel=None):
                 pg.draw.circle(surf, C_DIM, p, 2)
         if slots is not None and slots.capacity > 1:
             surf.blit(font.render(f"#{s}", True, col), pts[0] + (8, -22))
-    surf.blit(font.render(f"graph: {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   colour = visibility" + (f"   sel: {sel.name} (grey unused)" if sel is not None else ""), True, (230, 230, 230)), (10, 8))
+    text = f"graph {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   node colour = visibility" + (f"   selection {sel.name}, unused nodes dim" if sel is not None else "")
+    T.backing(pg, surf, pg.Rect(4, 4, font.size(text)[0] + 14, font.get_linesize() + 6))
+    surf.blit(font.render(text, True, T.DIM), (10, 7))
 
 
 def draw_flux(pg, surf, inp, flux, font):
-    """WP7.13: mean node velocity v_mean (cyan) and the substrate momentum p (orange) as arrows from the shoulder midpoint."""
+    """WP7.13: mean node velocity v_mean (blue-grey) and the substrate momentum p (amber) as arrows from the shoulder midpoint."""
     W, H = surf.get_size()
     geo = Geometry(inp, W, H)
     o = geo.origin if geo.origin is not None else np.array([W / 2, H / 2])
     L = 0.3 * min(W, H)  # arrow length at a saturated drive
-    for vec, scale, col, name, dy in ((flux.v_mean, flux.v_full, (90, 220, 255), "v_mean", 48), (flux.felt if flux.substrate == "spatial" else flux.p, flux.kappa * flux.tau_s, (255, 170, 60), "F at sphere" if flux.substrate == "spatial" else "p", 68)):
+    lh, y = font.get_linesize() + 2, 8 + font.get_linesize() + 12
+    texts = []
+    for vec, scale, col, name in ((flux.v_mean, flux.v_full, T.MIST, "v_mean"), (flux.felt if flux.substrate == "spatial" else flux.p, flux.kappa * flux.tau_s, T.ACCENT, "F at sphere" if flux.substrate == "spatial" else "p")):
         tip = o + np.array([vec[0], -vec[1]]) * (L / max(scale, 1e-9))
         pg.draw.line(surf, col, o, tip, 4)
         pg.draw.circle(surf, col, tip, 6)
-        surf.blit(font.render(f"{name} ({vec[0]:+.2f}, {vec[1]:+.2f}, {vec[2]:+.2f})", True, col), (10, dy))
-    surf.blit(font.render("flux: cyan = mean node velocity, orange = substrate momentum (the force)", True, (230, 230, 230)), (10, 88))
+        texts.append((name, f"{vec[0]:+.2f} {vec[1]:+.2f} {vec[2]:+.2f}", col))
+    vx = 10 + font.size("F at sphere")[0] + 14
+    T.backing(pg, surf, pg.Rect(4, y - 4, vx - 4 + max(font.size(v)[0] for _, v, _ in texts) + 10, lh * len(texts) + 6))
+    for k, (name, val, col) in enumerate(texts):
+        surf.blit(font.render(name, True, T.DIM), (10, y + k * lh))
+        surf.blit(font.render(val, True, col), (vx, y + k * lh))

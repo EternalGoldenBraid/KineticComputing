@@ -12,9 +12,11 @@ from .face_input import N_FACE
 from .graph import HAND21
 
 UPPER = [(a, b) for a, b in BONES if max(a, b) <= 24]
-BG, FG, DIM = (17, 20, 24), (230, 230, 230), (90, 96, 106)
-C_BONE, C_WRIST, C_NEUTRAL, C_DEAD, C_FULL = (79, 195, 247), (239, 83, 80), (255, 213, 79), (129, 199, 132), (186, 104, 200)
-C_BAD, C_OK = (239, 83, 80), (129, 199, 132)
+from . import theme as T
+from .theme import BG, DIM, TEXT as FG
+
+C_BONE, C_WRIST, C_NEUTRAL, C_DEAD, C_FULL = T.MIST, T.ACCENT, T.ACCENT, T.SAGE, T.LILAC
+C_BAD, C_OK = T.CLAY, T.SAGE
 AXES = ("x", "y", "z")
 W, VIEW = 330, 156
 
@@ -26,7 +28,7 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
     """
     s = VIEW / 4.0  # px per shoulder width; the panel shows +-2
     cx, cy = ox + VIEW // 2, oy + VIEW // 2
-    pg.draw.rect(surf, (24, 28, 34), (ox, oy, VIEW, VIEW))
+    pg.draw.rect(surf, T.PANEL, (ox, oy, VIEW, VIEW))
     surf.blit(font.render(title, True, DIM), (ox + 4, oy + 2))
     pt = lambda p: (int(cx + flip[0] * s * p[ax]), int(cy - flip[1] * s * p[ay]))
     p = mapper.pose
@@ -50,24 +52,22 @@ def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, 
         top = r.bottom + 6
     _view(pg, surf, font, x0 + 6, top, m, 0, 1, "front (x,y)")
     _view(pg, surf, font, x0 + 6 + VIEW + 6, top, m, 2, 1, "side (z,y)")
-    y = top + VIEW + 12
-    y += 8
-    for i, ax in enumerate(AXES):  # force per axis
-        surf.blit(font.render(f"{ax}  force {force[i]:+.1f}", True, FG), (x0 + 8, y))
-        mid = x0 + W // 2
-        pg.draw.line(surf, DIM, (mid, y + 20), (mid, y + 32), 1)
-        pg.draw.rect(surf, C_WRIST, (mid + min(0, max(force[i] * 20, -120)), y + 24, min(abs(force[i]) * 20, 120), 4))
-        y += 38
-    y += 8
+    y = top + VIEW + 10
+    lh = font.get_linesize() + 2
+    mid = x0 + W // 2 + 40
+    for i, ax in enumerate(AXES):  # force per axis: label, value, centred bar on one row
+        surf.blit(font.render(ax, True, DIM), (x0 + 8, y))
+        surf.blit(font.render(f"{force[i]:+.1f}", True, FG), (x0 + 30, y))
+        pg.draw.line(surf, T.BARK, (mid, y + 2), (mid, y + lh - 4), 1)
+        pg.draw.rect(surf, C_WRIST, (mid + min(0, max(force[i] * 20, -120)), y + lh // 2 - 3, min(abs(force[i]) * 20, 120), 5))
+        y += lh
+    y += 6
     miss = 100.0 * m.n_missing / max(m.n_seen, 1)
-    rows = [f"render {fps:4.0f} fps", f"estimator {getattr(inp, 'latency_ms', 0):.0f} ms", f"pose missing {miss:.0f} %"]
-    for r in rows:
-        surf.blit(font.render(r, True, C_BAD if r.startswith("pose") and miss > 20 else FG), (x0 + 8, y))
-        y += 20
-    y += 8
+    surf.blit(font.render(f"{fps:.0f} fps   estimator {getattr(inp, 'latency_ms', 0):.0f} ms", True, DIM), (x0 + 8, y))
+    surf.blit(font.render(f"missing {miss:.0f} %", True, C_BAD if miss > 20 else DIM), (x0 + W - 12 - font.size(f"missing {miss:.0f} %")[0], y))
+    y += lh + 8
     if panel is not None:
-        y += 4
-        panel.draw(pg, surf, font, x0 + 8, y, W)
+        panel.draw(pg, surf, font, x0 + 8, y, W, surf.get_height() - 4)
 
 
 HOLD_KEYS = ("right", "left", "up", "down", "away", "toward", "lost", "lift", "lower")  # held for a time span; "lost" drops the tracking
@@ -138,7 +138,7 @@ def draw_banner(pg, surf, fonts, rect, title, sub="", colour=FG, progress=None):
     r = pg.Rect(0, 0, w, h)
     r.center = rect.center
     box = pg.Surface(r.size, pg.SRCALPHA)
-    box.fill((10, 12, 15, 225))
+    box.fill((*T.BG, 232))
     surf.blit(box, r.topleft)
     pg.draw.rect(surf, colour, r, 2)
     surf.blit(big.render(title, True, colour), (r.centerx - tw // 2, r.y + 12))
