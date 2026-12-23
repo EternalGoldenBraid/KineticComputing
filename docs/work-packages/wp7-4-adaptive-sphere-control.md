@@ -74,6 +74,33 @@ L(θ)    = Σ_{k=1..h} KL( N(m_k, P_k) ‖ N(x*_k, S_k) )     x*_k: target state
 
 **Held and coast both exist** (`mode='held'|'coast'`, open question 11); the loss is the KL sum above against a target that is, by default, the cue at rest with covariance tightening towards the last step (open question 12 stays open: this is one choice). The `E|r−c|²` form is `expected_sq_distance`. Tests (`tests/test_predict.py`): closed-form linear propagation, 2000-sample Monte Carlo (mean and covariance), coast stop point, and the sign of `∂L/∂γ` in an overshooting scenario. No human data is involved.
 
+### Credit assignment and predictive coding (Cairn, 2026-12-23; proposal, implemented in `interface/predict_diff.py`)
+
+Decisions from Nicklas, relayed by Helm: the **coast** stopping point at the cue is the primary loss term (it does not depend on the horizon once the flux force has died away; the stop point is `r_h + (m/γ) v_h`); the held-input trajectory term is secondary (`w_held`, default 0.2). Predictive coding networks ([WP4](/work-packages/wp4-predictive-coding)) are the intended credit-assignment method, so backprop-through-time is not hard-wired.
+
+**Library pick (proposal): PyTorch**, as the optional group `diff` (CPU wheel only; `uv sync --group diff`). Reasons: the project plan names it and predictive-coding code is usually written in it. JAX would also work; nothing here depends on the pick. The numpy `predict.py` stays the reference: tests compare torch against it.
+
+**Energy over an explicit latent trajectory** (weak-constraint, multiple shooting), with `x_0` observed:
+
+```text
+e_k = x_k − f(x_{k−1}; θ, u_k)                      local prediction errors, first-class values
+E(θ, x_1:h) = Σ_k ½ e_kᵀ e_k / q²  +  target(θ, x_1:h)
+```
+
+Two routes to a gradient on θ from the same `E`:
+
+1. **BPTT** (`grad_bptt`): set the latents to the forward rollout (all `e_k = 0`) and differentiate the target through time.
+2. **Joint predictive coding** (`joint_step`): each iteration does `x ← x − η_x q² ∂E/∂x` and `θ ← θ − η_θ ∂E/∂θ` together. θ's gradient uses local errors only (each `e_k` touches θ through its own `f(x_{k−1})`). In the online setting the iterations run across frames, warm-started by `shift_latents`. A relax-first variant (`infer_latents` + `grad_local`) exists as a test reference. `adapt_step(theta, window, lr, lam, theta0, mode)` wraps both with a rate limit (2 % per call, in log-parameters) and a trust region (within ±50 % of the baseline `θ0`); it is not wired into the app.
+
+Findings on the 12-state model (synthetic scenario, `h = 30`, `dt = 1/30`; one scenario, no human data; `q = 0.05` unless stated):
+
+- **Fixed point (finding):** at the relaxed fixed point `∂E/∂θ` has the same direction as the BPTT gradient (cosine > 0.999 for `q` = 0.2, 0.05, 0.01) but is smaller; its size tends to BPTT's as `q → 0` (ratio about 0.001, 0.02, 0.3 for those `q`). Condition: inference converged, and `q²·κ/s² ≪ 1`, where `κ` is the sum of squared Jacobian gains from each latent to the final state and `s` the target sd. Otherwise the weak constraint shrinks the gradient.
+- **Joint step reaches BPTT's optimum (finding, one fixed scenario, γ only):** BPTT's optimum is γ = 2.725. Joint updating with `η_θ/η_x` = 0.01 / 0.1 reaches 2.57 / 2.60 in 3000 iterations and 2.7 after 6000 (about 1 % bias from the weak constraint). With `η_x = 0.3`.
+- **Where it degrades:** at ratio ≥ 1 the latents lag θ, γ oscillates (peak-to-peak about 1.3–1.8) and runs into the trust bound; ratios of 10 to 1000 behave the same. Ratios below about 0.1 are stable but slow (ratio 1e-5 had moved only to 1.53 after 6000 iterations). The ratio is in log-parameter units, so its scale is specific to this parameterisation. Timescale separation is therefore needed, with `η_θ/η_x` of about 0.01–0.1 here.
+- **Timing:** one BPTT gradient at `h = 30` takes 3.1 ms; one joint step 0.29 ms (median, CPU, torch 2.16). Both under the 5 ms target.
+
+Reproduce: `uv run pytest tests/test_predict_diff.py` (the scenario is `WIN` in that file).
+
 ### Caveats
 
 - **The user adapts too.** A person who has learned the old θ compensates for it. Replaying their motion under a new θ is off-policy, so updates must be small and slow (`λ`, a rate limit), with freeze and reset. Without counterbalanced blocks and a fixed-θ control, an improvement cannot be attributed to the decoder rather than to the participant.
