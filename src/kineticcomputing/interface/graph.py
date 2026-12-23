@@ -81,6 +81,29 @@ class Subgraph:
             return None
         return (lm[list(self.nodes)] - 0.5 * (a + b)) / scale * np.array(flip)
 
+    def normalise_slots(self, X: np.ndarray, m: np.ndarray, min_vis: float = 0.5, flip=(1.0, -1.0, -1.0)):
+        """Slot form of `normalise`: X (S, N, 3), m (S, N) in [0, 1] -> (Xn (S, n, 3), mn (S, n)).
+
+        A slot whose required nodes are not all present (m >= min_vis) or whose anchor is degenerate gets zeros and a
+        zero mask, exactly like an empty slot, so downstream code needs no per-slot branch.
+        """
+        nodes = list(self.nodes)
+        a, b = X[:, self.anchor[0]], X[:, self.anchor[1]]
+        scale = np.linalg.norm(a - b, axis=-1)
+        ok = np.all(m[:, list(self.required)] >= min_vis, axis=1) & (scale >= 1e-3)
+        Xn = (X[:, nodes] - 0.5 * (a + b)[:, None]) / np.where(ok, scale, 1.0)[:, None, None] * np.array(flip)
+        Xn = np.where(ok[:, None, None], Xn, 0.0)
+        return Xn, np.where(ok[:, None], m[:, nodes], 0.0)
+
+
+def block_adjacency(sk: Skeleton, slots: int) -> np.ndarray:
+    """(S*N, S*N) symmetric adjacency: the skeleton's edges inside each slot, none across slots."""
+    A = np.zeros((slots * sk.n, slots * sk.n))
+    for s in range(slots):
+        for i, j in sk.edges:
+            A[s * sk.n + i, s * sk.n + j] = A[s * sk.n + j, s * sk.n + i] = 1.0
+    return A
+
 
 def _pose_presets() -> tuple[Subgraph, ...]:
     s = MP_POSE33

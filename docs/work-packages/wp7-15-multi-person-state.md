@@ -1,7 +1,7 @@
 ---
 parent: research/kinetic-interface
 nav: "7.15 Multi-person as native state"
-status: proposed
+status: active
 owner: Cairn (adaptive-subgraph)
 issue: 20
 date: 2026-12-23
@@ -38,3 +38,15 @@ A            block-diagonal adjacency: skeleton edges inside a slot, none across
 - The camera and pose detector cost grows with the number of people.
 
 **Observable.** Field and sphere behaviour as a second person enters and leaves, with no branch in the code path; slot swap rate on a recorded crossing.
+
+## Findings (2026-12-23, Cairn)
+
+Status: prototype of items 2 and 3 exists and is tested on synthetic data; nothing is validated on a recording.
+
+- **Smallest change for (X, m):** `Subgraph.normalise_slots(X, m)` (graph.py) takes X (S, N, 3) and m (S, N) and returns normalised (S, n, 3) and a mask (S, n). A slot missing required nodes or with a degenerate anchor returns zeros and mask 0, the same as an empty slot. It matches `Subgraph.normalise` for one filled slot (tested). `block_adjacency(skeleton, S)` builds the block-diagonal adjacency. No other core change is needed for normalisation; the flux input needs to accept `(Xn, mn)` (kinetic-dev/ux-testbench).
+- **Slot assignment** (`interface/slots.py`, no camera): `SlotAssigner(capacity, max_dist, timeout, predict)`. `assign(t, anchors, labels)` returns `SlotUpdate(slot_of, started, freed)`. Hungarian on anchor distance with constant-velocity prediction, a hard distance gate, a handedness-equality constraint when both sides carry a label, and a slot freed after `timeout` s unseen. `started` is the signal to reset a slot's One-Euro filter and calibration; over-capacity detections get slot None. `fill_slots` writes detections into (X, m).
+- **Tests** (`tests/test_slots.py`): entry, exit, timeout reuse, over-capacity, crossing, handedness crossing, gap longer than timeout, empty-slot masking, block adjacency.
+- **Crossing result (synthetic, n = 1 geometry, 30 fps, two straight tracks crossing at 0.4 image widths/s):** no identity swaps with or without velocity prediction. Swaps are expected from missed detections or occlusion, not from clean geometry; the swap rate on a real crossing is still unmeasured.
+- **Hands:** WP7.6's `HandIdentity` (hand.py) does a greedy handedness-first assignment with the same gate and timeout. `SlotAssigner` is the general form (Hungarian, prediction, `started`/`freed` signals); the hand adapter would call `assign(t, wrists, handedness)` and use `slot_of` as `track_id`. Vernier owns that wiring.
+- **Interface needed from the app (for ux-testbench):** per frame, build `anchors` (shoulder midpoint per person from pose, wrist per hand) and `labels`, call `SlotAssigner.assign`, reset per-slot filters for `update.started`, then `fill_slots` -> `normalise_slots` -> flux over (Xn, mn). Capacity `S` is a constructor argument; no multi-person branch in the flux path.
+- **Still open:** whose motion controls the sphere with several people present; per-slot `PoseToForce` state (calibration, smoother) lives outside this module.
