@@ -71,7 +71,7 @@ def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, 
 
 
 HOLD_KEYS = ("right", "left", "up", "down", "away", "toward", "lost", "lift", "lower")  # held for a time span; "lost" drops the tracking
-TAP_KEYS = ("reset", "recal", "cue", "graph", "help", "focus", "j", "k", "h", "l", "H", "L")  # one-shot actions at a time
+TAP_KEYS = ("reset", "recal", "calibrate", "cue", "graph", "help", "focus", "j", "k", "h", "l", "H", "L")  # one-shot actions at a time
 
 
 class Script:

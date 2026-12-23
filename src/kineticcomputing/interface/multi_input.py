@@ -170,15 +170,15 @@ class MultiAvatarInput(MultiInput):
 
     ENTER, EXIT, DELAY, SHIFT = 1.5, 5.0, 1.5, 0.3
 
-    def __init__(self, pygame, script_text: str, capacity: int = 2, mirror: bool = True):
+    def __init__(self, pygame, script_text: str, capacity: int = 2, mirror: bool = True, jitter: float = 0.0):
         from .devpanel import Script
         from .pose_control import AvatarInput, PoseToForce, pseudo_image
 
         super().__init__("pose", capacity, mirror)
         self._pseudo = pseudo_image
         self.people = [AvatarInput(pygame, PoseToForce(mirror=mirror), script=Script(script_text)) for _ in range(2)]
-        self._last = -1.0
-        self.script = None
+        self._last, self.jitter, self._rng = -1.0, jitter, np.random.default_rng(0)
+        self.script = Script(script_text)  # the app fires its taps (calibrate@1, reset@3 ...)
 
     def sample(self, sphere, trial, t):
         if t - self._last >= 1 / 30 - 1e-9:
@@ -188,6 +188,8 @@ class MultiAvatarInput(MultiInput):
                 if k == 1 and not self.ENTER <= t < self.EXIT:
                     continue
                 a.sample(None, None, t - (self.DELAY if k else 0.0))
+                if self.jitter:
+                    a.lm = a.lm + self._rng.normal(0.0, self.jitter, a.lm.shape)  # detector noise in metres
                 img = self._pseudo(a.lm) + [(k - 0.5) * 2 * self.SHIFT, 0.0]
                 dets.append(Det(a.lm.copy(), np.full(len(a.lm), 0.95), img))
             self.tracker.update(t, dets)

@@ -101,7 +101,7 @@ def new_trial(rng, sphere):
 
 HUD_H, LEGEND_H = 128, 46  # text strip above and key legend below the scene, so neither overlaps the cube
 LEGEND = ["arrows x/y  Q/E depth  W/S lift   Space reset   R cue   P pause   C recal",
-          "Tab focus panel   : cmd   ? help   G graph   V view   D panel   Esc quit"]
+          "Tab panel  : cmd  ? help  G graph  V view  D dev  K calibrate  Esc quit"]
 
 
 def scene_rect(pg, size, dev):
@@ -242,7 +242,7 @@ def _make_input(args, pg):
     if args.people_demo:
         from .multi_input import MultiAvatarInput
 
-        return MultiAvatarInput(pg, args.avatar_script or "lift:1.0-2.0,lower:3.0-4.0", args.slots, not args.no_mirror), "AVATAR PEOPLE (two virtual bodies, no camera)"
+        return MultiAvatarInput(pg, args.avatar_script or "lift:1.0-2.0,lower:3.0-4.0", args.slots, not args.no_mirror, args.jitter), "AVATAR PEOPLE (two virtual bodies, no camera)"
     if (args.hand_live or args.pose_live) and args.slots > 1 and not args.headless:
         from .multi_input import MultiLiveInput
 
@@ -300,6 +300,9 @@ def run(args):
     inp, name = _make_input(args, pg)
     view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"), has_slots=hasattr(inp, "set_capacity"), slots=args.slots)
     fx = Flux()
+    from .calibrate import Calibration
+
+    calib = Calibration()
     explicit = getattr(args, "explicit", ())
     saved = {} if args.headless else launcher.load()
     launcher.apply_saved(saved, getattr(inp, "map", None), fx, explicit)
@@ -350,6 +353,9 @@ def run(args):
             else:
                 panel.focus = True
                 pg.event.post(pg.event.Event(pg.KEYDOWN, key=ord(name.lower()), unicode=name, mod=0))
+        elif name == "calibrate":
+            calib.start(sphere.t)
+            fb.say("toast", "calibrating: stay still", sphere.t, C_NEUTRAL, dur=3.0)
         elif name == "pause":
             paused = not paused
             fb.say("toast", "paused" if paused else "resumed", sphere.t, dur=1.5)
@@ -371,7 +377,7 @@ def run(args):
         t, _, d = mode_info(args, inp, clock.get_fps())
         return f"{t}: {d}"
 
-    actions = {n: (lambda a, n=n: act(n) or "") for n in ("recal", "reset", "cue", "pause", "quit", "graph")}
+    actions = {n: (lambda a, n=n: act(n) or "") for n in ("recal", "reset", "cue", "pause", "quit", "graph", "calibrate")}
     actions["mode"] = mode_text
 
     def cmd_select(a):
@@ -388,7 +394,7 @@ def run(args):
 
     actions["select"], actions["group"] = cmd_select, cmd_group
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph"}
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate"}
     while running:
         for e in pg.event.get():
             if disp.handle(e):
@@ -417,6 +423,13 @@ def run(args):
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 fx.tick(slots_of(inp, sel.sel), sphere.dt)
+                if calib.active and (done := calib.feed(sphere.t, slots_of(inp, sel.sel), fx)) is not None:
+                    fb.say("toast", done.summary(), sphere.t, C_OK, dur=10.0)
+                    if not args.headless:
+                        launcher.save({**saved, **launcher.collect(getattr(inp, "map", None), fx), "selection": sel.save()})
+                elif calib.phase == "failed" and calib.error:
+                    fb.say("toast", "calibration failed: " + calib.error, sphere.t, C_BAD, dur=6.0)
+                    calib.error = ""
                 fx.felt = fx.force(sphere.r)
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
             f = u + field.force(sphere.r, sphere.t)
@@ -456,7 +469,14 @@ def run(args):
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, getattr(inp, "status", ""), backdrop, rect,
              title_font, extra, viz)
         state = input_state(inp)
-        if state == "lost":
+        if calib.active:
+            rem = calib.remaining(sphere.t)
+            if calib.phase == "countdown":
+                draw_banner(pg, screen, fonts, rect, f"STAY STILL  {math.ceil(rem)}", "calibrating: hold still, recording starts next", C_NEUTRAL)
+            else:
+                draw_banner(pg, screen, fonts, rect, f"RECORDING  {rem:.1f} s", "hold still: velocity noise is measured, nothing is saved but numbers", C_OK,
+                            progress=1.0 - rem / calib.seconds)
+        elif state == "lost":
             draw_banner(pg, screen, fonts, rect, "TRACKING LOST", "step into view; force decays to zero", C_BAD)
         elif (res := fb.get("result", sphere.t)) is not None:
             draw_banner(pg, screen, fonts, rect, res[0], "", res[1])
@@ -511,6 +531,7 @@ def main(argv=None):
                     "holds: right left up down away toward lost; taps: reset recal cue)")
     ap.add_argument("--slots", type=int, default=2, choices=range(1, 5), metavar="S", help="people (--pose-live) or hands (--hand-live) tracked at once, 1 to 4; "
                     "all feed the one shared field (1 keeps the single-person input)")
+    ap.add_argument("--jitter", type=float, default=0.0, help="--people-demo: Gaussian detector noise in metres on every node (0.002 is a steady webcam); for calibration demos")
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
