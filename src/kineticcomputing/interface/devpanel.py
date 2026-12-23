@@ -18,7 +18,7 @@ AXES = ("x", "y", "z")
 W, VIEW = 330, 156
 
 
-def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
+def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1), anchor=True):
     """One 2-D projection of the normalised pose. (ax, ay) are the axes shown horizontally / vertically.
 
     Everything is drawn in the mapper's frame (x mirrored when mapper.mirror), so skeleton, neutral and wrist agree with the force.
@@ -28,7 +28,7 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
     pg.draw.rect(surf, (24, 28, 34), (ox, oy, VIEW, VIEW))
     surf.blit(font.render(title, True, DIM), (ox + 4, oy + 2))
     pt = lambda p: (int(cx + flip[0] * s * p[ax]), int(cy - flip[1] * s * p[ay]))
-    n = mapper.neutral
+    n = mapper.neutral if anchor else None
     if n is not None:
         box = lambda r, c: pg.draw.rect(surf, c, (cx + flip[0] * s * n[ax] - r * s, cy - flip[1] * s * n[ay] - r * s, 2 * r * s, 2 * r * s), 1)
         box(mapper.full, C_FULL)
@@ -42,13 +42,15 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
         return
     for a, b in (HAND21.edges if len(p) == HAND21.n else UPPER):  # hand21 vs 33-node pose
         pg.draw.line(surf, C_BONE, pt(p[a]), pt(p[b]), 2)
+    if not anchor:
+        return
     pg.draw.circle(surf, (170, 170, 170), pt(p[mapper.wrist]), 3)  # raw wrist, before the filter
     w = mapper.wrist_xyz
     if w is not None:
         pg.draw.circle(surf, C_WRIST, pt(w), 6, 2)  # filtered wrist: what the force uses
 
 
-def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, title_font=None):
+def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, title_font=None, anchor=True):
     m = inp.map
     x0 = surf.get_width() - W
     pg.draw.rect(surf, BG, (x0, 0, W, surf.get_height()))
@@ -56,10 +58,12 @@ def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, 
     if mode is not None:  # persistent input label, same pill as the viewer
         r = pill(pg, surf, title_font or font, x0 + 6, 6, *mode)
         top = r.bottom + 6
-    _view(pg, surf, font, x0 + 6, top, m, 0, 1, "front (x,y)")
-    _view(pg, surf, font, x0 + 6 + VIEW + 6, top, m, 2, 1, "side (z,y)")
+    _view(pg, surf, font, x0 + 6, top, m, 0, 1, "front (x,y)", anchor=anchor)
+    _view(pg, surf, font, x0 + 6 + VIEW + 6, top, m, 2, 1, "side (z,y)", anchor=anchor)
     y = top + VIEW + 12
-    if m.calibrating:
+    if not anchor:
+        pass  # flux mode has no neutral to set
+    elif m.calibrating:
         pg.draw.rect(surf, C_NEUTRAL, (x0 + 8, y, int((W - 16) * m.calib_progress), 10))
         pg.draw.rect(surf, DIM, (x0 + 8, y, W - 16, 10), 1)
         surf.blit(font.render("calibrating: hold hand at rest", True, C_NEUTRAL), (x0 + 8, y + 14))
@@ -69,11 +73,15 @@ def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, 
     d = None if (m.wrist_xyz is None or m.neutral is None) else m.wrist_xyz - m.neutral
     for i, ax in enumerate(AXES):  # offset (shoulder widths) and the resulting force per axis
         dd = 0.0 if d is None else float(d[i])
-        surf.blit(font.render(f"{ax}  offset {dd:+.2f}  force {force[i]:+.1f}", True, FG), (x0 + 8, y))
+        label = f"{ax}  offset {dd:+.2f}  force {force[i]:+.1f}" if anchor else f"{ax}  force {force[i]:+.1f}"
+        surf.blit(font.render(label, True, FG), (x0 + 8, y))
         mid = x0 + W // 2
         pg.draw.line(surf, DIM, (mid, y + 20), (mid, y + 32), 1)
-        pg.draw.rect(surf, C_DEAD, (mid - m.dead * 60, y + 22, 2 * m.dead * 60, 8), 1)  # dead zone, 60 px per width
-        pg.draw.rect(surf, C_WRIST if abs(dd) > m.dead else DIM, (mid + min(0, dd * 60), y + 24, abs(dd) * 60, 4))
+        if anchor:
+            pg.draw.rect(surf, C_DEAD, (mid - m.dead * 60, y + 22, 2 * m.dead * 60, 8), 1)  # dead zone, 60 px per width
+            pg.draw.rect(surf, C_WRIST if abs(dd) > m.dead else DIM, (mid + min(0, dd * 60), y + 24, abs(dd) * 60, 4))
+        else:
+            pg.draw.rect(surf, C_WRIST, (mid + min(0, max(force[i] * 20, -120)), y + 24, min(abs(force[i]) * 20, 120), 4))
         y += 38
     y += 8
     miss = 100.0 * m.n_missing / max(m.n_seen, 1)

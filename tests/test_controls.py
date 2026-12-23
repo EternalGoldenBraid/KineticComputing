@@ -285,12 +285,13 @@ def test_sandbox_renders_at_window_sizes(tmp_path, size):
     assert img.get_size() == tuple(int(v) for v in size.split("x"))
 
 
-def _flux_run(script, seconds, mode="flux"):
+def _flux_run(script, seconds, mode="flux", substrate="uniform"):
     from kineticcomputing.interface.devpanel import Script
 
     pg.init()
     inp = AvatarInput(pg, mirror_default(), script=Script(script))
     c = Control(mode=mode)
+    c.flux.substrate = substrate
     dt, t, out = 1 / 120, 0.0, []
     while t < seconds:
         u = inp.sample(None, None, t)
@@ -346,3 +347,46 @@ def test_flux_params_appear_only_in_flux_mode(setup):
     p.cmd = "set mode flux"
     p.handle(pg, key(pg.K_RETURN, "\r"))
     assert c.mode == "flux" and "kappa" in names() and "tau_s" in names() and "k" not in names()
+    assert "substrate" in names() and "gain" not in names() and "sigma" in names()
+    p.cmd = "set substrate uniform"
+    p.handle(pg, key(pg.K_RETURN, "\r"))
+    assert c.flux.substrate == "uniform" and "sigma" not in names()
+
+
+def test_spatial_flux_injects_near_the_moving_node_and_decays():
+    out, c = _flux_run("lift:1.0-2.0", 1.8, substrate="spatial")
+    fx = c.flux
+    mag = np.linalg.norm(fx.grid, axis=-1)
+    g = np.linspace(-1, 1, fx.n)
+    hand = fx.nodes[16]  # moving wrist
+    ix = [int(np.abs(g - h).argmin()) for h in hand]
+    far = np.array([0.0, -1.0, -1.0])  # far from every node
+    assert mag[tuple(ix)] > 3 * np.linalg.norm(fx.sample(far))
+    peak = mag.max()
+    for _ in range(int(3.0 / (1 / 120))):  # motion stopped: no frames, the field fades
+        fx.drive[:] = 0.0
+        fx.step(1 / 120)
+    assert np.linalg.norm(fx.grid, axis=-1).max() < 0.05 * peak
+
+
+def test_sphere_force_is_the_trilinearly_sampled_field_and_uniform_is_unchanged():
+    out, c = _flux_run("lift:1.0-2.0", 1.6, substrate="spatial")
+    fx = c.flux
+    r = np.array([0.3, -0.2, 0.1])
+    f = c.apply(None, r, None, True)[0]
+    assert np.allclose(f, fx.sample(r)) and np.allclose(fx.felt, f)
+    g = np.linspace(-1, 1, fx.n)
+    assert np.allclose(fx.sample([g[3], g[5], g[7]]), fx.grid[3, 5, 7])  # grid nodes are exact
+    fx.substrate = "uniform"
+    assert np.allclose(c.apply(None, r, None, True)[0], fx.p)
+
+
+def test_fluxview_draws_every_slice_axis():
+    from kineticcomputing.interface.fluxview import draw_slice
+    from kineticcomputing.interface.sandbox import Camera
+
+    pg.init()
+    surf = pg.Surface((400, 300))
+    font = pg.font.Font(None, 16)
+    for ax in range(3):
+        draw_slice(pg, surf, Camera((400, 300), dist=4.0), lambda p: np.array([0.0, 1.0, 0.0]), ax, 0.0, 1.0, 12, font)

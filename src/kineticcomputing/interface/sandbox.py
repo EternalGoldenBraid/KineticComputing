@@ -198,9 +198,11 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, marker, viz=None):
                 a, _, _ = cam.project(p)
                 b, _, _ = cam.project(p + 0.05 * field.force(p, sphere.t))
                 pg.draw.line(surf, C_FIELD, a, b, 2)
+    from .fluxview import draw_slice
+
     if viz is not None:  # the control field on the plane through the sphere, and the hand's target
-        fn, hand_target = viz
-        for gx in np.linspace(-0.8, 0.8, 5):
+        fn, hand_target, spatial = viz
+        for gx in np.linspace(-0.8, 0.8, 5 if spatial is None else 0):
             for gy in np.linspace(-0.8, 0.8, 5):
                 p = np.array([gx, gy, sphere.r[2]])
                 F = fn(p)
@@ -216,6 +218,8 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, marker, viz=None):
             pg.draw.line(surf, C_HAND, (hp[0] - 9, hp[1]), (hp[0] + 9, hp[1]), 2)
             pg.draw.line(surf, C_HAND, (hp[0], hp[1] - 9), (hp[0], hp[1] + 9), 2)
             pg.draw.circle(surf, C_HAND, hp, 6, 2)
+    if viz is not None and viz[2] is not None:
+        draw_slice(pg, surf, cam, fn, viz[2]["axis"], sphere.r[viz[2]["axis"]], viz[2]["f_ref"], viz[2]["n"], viz[2]["font"])
     # target: ring plus a drop line to the floor
     tp, ts, _ = cam.project(trial.target)
     pg.draw.line(surf, (70, 62, 30), tp, cam.project([trial.target[0], -1, trial.target[2]])[0], 1)
@@ -267,6 +271,7 @@ def run(args):
     from .controlmode import Control
     from .controls import ControlPanel, build_params, draw_help
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
+    from .fluxview import AXES
     from .graphview import draw_flux, draw_graph
 
     pg.init()
@@ -397,29 +402,36 @@ def run(args):
         mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
         marker = None
         wrist = getattr(inp, "wrist_px", None)
-        if use_ov and frame is not None and wrist is not None:
+        if use_ov and frame is not None and wrist is not None and ctrl.mode != "flux":
             wx = (1 - wrist[0] if mir else wrist[0]) * rect.w
             marker = (int(wx), int(wrist[1] * rect.h))
         backdrop = None
         if use_ov:
             backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size))
-        extra = (lambda scene: (draw_graph(pg, scene, inp, font), ctrl.mode == "flux" and draw_flux(pg, scene, inp, ctrl.flux, font))) \
+        extra = (lambda scene: (draw_graph(pg, scene, inp, font, ctrl.mode != "flux"), ctrl.mode == "flux" and draw_flux(pg, scene, inp, ctrl.flux, font))) \
             if view["graph"] and use_ov and hasattr(inp, "map") else None
         fps = clock.get_fps()
         mode = mode_info(args, inp, fps, ctrl)
         viz = None
         if has_map and ctrl.mode == "flux":
-            viz = (lambda p: ctrl.flux.p, None)
+            fx = ctrl.flux
+            sp = None
+            if fx.substrate == "spatial":
+                sp = {"axis": AXES.index(fx.slice), "f_ref": max(fx.kappa * fx.tau_s * 0.5, 1e-6), "n": fx.n, "font": font}
+            viz = (fx.force, None, sp)
         elif has_map and ctrl.mode != "push" and ok:
             tgt = ctrl.target(inp.map)
-            viz = (lambda p: ctrl.apply(None, p, inp.map, True)[0], tgt)
+            viz = (lambda p: ctrl.apply(None, p, inp.map, True)[0], tgt, None)
         elif has_map and ok:
             u_now = f - field.force(sphere.r, sphere.t)
-            viz = (lambda p: u_now, None)
+            viz = (lambda p: u_now, None, None)
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, getattr(inp, "status", ""), backdrop, marker, rect,
              title_font, extra, viz)
         state = input_state(inp)
+        if ctrl.mode == "flux" and state == "calibrating":
+            state = "ok"  # flux has no neutral to set
+            was_calibrating = False
         if state == "calibrating":
             was_calibrating = True
         elif state == "ok" and was_calibrating:
@@ -440,7 +452,7 @@ def run(args):
             screen.blit(font.render(toast[0], True, toast[1]), (12, size[1] - LEGEND_H - 24))
         panel.draw_cmdline(pg, screen, font, 12, size[1] - LEGEND_H - 24)
         if dev:
-            draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font)
+            draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font, ctrl.mode != "flux")
         if panel.help:
             draw_help(pg, screen, fonts, screen.get_rect())
         disp.present()

@@ -51,12 +51,12 @@ class Geometry:
         return self.origin + np.array([p[0], -p[1]]) * self.k
 
 
-def draw_graph(pg, surf, inp, font):
+def draw_graph(pg, surf, inp, font, anchor=True):
     m = inp.map
     W, H = surf.get_size()
     xy, vis = getattr(inp, "graph", None) or (None, None)
     geo = Geometry(inp, W, H)
-    if m.neutral is not None and geo.origin is not None:  # neutral and the dead-zone box around it
+    if anchor and m.neutral is not None and geo.origin is not None:  # neutral and the dead-zone box around it
         c, r = geo.px(m.neutral), m.dead * geo.k
         pg.draw.rect(surf, C_DEAD, (c[0] - r[0], c[1] - r[1], 2 * r[0], 2 * r[1]), 1)
         pg.draw.circle(surf, C_NEUTRAL, c, 4)
@@ -67,7 +67,7 @@ def draw_graph(pg, surf, inp, font):
     hand = len(xy) == HAND21.n
     for a, b in (HAND21.edges if hand else BONES):
         pg.draw.line(surf, C_EDGE, pts[a], pts[b], 1)
-    used = set((HAND_ANCHORS if hand else POSE_ANCHORS) + (m.wrist,))
+    used = set((HAND_ANCHORS if hand else POSE_ANCHORS) + (m.wrist,)) if anchor else set()
     for i, p in enumerate(pts):
         v = 1.0 if vis is None else vis[i]
         if i in used:
@@ -75,6 +75,9 @@ def draw_graph(pg, surf, inp, font):
             pg.draw.circle(surf, (255, 255, 255), p, 8, 1)
         else:
             pg.draw.circle(surf, vis_colour(v), p, 3)
+    if not anchor:
+        surf.blit(font.render(f"graph: {'hand21' if hand else 'pose33'}   node colour = visibility", True, (230, 230, 230)), (10, 8))
+        return
     raw = pts[m.wrist]
     pg.draw.circle(surf, C_RAW, raw, 4)
     f = geo.px(m.wrist_xyz)
@@ -91,7 +94,7 @@ def draw_flux(pg, surf, inp, flux, font):
     geo = Geometry(inp, W, H)
     o = geo.origin if geo.origin is not None else np.array([W / 2, H / 2])
     L = 0.3 * min(W, H)  # arrow length at a saturated drive
-    for vec, scale, col, name, dy in ((flux.v_mean, flux.v_full, (90, 220, 255), "v_mean", 48), (flux.p, flux.kappa * flux.tau_s, (255, 170, 60), "p", 68)):
+    for vec, scale, col, name, dy in ((flux.v_mean, flux.v_full, (90, 220, 255), "v_mean", 48), (flux.felt if flux.substrate == "spatial" else flux.p, flux.kappa * flux.tau_s, (255, 170, 60), "F at sphere" if flux.substrate == "spatial" else "p", 68)):
         tip = o + np.array([vec[0], -vec[1]]) * (L / max(scale, 1e-9))
         pg.draw.line(surf, col, o, tip, 4)
         pg.draw.circle(surf, col, tip, 6)

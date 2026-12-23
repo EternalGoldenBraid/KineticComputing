@@ -44,3 +44,9 @@ m r'' = F - γ r'                            (existing sphere physics)
 ## Demo (stage 1)
 
 `--control flux` in the sandbox (pose-avatar first, then pose-live): scripted avatar raising both hands, then lowering. Panel parameters `kappa`, `tau_s`. Graph view shows `v̄` as an arrow. Observable: sphere height versus time against the hand height, and lift decay time.
+
+## Stage 2 (implemented, spatial substrate)
+
+`--control flux` now defaults to `substrate spatial` (`:set substrate uniform` restores stage 1). The substrate is a 12³ vector grid over the cube. Each visible node injects momentum at its position (shoulder-width pose scaled like the attract target) along its own One-Euro-filtered velocity, with a Gaussian kernel (`sigma`, default 0.3 of the cube half-side). The grid decays with `tau_s` and diffuses slightly (`diffuse`). The sphere feels the trilinear sample `F(r)`. The cube view shows a dense arrow slice at the sphere's depth (`slice x|y|z`) coloured by |F|, and a heatmap of the energy density ½|F|². Flux is not curl-free, so there is no potential; the heatmap is only a magnitude picture.
+
+Unverified: real camera, how it feels, the node-to-cube scale and the injection constant (`inject` 0.15, a fixed normalisation), equal node weights, and whether a sphere away from the moving nodes feels too little force.
