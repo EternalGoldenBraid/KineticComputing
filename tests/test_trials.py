@@ -140,3 +140,57 @@ def test_replay_plays_a_log_back(tmp_path, monkeypatch):
     main(["--headless", "--replay-trials", str(tmp_path / "r.jsonl"), "--seconds", "30", "--shots", "0.5", "--out", str(out)])
     res = json.loads((out / "trials.json").read_text())["cue_trials"]
     assert [r["outcome"] for r in res] == ["acquired"]
+
+
+def _adapt_setup():
+    from types import SimpleNamespace
+
+    from kineticcomputing.interface.controlmode import Flux
+    from kineticcomputing.interface.physics import Sphere
+
+    fx, sp = Flux(), Sphere()
+    fx.substrate = "uniform"
+    fx.v_mean = np.array([0.5, 0.0, 0.0])
+    sp.r, sp.v = np.array([-0.3, 0.0, 0.0]), np.array([0.4, 0.0, 0.0])
+    loop = SimpleNamespace(used=True, state="cue_on", cue=np.array([0.6, 0.0, 0.0]), index=1)
+    return fx, sp, loop
+
+
+def test_adapt_moves_theta_inside_trust_region_and_reset_restores():
+    import pytest
+
+    pytest.importorskip("torch")
+    from kineticcomputing.interface.adapt import NAMES, TRUST, Adapter
+
+    fx, sp, loop = _adapt_setup()
+    base = {n: getattr(fx, n) for n in ("rho", "gamma_s", "k_s", "kappa")}
+    ad = Adapter("pc")
+    for _ in range(40):
+        ad.update(fx, sp, loop, True)
+    now = {n: getattr(fx, n) for n in base}
+    assert now != base and ad.steps > 0
+    for n in NAMES:
+        assert abs(now[n] / base[n] - 1) <= TRUST + 1e-9
+    ad.command("reset", fx, sp)
+    assert {n: getattr(fx, n) for n in base} == base
+
+
+def test_adapt_skips_rest_lost_and_moving_away():
+    import pytest
+
+    pytest.importorskip("torch")
+    from kineticcomputing.interface.adapt import Adapter
+
+    fx, sp, loop = _adapt_setup()
+    ad = Adapter("pc")
+    before = fx.rho, fx.gamma_s, fx.k_s, fx.kappa
+    loop.state = "rest"
+    for _ in range(20):
+        ad.update(fx, sp, loop, True)
+    loop.state = "cue_on"
+    for _ in range(20):
+        ad.update(fx, sp, loop, False)  # tracking lost
+    sp.v = -sp.v
+    for _ in range(20):
+        ad.update(fx, sp, loop, True)  # moving away
+    assert ad.steps == 0 and (fx.rho, fx.gamma_s, fx.k_s, fx.kappa) == before

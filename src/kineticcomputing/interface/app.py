@@ -315,9 +315,12 @@ def run(args):
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
-            "rollout": args.rollout}
+            "rollout": args.rollout, "adapt": "on" if args.adapt != "off" else "off"}
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
+    from .adapt import Adapter
+
+    adapter = Adapter(args.adapt)
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     from .trials import ReachScript, TrialLoop
 
@@ -361,6 +364,7 @@ def run(args):
     from . import rollview
 
     pred, frame_no, nodes = None, 0, None
+    adapt_events = []
     rep = None
     if args.replay_trials:
         from .trials import frames as trial_frames
@@ -384,6 +388,10 @@ def run(args):
             fb.say("toast", "trials off", sphere.t)
 
     def set_view(key, value):
+        if key == "adapt":
+            fb.say("toast", adapter.command({"frozen": "freeze"}.get(value, value), fx, sphere), sphere.t, C_NEUTRAL, dur=2.0)
+            view["adapt"] = {"on": "on", "frozen": "frozen"}.get(adapter.state, "off")
+            return
         view[key] = value
         if key == "trials":
             trials_on(value)
@@ -465,6 +473,18 @@ def run(args):
         view["rollout"] = v
         return f"rollout {v}"
 
+    def cmd_adapt(a):
+        if a and a[0] in ("on", "off", "freeze", "reset", "baseline"):
+            try:
+                if a[0] == "on":
+                    import torch  # noqa: F401
+            except ImportError:
+                return "adapt needs torch: uv sync --all-groups"
+            msg = adapter.command(a[0], fx, sphere)
+            view["adapt"] = adapter.state
+            return msg
+        return f"usage: adapt on|off|freeze|reset|baseline   ({adapter.state}, {adapter.mode})"
+
     def cmd_theta(a):
         from . import thetastore
 
@@ -489,7 +509,7 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, rollout=cmd_rollout, theta=cmd_theta)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, rollout=cmd_rollout, theta=cmd_theta, adapt=cmd_adapt)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "rollout"}
     if args.trials:
@@ -557,6 +577,12 @@ def run(args):
         state = input_state(inp)
         if loop.used and not paused and rep is None:
             ev = loop.step(sphere.t, sphere.r, state != "lost")
+            if has_map and adapter.state != "off":
+                note = adapter.update(fx, sphere, loop, state != "lost", calib.active)
+                view["adapt"] = adapter.state
+                if note:
+                    fb.say("toast", "adaptation " + note, sphere.t, C_BAD, dur=5.0)
+                    adapt_events.append({"t": round(sphere.t, 2), "event": note})
             if ev in ("acquired", "timeout", "lost"):
                 fb.say("result", {"acquired": "REACHED", "timeout": "TIMEOUT", "lost": "TRACKING LOST, trial void"}[ev], sphere.t,
                        C_OK if ev == "acquired" else C_BAD, dur=1.5)
@@ -570,7 +596,7 @@ def run(args):
                     X, m = (st.X[k], st.m[k]) if st.X.size else (None, None)
                 theta = {"rho": fx.rho, "gamma_s": fx.gamma_s, "k_s": fx.k_s, "c": fx.c, "kappa": fx.kappa, "sigma": fx.sigma}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
-                                        {"dynamics": fx.dynamics, "select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1}))
+                                        {"dynamics": fx.dynamics, "adapt": adapter.state, "select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1}))
         if not paused:
             trail.append(sphere.r.copy())
             trail = trail[-180:]
@@ -616,7 +642,7 @@ def run(args):
                 if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
-        status = (f"pred loss {pred_loss:.0f}   " if pred_loss is not None else "") + getattr(inp, "status", "")
+        status = (adapter.badge(fx) + "   " if has_map and adapter.state != "off" else "") + (f"pred loss {pred_loss:.0f}   " if pred_loss is not None else "") + getattr(inp, "status", "")
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop)
         if calib.active:
@@ -652,7 +678,8 @@ def run(args):
                 running = False
     if not args.headless:
         launcher.save({**saved, **launcher.collect(getattr(inp, "map", None), fx), "selection": sel.save()})
-    (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log, "cue_trials": loop.results}, indent=1))
+    (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log, "cue_trials": loop.results, "adapt": {"mode": adapter.mode, "state": adapter.state, "events": adapt_events,
+                                                                                                                  "drift_pct": adapter.drift(fx) if adapter.theta0 else {}, "loss_start_per_trial": adapter.history}}, indent=1))
     if tlog is not None:
         tlog.close()
     if hasattr(inp, "close"):
@@ -697,6 +724,7 @@ def main(argv=None):
     ap.add_argument("--hold-time", type=float, default=0.3, help="seconds the sphere must stay within the cue radius")
     ap.add_argument("--trial-name", default="", help="name part of the trial log file data/trials/<date>-<name>.jsonl (default: the preset)")
     ap.add_argument("--replay-trials", default="", metavar="FILE", help="play a trial log (data/trials/*.jsonl) back in the viewer: logged sphere, cue and nodes")
+    ap.add_argument("--adapt", choices=("off", "pc", "bptt"), default="off", help="online adaptation of the substrate parameters during cue approaches (needs torch: uv sync --all-groups)")
     ap.add_argument("--rollout", choices=("off", "held", "coast"), default="off", help="draw the predicted sphere path with a covariance tube (key O)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
