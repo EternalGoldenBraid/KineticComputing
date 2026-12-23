@@ -47,6 +47,7 @@ m r″ = F − γ r′   in the cube [−1, 1]³, semi-implicit Euler at a fixed
 | 7.11 (#16) | Pose-parametrised force field | 7.3, 7.8 | Attractor placement by the hand, then a whole-body potential landscape, reaches cues faster and feels more controllable than the push mapping. | [7.11](/work-packages/wp7-11-pose-force-field) |
 | 7.12 (#17) | IMU wearables | 7.9 | Scope a wristband and glove as extra observations; test raw-IMU rate, latency and drift. | [7.12](/work-packages/wp7-12-imu-wearables) |
 | 7.13 (#18) | Whole-body motion-flux force | 7.3, 7.7 | The mean velocity of all tracked nodes, integrated into a decaying momentum substrate, gives an intuitive lift-like control with no labels. Observable: sphere height vs hand height, lift decay time. | [7.13](/work-packages/wp7-13-body-flux-force) |
+| 7.14 (#19) | Face mode | 7.11, 7.13 | Head pose and face keypoints parametrise the control volume. Observable: time to cue and controllability vs hand; head-pose jitter at rest. | [7.14](/work-packages/wp7-14-face-mode) |
 
 The vision constraint holds throughout: the computer presents the directional cue, the human invents the movement ([vision](/vision)). Learned intent is never claimed from synthetic data.
 
