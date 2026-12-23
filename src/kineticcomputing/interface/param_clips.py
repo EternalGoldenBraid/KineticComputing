@@ -37,10 +37,16 @@ SWEEPS = {  # parameter -> values (low, default, high); a bool or a choice has i
     "sigma": [0.1, 0.3, 0.8],
     "diffuse": [0.0, 0.3, 1.5],
     "substrate": ["uniform", "spatial"],
+    "rho": [0.0, 0.5, 2.0],
+    "gamma_s": [0.5, 1.0, 3.0],
+    "k_s": [0.0, 0.6, 3.0],
+    "c": [0.0, 0.4, 1.5],
+    "dynamics": ["first", "second"],
     "mouth": [False, True],
 }
-PARAMS_OF = {"pose": ["kappa", "tau_s", "sigma", "diffuse", "substrate"], "hand": ["kappa", "tau_s", "sigma"],
-             "face": ["kappa", "tau_s", "sigma", "mouth"]}
+PARAMS_OF = {"pose": ["kappa", "tau_s", "sigma", "diffuse", "substrate"], "hand": ["kappa", "tau_s", "sigma", "c"],
+             "face": ["kappa", "tau_s", "sigma", "mouth"],
+             "swipes": ["dynamics", "rho", "gamma_s", "k_s"]}
 
 
 def smooth(t, t0, t1):
@@ -92,7 +98,25 @@ def face_motion() -> Motion:
     return Motion("face", "face (23 nodes): nod 1-1.8 s, shake 3-4 s", [(1, 1.8, "nod"), (3, 4, "shake")], inp, push, mouth=True)
 
 
-MOTIONS = {"pose": pose_motion, "hand": hand_motion, "face": face_motion}
+def swipes_motion() -> Motion:
+    """Four left-to-right swipes, each fast out (0.25 s) and slow back (0.75 s), one per second: does the medium build up?"""
+    inp = HandInput(mirror=True)
+    shape = np.zeros((21, 2))
+    for k in range(1, 21):
+        f, j = divmod(k - 1, 4)
+        a = (f - 2) * 0.3
+        shape[k] = (0.03 * (j + 1) + 0.02) * np.array([np.sin(a), -np.cos(a)])
+    shape[9] = (0.0, -0.1)
+
+    def push(t):
+        ph = (t - 0.5) % 1.0 if 0.5 <= t < 4.5 else 0.0
+        out = smooth(ph, 0.0, 0.25) - smooth(ph, 0.25, 1.0)
+        inp.push(HandFrame(t, np.zeros((21, 3)), np.full(21, 0.9), 0.0, shape + [0.4 + 0.2 * out, 0.6]))
+    return Motion("swipes", "hand (21 nodes): four swipes to image-right, 0.25 s out and 0.75 s back, one per second from 0.5 s",
+                  [(0.5 + k, 1.5 + k, f"swipe {k + 1}") for k in range(4)], inp, push)
+
+
+MOTIONS = {"pose": pose_motion, "hand": hand_motion, "face": face_motion, "swipes": swipes_motion}
 
 
 def simulate(motion: str, param: str, value) -> dict:
@@ -100,9 +124,13 @@ def simulate(motion: str, param: str, value) -> dict:
     m = MOTIONS[motion]()
     fx, sphere = Flux(), Sphere()
     use_mouth = False
+    if motion == "swipes":
+        fx.substrate = "uniform"  # one force everywhere, so the sphere stays in the field however far it is pushed
     if param == "mouth":
         use_mouth = bool(value)
     else:
+        if param == "tau_s":
+            fx.dynamics = "first"  # tau_s is the first-order law's memory
         setattr(fx, param, value)
     snaps, trail, forces, ys, xs, path, prev = [], [], [], [], [], 0.0, sphere.r.copy()
     steps, frame_every = round(T_END / sphere.dt), round(1 / FPS / sphere.dt)
@@ -123,12 +151,14 @@ def simulate(motion: str, param: str, value) -> dict:
         if k % frame_every == 0:
             trail.append(sphere.r.copy())
             snaps.append({"t": t, "flux": copy.deepcopy(fx), "r": sphere.r.copy(), "trail": list(trail[-40:]), "F": fx.felt.copy()})
-    return {"peak_force": max(forces), "y_min": min(ys), "y_max": max(ys), "x_min": min(xs), "x_max": max(xs), "path": path,
+    ts = np.arange(len(forces)) * sphere.dt
+    phase_peaks = [round(max(f for t, f in zip(ts, forces) if p0 <= t < p1), 2) for p0, p1, _ in m.phases]
+    return {"phase_peaks": phase_peaks, "peak_force": max(forces), "y_min": min(ys), "y_max": max(ys), "x_min": min(xs), "x_max": max(xs), "path": path,
             "snaps": snaps, "motion": m}
 
 
 def label(param, value) -> str:
-    default = {"substrate": "spatial", "mouth": False}.get(param, getattr(Flux(), param, None))
+    default = {"substrate": "spatial", "mouth": False, "dynamics": "second"}.get(param, getattr(Flux(), param, None))
     shown = ("on" if value else "off") if isinstance(value, bool) else f"{value:g}" if not isinstance(value, str) else value
     return f"{param} = {shown}" + ("  (default)" if value == default else "")
 
@@ -196,7 +226,7 @@ def make_clip(pg, motion: str, param: str, out: Path | None) -> dict:
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
         encode(frames, size, out / name)
-    rows = [{"value": v, "label": lab, **{k: round(r[k], 3) for k in ("peak_force", "y_min", "y_max", "x_min", "x_max", "path")}}
+    rows = [{"value": v, "label": lab, **{k: round(r[k], 3) for k in ("peak_force", "y_min", "y_max", "x_min", "x_max", "path")}, "phase_peaks": r["phase_peaks"]}
             for v, lab, r in zip(values, labels, runs)]
     return {"param": param, "motion": motion, "clip": name, "rows": rows}
 
@@ -207,7 +237,12 @@ NOTES = {  # what the numbers of this run show, written next to them; update if 
     "diffuse": "In these motions the effect is small (peak force and path agree within a few percent): diffusion mostly blurs fine structure of the field.",
     "substrate": "Uniform applies the mean motion everywhere, so the sphere feels the gesture wherever it is; spatial only where the nodes are, so a sphere far from the body feels less.",
     "mouth": "An open mouth (jawOpen 0.8 during the nod) raises kappa to 2.6 times; the clip shows the larger force.",
-    "tau_s": "Longer memory gives a larger and longer push from the same gesture; the opposite motion later has to undo a larger stored momentum.",
+    "dynamics": "First order tracks the gesture and is flat from swipe to swipe (about 2.7 to 3.4 in the table); second order starts slower and builds up (0.8 to 5.5): repeated swipes accumulate.",
+    "rho": "More inertia delays the response and lets repeated swipes keep adding (rho 2: 0.3 to 4.8); rho 0 is exactly the first-order law.",
+    "gamma_s": "Less damping lets momentum survive between swipes, so the build-up is larger (0.5: up to 7.2); more damping flattens it.",
+    "k_s": "Restoring pulls the field back to zero: with k_s 0 momentum is free and keeps growing (up to 12.6 here); with 3 the field relaxes and no build-up is seen. Uniform substrate in these clips.",
+    "c": "Wave speed lets the medium carry the disturbance away from the nodes: a fast medium (1.5) spreads and weakens the push at the sphere; 0 keeps it local. Spatial substrate.",
+    "tau_s": "First-order law only (dynamics set to first for this clip). Longer memory gives a larger and longer push from the same gesture; the opposite motion later has to undo a larger stored momentum.",
 }
 
 
@@ -240,14 +275,16 @@ Numbers per row: peak |F| is the largest force on the sphere; y and x are the sp
         by.setdefault(r["param"], []).append(r)
     for param, rs in by.items():
         unit, effect = PARAM_DOC[param]
-        default = {"substrate": "spatial", "mouth": "off"}.get(param) or f"{getattr(d, param):g}"
+        default = {"substrate": "spatial", "mouth": "off", "dynamics": "second"}.get(param) or f"{getattr(d, param):g}"
         rng = " / ".join(str(v if not isinstance(v, bool) else ("on" if v else "off")) for v in SWEEPS[param])
         out.append(f"\n## {param}\n\n- Meaning: {effect}.\n- Unit: {unit}. Default: {default}. Values in the clips: {rng}.\n- Reading: {NOTES[param]}\n")
         for r in rs:
             out.append(f"\n### {r['motion']} motion\n\nMotion: {MOTIONS[r['motion']]().title}.\n\n<video controls loop muted src=\"{clip_url}/{r['clip']}\"></video>\n")
-            out.append("\n| value | peak \\|F\\| | y min | y max | x min | x max | path |\n|---|---|---|---|---|---|---|\n")
+            sw = r["motion"] == "swipes"
+            out.append("\n| value | peak \\|F\\| | y min | y max | x min | x max | path |" + (" peak \\|F\\| in swipes 1 / 2 / 3 / 4 |" if sw else "") + "\n|---|---|---|---|---|---|---|" + ("---|" if sw else "") + "\n")
             for w in r["rows"]:
-                out.append(f"| {w['label']} | {w['peak_force']:.1f} | {w['y_min']:+.2f} | {w['y_max']:+.2f} | {w['x_min']:+.2f} | {w['x_max']:+.2f} | {w['path']:.2f} |\n")
+                out.append(f"| {w['label']} | {w['peak_force']:.1f} | {w['y_min']:+.2f} | {w['y_max']:+.2f} | {w['x_min']:+.2f} | {w['x_max']:+.2f} | {w['path']:.2f} |"
+                           + (" " + " / ".join(f"{q:.1f}" for q in w["phase_peaks"]) + " |" if sw else "") + "\n")
     return "".join(out)
 
 

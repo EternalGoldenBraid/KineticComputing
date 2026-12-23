@@ -33,9 +33,9 @@ Motion: pose (33 nodes): both hands up 1-2 s, down 3-4 s.
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| kappa = 2 | 0.5 | +0.00 | +0.24 | +0.00 | +0.00 | 0.28 |
-| kappa = 8  (default) | 1.8 | +0.00 | +0.80 | +0.00 | +0.00 | 0.80 |
-| kappa = 24 | 3.3 | +0.00 | +0.92 | +0.00 | +0.00 | 1.21 |
+| kappa = 2 | 0.4 | +0.00 | +0.24 | +0.00 | +0.00 | 0.28 |
+| kappa = 8  (default) | 1.4 | +0.00 | +0.92 | +0.00 | +0.00 | 0.97 |
+| kappa = 24 | 2.9 | +0.00 | +0.92 | +0.00 | +0.00 | 1.13 |
 
 ### hand motion
 
@@ -45,9 +45,9 @@ Motion: hand (21 nodes): sweep to image-right 1-1.6 s, back 3-3.6 s (mirror on: 
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| kappa = 2 | 1.6 | +0.00 | +0.00 | -0.82 | +0.00 | 0.85 |
-| kappa = 8  (default) | 5.8 | +0.00 | +0.00 | -0.92 | +0.66 | 2.58 |
-| kappa = 24 | 12.4 | +0.00 | +0.00 | -0.92 | +0.92 | 3.59 |
+| kappa = 2 | 1.0 | +0.00 | +0.00 | -0.57 | +0.00 | 0.80 |
+| kappa = 8  (default) | 4.1 | +0.00 | +0.00 | -0.92 | +0.00 | 1.72 |
+| kappa = 24 | 8.9 | +0.00 | +0.00 | -0.92 | +0.78 | 3.00 |
 
 ### face motion
 
@@ -57,15 +57,15 @@ Motion: face (23 nodes): nod 1-1.8 s, shake 3-4 s.
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| kappa = 2 | 0.8 | -0.12 | +0.00 | -0.08 | +0.00 | 0.29 |
-| kappa = 8  (default) | 3.2 | -0.54 | +0.00 | -0.15 | +0.00 | 0.73 |
-| kappa = 24 | 9.3 | -0.92 | +0.48 | -0.82 | +0.00 | 2.81 |
+| kappa = 2 | 0.4 | -0.08 | +0.00 | -0.04 | +0.00 | 0.20 |
+| kappa = 8  (default) | 1.7 | -0.36 | +0.00 | -0.17 | +0.00 | 0.68 |
+| kappa = 24 | 4.9 | -0.92 | +0.00 | -0.32 | +0.00 | 1.70 |
 
 ## tau_s
 
-- Meaning: how long the field remembers a gesture: larger = longer glide.
+- Meaning: first-order law only: how long the field remembers a gesture; larger = longer glide.
 - Unit: s. Default: 0.6. Values in the clips: 0.2 / 0.6 / 2.0.
-- Reading: Longer memory gives a larger and longer push from the same gesture; the opposite motion later has to undo a larger stored momentum.
+- Reading: First-order law only (dynamics set to first for this clip). Longer memory gives a larger and longer push from the same gesture; the opposite motion later has to undo a larger stored momentum.
 
 ### pose motion
 
@@ -117,9 +117,9 @@ Motion: pose (33 nodes): both hands up 1-2 s, down 3-4 s.
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| sigma = 0.1 | 0.5 | +0.00 | +0.20 | +0.00 | +0.00 | 0.20 |
-| sigma = 0.3  (default) | 1.8 | +0.00 | +0.80 | +0.00 | +0.00 | 0.80 |
-| sigma = 0.8 | 3.0 | -0.03 | +0.92 | +0.00 | +0.00 | 2.04 |
+| sigma = 0.1 | 0.2 | +0.00 | +0.07 | +0.00 | +0.00 | 0.09 |
+| sigma = 0.3  (default) | 1.4 | +0.00 | +0.92 | +0.00 | +0.00 | 0.97 |
+| sigma = 0.8 | 3.4 | +0.00 | +0.92 | +0.00 | +0.00 | 1.46 |
 
 ### hand motion
 
@@ -129,9 +129,9 @@ Motion: hand (21 nodes): sweep to image-right 1-1.6 s, back 3-3.6 s (mirror on: 
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| sigma = 0.1 | 1.0 | +0.00 | +0.00 | -0.59 | +0.00 | 0.59 |
-| sigma = 0.3  (default) | 5.8 | +0.00 | +0.00 | -0.92 | +0.66 | 2.58 |
-| sigma = 0.8 | 8.2 | +0.00 | +0.00 | -0.92 | +0.92 | 3.43 |
+| sigma = 0.1 | 0.5 | +0.00 | +0.00 | -0.17 | +0.01 | 0.35 |
+| sigma = 0.3  (default) | 4.1 | +0.00 | +0.00 | -0.92 | +0.00 | 1.72 |
+| sigma = 0.8 | 7.4 | +0.00 | +0.00 | -0.92 | +0.92 | 3.20 |
 
 ### face motion
 
@@ -141,9 +141,9 @@ Motion: face (23 nodes): nod 1-1.8 s, shake 3-4 s.
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| sigma = 0.1 | 0.6 | -0.09 | +0.00 | -0.07 | +0.00 | 0.21 |
-| sigma = 0.3  (default) | 3.2 | -0.54 | +0.00 | -0.15 | +0.00 | 0.73 |
-| sigma = 0.8 | 4.5 | -0.69 | +0.00 | -0.41 | +0.00 | 1.40 |
+| sigma = 0.1 | 0.2 | -0.04 | +0.00 | -0.02 | +0.00 | 0.09 |
+| sigma = 0.3  (default) | 1.7 | -0.36 | +0.00 | -0.17 | +0.00 | 0.68 |
+| sigma = 0.8 | 2.9 | -0.92 | +0.00 | -0.32 | +0.00 | 1.52 |
 
 ## diffuse
 
@@ -159,9 +159,9 @@ Motion: pose (33 nodes): both hands up 1-2 s, down 3-4 s.
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| diffuse = 0 | 1.9 | +0.00 | +0.80 | +0.00 | +0.00 | 0.80 |
-| diffuse = 0.3  (default) | 1.8 | +0.00 | +0.80 | +0.00 | +0.00 | 0.80 |
-| diffuse = 1.5 | 1.8 | +0.00 | +0.79 | +0.00 | +0.00 | 0.79 |
+| diffuse = 0 | 1.5 | +0.00 | +0.92 | +0.00 | +0.00 | 0.98 |
+| diffuse = 0.3  (default) | 1.4 | +0.00 | +0.92 | +0.00 | +0.00 | 0.97 |
+| diffuse = 1.5 | 1.4 | +0.00 | +0.92 | +0.00 | +0.00 | 0.96 |
 
 ## substrate
 
@@ -177,8 +177,26 @@ Motion: pose (33 nodes): both hands up 1-2 s, down 3-4 s.
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| substrate = uniform | 3.8 | -0.92 | +0.92 | +0.00 | +0.00 | 2.98 |
-| substrate = spatial  (default) | 1.8 | +0.00 | +0.80 | +0.00 | +0.00 | 0.80 |
+| substrate = uniform | 5.4 | -0.01 | +0.92 | +0.00 | +0.00 | 2.04 |
+| substrate = spatial  (default) | 1.4 | +0.00 | +0.92 | +0.00 | +0.00 | 0.97 |
+
+## c
+
+- Meaning: wave speed: how fast a push spreads through the cube as a wave; 0 = no propagation.
+- Unit: half-sides/s. Default: 0.4. Values in the clips: 0.0 / 0.4 / 1.5.
+- Reading: Wave speed lets the medium carry the disturbance away from the nodes: a fast medium (1.5) spreads and weakens the push at the sphere; 0 keeps it local. Spatial substrate.
+
+### hand motion
+
+Motion: hand (21 nodes): sweep to image-right 1-1.6 s, back 3-3.6 s (mirror on: the sphere goes left first).
+
+<video controls loop muted src="/clips/c-hand.mp4"></video>
+
+| value | peak \|F\| | y min | y max | x min | x max | path |
+|---|---|---|---|---|---|---|
+| c = 0 | 5.4 | +0.00 | +0.00 | -0.92 | +0.00 | 1.43 |
+| c = 0.4  (default) | 4.1 | +0.00 | +0.00 | -0.92 | +0.00 | 1.72 |
+| c = 1.5 | 0.7 | +0.00 | +0.00 | -0.52 | +0.00 | 0.63 |
 
 ## mouth
 
@@ -194,5 +212,76 @@ Motion: face (23 nodes): nod 1-1.8 s, shake 3-4 s.
 
 | value | peak \|F\| | y min | y max | x min | x max | path |
 |---|---|---|---|---|---|---|
-| mouth = off  (default) | 3.2 | -0.54 | +0.00 | -0.15 | +0.00 | 0.73 |
-| mouth = on | 8.2 | -0.92 | +0.07 | -0.32 | +0.00 | 2.09 |
+| mouth = off  (default) | 1.7 | -0.36 | +0.00 | -0.17 | +0.00 | 0.68 |
+| mouth = on | 4.3 | -0.92 | +0.00 | -0.07 | +0.00 | 1.39 |
+
+## dynamics
+
+- Meaning: first: the field follows the drive and forgets in tau_s; second: a medium with inertia, so repeated gestures build up.
+- Unit: choice. Default: second. Values in the clips: first / second.
+- Reading: First order tracks the gesture and is flat from swipe to swipe (about 2.7 to 3.4 in the table); second order starts slower and builds up (0.8 to 5.5): repeated swipes accumulate.
+
+### swipes motion
+
+Motion: hand (21 nodes): four swipes to image-right, 0.25 s out and 0.75 s back, one per second from 0.5 s.
+
+<video controls loop muted src="/clips/dynamics-swipes.mp4"></video>
+
+| value | peak \|F\| | y min | y max | x min | x max | path | peak \|F\| in swipes 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|---|
+| dynamics = first | 3.5 | +0.00 | +0.00 | -0.14 | +0.92 | 1.46 | 2.6 / 3.2 / 3.3 / 3.4 |
+| dynamics = second  (default) | 6.3 | +0.00 | +0.00 | -0.14 | +0.92 | 1.38 | 0.8 / 3.2 / 4.8 / 5.5 |
+
+## rho
+
+- Meaning: inertia of the medium: larger = slower to start and to stop, repeated swipes accumulate more; 0 is the first-order law.
+- Unit: s. Default: 0.5. Values in the clips: 0.0 / 0.5 / 2.0.
+- Reading: More inertia delays the response and lets repeated swipes keep adding (rho 2: 0.3 to 4.8); rho 0 is exactly the first-order law.
+
+### swipes motion
+
+Motion: hand (21 nodes): four swipes to image-right, 0.25 s out and 0.75 s back, one per second from 0.5 s.
+
+<video controls loop muted src="/clips/rho-swipes.mp4"></video>
+
+| value | peak \|F\| | y min | y max | x min | x max | path | peak \|F\| in swipes 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|---|
+| rho = 0 | 3.5 | +0.00 | +0.00 | -0.14 | +0.92 | 1.46 | 2.6 / 3.2 / 3.3 / 3.4 |
+| rho = 0.5  (default) | 6.3 | +0.00 | +0.00 | -0.14 | +0.92 | 1.38 | 0.8 / 3.2 / 4.8 / 5.5 |
+| rho = 2 | 5.8 | +0.00 | +0.00 | -0.06 | +0.92 | 1.17 | 0.3 / 1.4 / 3.1 / 4.8 |
+
+## gamma_s
+
+- Meaning: damping of the medium: momentum dies out in rho / gamma_s seconds; a steady drive moves the field at kappa / gamma_s.
+- Unit: 1/s. Default: 1. Values in the clips: 0.5 / 1.0 / 3.0.
+- Reading: Less damping lets momentum survive between swipes, so the build-up is larger (0.5: up to 7.2); more damping flattens it.
+
+### swipes motion
+
+Motion: hand (21 nodes): four swipes to image-right, 0.25 s out and 0.75 s back, one per second from 0.5 s.
+
+<video controls loop muted src="/clips/gamma_s-swipes.mp4"></video>
+
+| value | peak \|F\| | y min | y max | x min | x max | path | peak \|F\| in swipes 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|---|
+| gamma_s = 0.5 | 7.6 | +0.00 | +0.00 | -0.18 | +0.92 | 1.48 | 1.0 / 4.4 / 6.7 / 7.2 |
+| gamma_s = 1  (default) | 6.3 | +0.00 | +0.00 | -0.14 | +0.92 | 1.38 | 0.8 / 3.2 / 4.8 / 5.5 |
+| gamma_s = 3 | 3.5 | +0.00 | +0.00 | -0.07 | +0.92 | 1.16 | 0.6 / 1.6 / 2.4 / 3.0 |
+
+## k_s
+
+- Meaning: restoring pull toward zero: 0 = free momentum, the field may drift on; larger = it relaxes back sooner and builds up less.
+- Unit: 1/s. Default: 0.6. Values in the clips: 0.0 / 0.6 / 3.0.
+- Reading: Restoring pulls the field back to zero: with k_s 0 momentum is free and keeps growing (up to 12.6 here); with 3 the field relaxes and no build-up is seen. Uniform substrate in these clips.
+
+### swipes motion
+
+Motion: hand (21 nodes): four swipes to image-right, 0.25 s out and 0.75 s back, one per second from 0.5 s.
+
+<video controls loop muted src="/clips/k_s-swipes.mp4"></video>
+
+| value | peak \|F\| | y min | y max | x min | x max | path | peak \|F\| in swipes 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|---|
+| k_s = 0 | 12.6 | +0.00 | +0.00 | -0.15 | +0.92 | 1.41 | 0.9 / 3.5 / 6.8 / 10.2 |
+| k_s = 0.6  (default) | 6.3 | +0.00 | +0.00 | -0.14 | +0.92 | 1.38 | 0.8 / 3.2 / 4.8 / 5.5 |
+| k_s = 3 | 2.0 | +0.00 | +0.00 | -0.10 | +0.92 | 1.25 | 1.1 / 1.7 / 1.9 / 1.5 |

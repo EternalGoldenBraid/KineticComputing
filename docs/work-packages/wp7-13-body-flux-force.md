@@ -11,7 +11,7 @@ date: 2026-12-22
 
 Issue [#18](https://github.com/EternalGoldenBraid/KineticComputing/issues/18). Proposed by Nicklas 2026-12-22; made the baseline of the kinetic interface by Nicklas on 2026-12-23 ([decision 0004](/decisions/0004-flux-baseline)).
 
-**Status: active (baseline).** Stage 1 and stage 2 are implemented (`--control flux`, spatial substrate by default). Hypothesis-level: not verified with a real camera or a person; node weights and scale are unverified. Stage 3 is a proposal.
+**Status: active (baseline).** Stage 1 and stage 2 are implemented (`--control flux`, spatial substrate by default). Hypothesis-level: not verified with a real camera or a person; node weights and scale are unverified. Stage 3 (second-order substrate with inertia) is implemented as the default; feel and defaults are unverified live.
 
 **Problem.** Whole-body movement carries intent (a lift, a sweep) that no single node shows, so the control reads every tracked node.
 
@@ -53,3 +53,17 @@ m r'' = F - γ r'                            (existing sphere physics)
 `--control flux` now defaults to `substrate spatial` (`:set substrate uniform` restores stage 1). The substrate is a 12³ vector grid over the cube. Each visible node injects momentum at its position (shoulder-width pose scaled like the attract target) along its own One-Euro-filtered velocity, with a Gaussian kernel (`sigma`, default 0.3 of the cube half-side). The grid decays with `tau_s` and diffuses slightly (`diffuse`). The sphere feels the trilinear sample `F(r)`. The cube view shows a dense arrow slice at the sphere's depth (`slice x|y|z`) coloured by |F|, and a heatmap of the energy density ½|F|². Flux is not curl-free, so there is no potential; the heatmap is only a magnitude picture.
 
 Unverified: real camera, how it feels, the node-to-cube scale and the injection constant (`inject` 0.15, a fixed normalisation), equal node weights, and whether a sphere away from the moving nodes feels too little force.
+
+## Stage 3 (implemented, substrate inertia)
+
+First order, `dF/dt = -F/tau_s + kappa*drive`, only tracks the drive, so repeated swipes cannot build up. The default is now a damped wave medium (`--dynamics second`, panel row `dynamics`):
+
+`rho F'' + gamma_s F' + k_s F = c^2 lap F + kappa*drive`
+
+integrated semi-implicitly on a momentum grid P = F' (`P = (rho P + h f)/(rho + gamma h)`, then `F += h P`), with sub-steps chosen from a CFL-type bound on the stiffness `k_s + 12 c^2/dx^2`. Parameters and defaults: `rho` 0.5, `gamma_s` 1, `k_s` 0.6, `c` 0.4 (see [flux parameters](/work-packages/wp7-13-flux-parameters)). `rho = 0` (or `--dynamics first`) is exactly the old law, `tau_s` then applies. The uniform substrate uses the same law for its single momentum.
+
+Energy view in second order: `1/2 rho|P|^2 + 1/2 k_s|F|^2` (kinetic plus restoring; the gradient term is not included), with a K/U split printed in the graph view.
+
+Evidence (`tests/test_substrate.py`, synthetic): rho=0 equals first order; a repeated swipe train grows toward about `kappa*duty/k_s` while first order stays flat; with the drive off the field keeps moving and decays at `gamma_s/rho`; energy bounded at 30 and 60 fps; works with slots. In the swipe clips the 4th swipe peaks at 5.5 against 3.4 for first order.
+
+Unverified: how the defaults feel with a real person (damping ratio about 0.9, near critical), whether accumulation helps or annoys, behaviour with real noisy data (calibration fits were checked only in first order).
