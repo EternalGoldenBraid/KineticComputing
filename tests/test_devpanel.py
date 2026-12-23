@@ -24,9 +24,8 @@ def test_feedback_expires_in_sim_time():
     assert fb.get("toast", 2.9)[0] == "hi" and fb.get("toast", 3.0) is None and fb.get("other", 1.0) is None
 
 
-def test_avatar_script_drives_state_calibrating_ok_lost_without_pygame():
+def test_avatar_script_drives_state_ok_lost_without_pygame():
     a = AvatarInput(None, script=Script("lost:2-3"))
-    assert input_state(a) == "calibrating"
     f = np.zeros(3)
     for k in range(int(4 * 60)):
         f = a.sample(None, None, k / 60)
@@ -62,7 +61,6 @@ def test_hand_input_calibrates_pushes_loses_and_reanchors_without_camera():
 
     h = HandInput(mirror=False)
     t = 0.0
-    assert input_state(h) == "calibrating"
     for _ in range(30):
         h.push(_hand(t, (0.5, 0.6)))
         t += 1 / 30
@@ -77,7 +75,7 @@ def test_hand_input_calibrates_pushes_loses_and_reanchors_without_camera():
     h.recalibrate()
     assert input_state(h) == "lost"
     h.push(_hand(t + 1, (0.3, 0.3)))
-    assert input_state(h) == "calibrating"
+    assert input_state(h) == "ok"
 
 
 def test_dev_panel_draws_hand21_without_pose_indexing():

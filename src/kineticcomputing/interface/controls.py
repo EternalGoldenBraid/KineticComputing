@@ -13,16 +13,13 @@ FG, DIM, ACCENT, C_OK, C_BAD = (230, 230, 230), (90, 96, 106), (255, 213, 79), (
 HELP = [
     ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue"), ("P", "pause")]),
-    ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton, used nodes, raw vs filtered)"),
+    ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton, node colour = visibility)"),
               ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
-    ("Control mode", [("mode push", "hand offset pushes the sphere (default)"), ("mode attract", "hand offset places a target, F = -k (r - target)"),
-                      ("mode repel", "the same, sign flipped"), ("mode flux", "whole-pose motion drives a decaying lift (W/S)")]),
+    ("Flux", [(":set substrate spatial", "field over the cube (default); uniform = one force everywhere"), (":set slice x", "slice axis of the arrow field")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
-    ("Command line", [(":set gain 8", "set a parameter by name; :set mode attract"), (":recal :reset :cue :pause", "same as the keys"),
+    ("Command line", [(":set gain 8", "set a parameter by name; :set kappa 8"), (":recal :reset :cue :pause", "same as the keys"),
                       (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
-    ("Dev panel colours", [("green / purple box", "dead zone / full force"), ("yellow dot", "calibrated neutral"),
-                           ("grey dot / red ring", "raw wrist / filtered wrist (used)")]),
 ]
 
 
@@ -66,46 +63,26 @@ class Param:
             self.set(round(min(max(float(s), self.lo), self.hi), 4))
 
 
-def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, control=None) -> list[Param]:
-    """Parameters edited live. `mapper` is a PoseToForce or None; `state` holds the viewer flags overlay and graph;
-    `control` is a controlmode.Control (mode push/attract/repel and its stiffness k)."""
-    from .controlmode import MODES
-
+def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, flux=None) -> list[Param]:
+    """Parameters edited live. `mapper` is a PoseToForce (the input's pose normaliser) or None; `state` holds the viewer
+    flags overlay and graph; `flux` is a controlmode.Flux."""
     P = []
     if mapper is not None:
         m = mapper
-        if control is not None:
-            fx = control.flux
-            P += [Param("mode", lambda: control.mode, lambda v: setattr(control, "mode", v), choices=MODES),
-                  Param("k", lambda: control.k, lambda v: setattr(control, "k", v), 0.5, 0.0, 30.0,
-                        when=lambda: control.mode in ("attract", "repel")),
-                  Param("kappa", lambda: fx.kappa, lambda v: setattr(fx, "kappa", v), 0.5, 0.0, 50.0, when=lambda: control.mode == "flux"),
-                  Param("tau_s", lambda: fx.tau_s, lambda v: setattr(fx, "tau_s", max(v, 0.05)), 0.1, 0.05, 5.0,
-                        when=lambda: control.mode == "flux"),
-                  Param("substrate", lambda: fx.substrate, lambda v: setattr(fx, "substrate", v), choices=("uniform", "spatial"),
-                        when=lambda: control.mode == "flux"),
-                  Param("sigma", lambda: fx.sigma, lambda v: setattr(fx, "sigma", max(v, 0.05)), 0.05, 0.05, 1.0,
-                        when=lambda: control.mode == "flux" and fx.substrate == "spatial"),
-                  Param("diffuse", lambda: fx.diffuse, lambda v: setattr(fx, "diffuse", v), 0.1, 0.0, 2.0,
-                        when=lambda: control.mode == "flux" and fx.substrate == "spatial"),
-                  Param("slice", lambda: fx.slice, lambda v: setattr(fx, "slice", v), choices=("x", "y", "z"),
-                        when=lambda: control.mode == "flux" and fx.substrate == "spatial")]
+        if flux is not None:
+            fx = flux
+            spatial = lambda: fx.substrate == "spatial"
+            P += [Param("kappa", lambda: fx.kappa, lambda v: setattr(fx, "kappa", v), 0.5, 0.0, 50.0),
+                  Param("tau_s", lambda: fx.tau_s, lambda v: setattr(fx, "tau_s", max(v, 0.05)), 0.1, 0.05, 5.0),
+                  Param("substrate", lambda: fx.substrate, lambda v: setattr(fx, "substrate", v), choices=("uniform", "spatial")),
+                  Param("sigma", lambda: fx.sigma, lambda v: setattr(fx, "sigma", max(v, 0.05)), 0.05, 0.05, 1.0, when=spatial),
+                  Param("diffuse", lambda: fx.diffuse, lambda v: setattr(fx, "diffuse", v), 0.1, 0.0, 2.0, when=spatial),
+                  Param("slice", lambda: fx.slice, lambda v: setattr(fx, "slice", v), choices=("x", "y", "z"), when=spatial)]
 
         def set_mirror(v):
             m.mirror = bool(v)
-            recalibrate()  # the neutral lives in the mirrored frame
+            recalibrate()  # the normaliser and velocity history live in the mirrored frame
 
-        n0 = len(P)
-        P += [Param("gain", lambda: m.gain, lambda v: setattr(m, "gain", v), 0.5, 0.0, 30.0),
-              Param("dead", lambda: m.dead, lambda v: setattr(m, "dead", min(v, m.full - 0.05)), 0.01, 0.0, 1.0),
-              Param("full", lambda: m.full, lambda v: setattr(m, "full", max(v, m.dead + 0.05)), 0.05, 0.1, 3.0),
-              Param("tau", lambda: m.tau, lambda v: setattr(m, "tau", max(v, 0.005)), 0.01, 0.005, 1.0)]
-        if m.smoother is not None:
-            P += [Param("min_cutoff", lambda: m.smoother.min_cutoff, lambda v: setattr(m.smoother, "min_cutoff", max(v, 0.05)), 0.1, 0.05, 10.0),
-                  Param("beta", lambda: m.smoother.beta, lambda v: setattr(m.smoother, "beta", v), 0.5, 0.0, 50.0)]
-        if control is not None:  # the mapper's push parameters do nothing in flux mode
-            for q in P[n0:]:
-                q.when = lambda: control.mode != "flux"
         P.append(Param("mirror", lambda: m.mirror, set_mirror))
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:

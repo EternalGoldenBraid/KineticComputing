@@ -1,13 +1,9 @@
-"""Control modes for the pose-driven sandbox (WP7.11 stage 1): how the hand turns into a force on the sphere.
+"""Flux, the sandbox's force model (WP7.13): the mean motion of the visible nodes drives a decaying substrate.
 
-push    F = u, the mapper's force (offset from neutral pushes the sphere). The default, unchanged.
-attract the hand offset places a target in the cube and F = -k (r - target) (the WellField form, centre = target).
-repel   the same with the sign flipped: F = +k (r - target).
-flux    (WP7.13 stage 1) F = p, a uniform force from a decaying substrate momentum driven by the mean velocity of the
-        visible nodes of the whole pose: p' = -p / tau_s + kappa * shape(v_mean). Raising both hands lifts the sphere.
-The target is the wrist offset from the calibrated neutral, shaped like the mapper (dead zone to `full`) and scaled to
-`reach` of the cube half-side, so the hand at rest puts the target at the centre. Reads the mapper, never changes it.
-No valid pose (missing or calibrating) means no force.
+Uniform substrate: F = p with p' = -p / tau_s + kappa * shape(v_mean), v_mean the mean velocity of the visible nodes of
+the whole pose. Spatial substrate (default): a coarse vector grid over the cube; each node injects momentum at its
+position along its own velocity with a Gaussian kernel, the grid decays and diffuses, and F(r) is its trilinear sample.
+Reads the mapper's normalised pose, never changes it. A missing pose stops the injection and the field fades.
 """
 
 from dataclasses import dataclass, field
@@ -16,7 +12,6 @@ import numpy as np
 
 from .filters import OneEuro
 
-MODES = ("push", "attract", "repel", "flux")
 GRID = 12  # cells per cube side of the spatial substrate
 
 
@@ -35,7 +30,7 @@ class Flux:
     substrate: str = "spatial"  # "uniform": F = p everywhere; "spatial": F(r) is the grid field below (WP7.13 stage 2)
     sigma: float = 0.3  # Gaussian kernel width of a node's injection, in cube half-sides
     diffuse: float = 0.3  # per-second mixing of each cell with its neighbours
-    reach: float = 0.9  # cube half-side reached by one shoulder-width-normalised unit of `full` (as the attract target)
+    reach: float = 0.9  # cube half-side reached by one shoulder-width-normalised unit of `full`
     inject: float = 0.15  # spatial injection per node, relative to the uniform drive (about 8 arm nodes act together)
     n: int = GRID
     grid: np.ndarray = field(default_factory=lambda: np.zeros((GRID, GRID, GRID, 3)))
@@ -119,31 +114,3 @@ class Flux:
             self._seen = m.n_seen
             self.observe(m.pose, m._t if m._t is not None else 0.0, vis, m.mirror, full=m.full)
         self.step(dt)
-
-
-@dataclass
-class Control:
-    mode: str = "push"
-    k: float = 4.0  # stiffness of the target well
-    reach: float = 0.9  # cube half-side reached at full hand deflection
-    flux: Flux = field(default_factory=Flux)
-
-    def target(self, m) -> np.ndarray | None:
-        if m.wrist_xyz is None or m.neutral is None:
-            return None
-        d = m.wrist_xyz - m.neutral
-        shaped = np.sign(d) * np.clip((np.abs(d) - m.dead) / (m.full - m.dead), 0.0, 1.0)
-        return self.reach * shaped
-
-    def apply(self, u, r, m, ok: bool = True) -> tuple[np.ndarray, np.ndarray | None]:
-        """Force on the sphere at r and the hand target (None in push mode or without a valid pose)."""
-        if self.mode == "push":
-            return u, None
-        if self.mode == "flux":
-            self.flux.felt = self.flux.force(r)  # the substrate decays on its own, so a lost pose fades rather than cuts
-            return self.flux.felt.copy(), None
-        tgt = self.target(m) if ok else None
-        if tgt is None:
-            return np.zeros(3), None
-        sign = -1.0 if self.mode == "attract" else 1.0
-        return sign * self.k * (np.asarray(r, float) - tgt), tgt

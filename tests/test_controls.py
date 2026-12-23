@@ -6,7 +6,7 @@ import numpy as np
 import pygame as pg
 import pytest
 
-from kineticcomputing.interface.controlmode import Control
+from kineticcomputing.interface.controlmode import Flux
 from kineticcomputing.interface.controls import ControlPanel, build_params
 from kineticcomputing.interface.devpanel import Script
 from kineticcomputing.interface.graphview import Geometry
@@ -28,46 +28,38 @@ def typed(panel, text):
 def setup():
     m, state, calls = PoseToForce(), {"overlay": False, "graph": False}, []
     view = lambda k, v: state.__setitem__(k, v)
-    params = build_params(m, state, lambda: calls.append("recal"), view)
+    params = build_params(m, state, lambda: calls.append("recal"), view, Flux())
     acts = {"recal": lambda a: calls.append("recal") or "recal", "mode": lambda a: "AVATAR"}
     return m, state, calls, ControlPanel(params, acts)
 
 
 def test_hjkl_only_act_when_focused_and_arrows_are_never_consumed(setup):
-    m, _, _, p = setup
-    assert not p.handle(pg, key(pg.K_l, "l")) and m.gain == 6.0
+    _, _, _, p = setup
+    gain = lambda: p.params[0].get()  # kappa, the first parameter
+    assert not p.handle(pg, key(pg.K_l, "l")) and gain() == 8.0
     assert not p.handle(pg, key(pg.K_RIGHT))
     assert p.handle(pg, key(pg.K_TAB)) and p.focus
     p.handle(pg, key(pg.K_l, "l"))
-    assert m.gain == 6.5
+    assert gain() == 8.5
     p.handle(pg, key(pg.K_l, "L"))
-    assert m.gain == 9.0
+    assert gain() == 11.0
     p.handle(pg, key(pg.K_h, "h"))
-    assert m.gain == 8.5
+    assert gain() == 10.5
     p.handle(pg, key(pg.K_j, "j"))
     p.handle(pg, key(pg.K_k, "k"))
     p.handle(pg, key(pg.K_k, "k"))
     assert p.params[p.sel].name == p.params[-1].name  # wraps upward
 
 
-def test_dead_and_full_keep_a_gap_and_clamp(setup):
-    m, _, _, p = setup
-    by = {q.name: q for q in p.params}
-    by["dead"].parse("5")
-    assert m.dead <= m.full - 0.05 + 1e-9
-    by["full"].parse("0.0")
-    assert m.full >= m.dead + 0.05 - 1e-9
-
-
 def test_command_line_set_and_errors_and_swallows_keys(setup):
     m, state, calls, p = setup
     assert p.handle(pg, key(pg.K_SEMICOLON, ":")) and p.cmd == ""
-    typed(p, "set gain 8")
+    typed(p, "set kappa 3")
     assert p.handle(pg, key(pg.K_r, "r"))  # typed r is swallowed, not a new-cue key
-    p.cmd = "set gain 8"
+    p.cmd = "set kappa 3"
     p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert m.gain == 8.0 and p.cmd is None and p.msg == "gain = 8.00"
-    for text, frag in (("set gain x", "bad value"), ("set nope 1", "usage"), ("bogus", "unknown"), ("mode", "AVATAR")):
+    assert p.params[0].get() == 3.0 and p.cmd is None and p.msg == "kappa = 3.00"
+    for text, frag in (("set kappa x", "bad value"), ("set nope 1", "usage"), ("bogus", "unknown"), ("mode", "AVATAR")):
         p.cmd = text
         p.handle(pg, key(pg.K_RETURN, "\r"))
         assert frag in p.msg
@@ -104,70 +96,28 @@ def test_graph_geometry_puts_filtered_wrist_on_the_raw_wrist_at_rest(mirror):
     assert np.allclose(g.px(a.map.wrist_xyz), g._disp(a.graph[0][a.map.wrist]), atol=630 * 0.03)
 
 
-def _mapper(offset):
-    m = PoseToForce()
-    m.neutral = np.zeros(3)
-    m.wrist_xyz = np.asarray(offset, float)
-    return m
-
-
-def test_control_target_is_shaped_and_signs_follow_the_mode():
-    c = Control(mode="attract", k=4.0)
-    assert np.allclose(c.target(_mapper([0.1, 0, 0])), 0)  # inside the dead zone
-    assert np.allclose(c.target(_mapper([-5, 0.625, 0])), [-0.9, 0.45, 0])  # clipped at full, halfway in between
-    m, u, r = _mapper([5, 0, 0]), np.array([1.0, 0, 0]), np.zeros(3)
-    assert np.allclose(c.apply(u, r, m)[0], [3.6, 0, 0])  # pulled toward the target
-    c.mode = "repel"
-    assert np.allclose(c.apply(u, r, m)[0], [-3.6, 0, 0])
-    c.mode = "push"
-    assert c.apply(u, r, m) == (u, None)
-    c.mode = "attract"
-    assert not c.apply(u, r, m, ok=False)[0].any()  # no valid pose, no force
-
-
-def test_attract_settles_on_the_target():
-    from kineticcomputing.interface.physics import Sphere
-
-    c, m = Control(mode="attract"), _mapper([5, 0, 0])
-    s = Sphere()
-    for _ in range(3000):
-        s.step(c.apply(None, s.r, m)[0])
-    assert np.allclose(s.r, c.target(m), atol=0.05)
-
-
-def test_mode_and_k_are_panel_parameters(setup):
-    m, state, _, _ = setup
-    c = Control()
-    p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, control=c), {})
-    p.cmd = "set mode attract"
-    p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert c.mode == "attract"
-    p.cmd = "set mode bogus"
-    p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert c.mode == "attract" and "push" in p.msg
-    p.focus, p.sel = True, 0
-    p.handle(pg, key(pg.K_l, "l"))
-    assert c.mode == "repel"
-
-
 def test_presets_override_and_saved_values_round_trip(tmp_path, monkeypatch):
     from kineticcomputing.interface import launcher, sandbox
 
     seen = {}
     monkeypatch.setattr(sandbox, "run", lambda a: seen.update(vars(a)) or ([], 0.0))
-    sandbox.main(["--preset", "hand", "--control", "repel"])
+    sandbox.main(["--preset", "hand", "--no-mirror"])
     assert seen["hand_live"] and seen["overlay"] and seen["graph"]
-    assert seen["control"] == "repel" and seen["explicit"] == {"mode"}  # the flag beats the preset
+    assert seen["no_mirror"] and seen["explicit"] == {"mirror"}  # the flag beats the preset
     sandbox.main(["--preset", "avatar"])
-    assert seen["pose_avatar"] and not seen["hand_live"] and seen["control"] == "attract" and not seen["explicit"]
+    assert seen["pose_avatar"] and not seen["hand_live"] and not seen["explicit"]
 
     path = tmp_path / "s.json"
-    m, c = PoseToForce(), Control(mode="attract", k=9.0)
-    m.gain, m.mirror = 11.0, True
-    launcher.save(launcher.collect(m, c), path)
-    m2, c2 = PoseToForce(), Control()
-    launcher.apply_saved(launcher.load(path), m2, c2, explicit={"k"})
-    assert (m2.gain, m2.mirror, c2.mode, c2.k) == (11.0, True, "attract", 4.0)  # explicit k is kept
+    m, f = PoseToForce(), Flux(kappa=11.0, substrate="uniform")
+    m.mirror = True
+    launcher.save(launcher.collect(m, f), path)
+    m2, f2 = PoseToForce(), Flux()
+    launcher.apply_saved(launcher.load(path), m2, f2, explicit={"mirror"})
+    assert (f2.kappa, f2.substrate, m2.mirror) == (11.0, "uniform", False)  # explicit mirror is kept
+    path.write_text('{"mode": "attract", "k": 4, "gain": 6, "kappa": 5, "substrate": "bogus"}')  # old file: ignored keys
+    f3 = Flux()
+    launcher.apply_saved(launcher.load(path), PoseToForce(), f3)
+    assert (f3.kappa, f3.substrate) == (5.0, "spatial")
     assert launcher.load(tmp_path / "missing.json") == {}
 
 
@@ -285,18 +235,17 @@ def test_sandbox_renders_at_window_sizes(tmp_path, size):
     assert img.get_size() == tuple(int(v) for v in size.split("x"))
 
 
-def _flux_run(script, seconds, mode="flux", substrate="uniform"):
+def _flux_run(script, seconds, substrate="uniform"):
     from kineticcomputing.interface.devpanel import Script
 
     pg.init()
     inp = AvatarInput(pg, mirror_default(), script=Script(script))
-    c = Control(mode=mode)
-    c.flux.substrate = substrate
+    c = Flux(substrate=substrate)
     dt, t, out = 1 / 120, 0.0, []
     while t < seconds:
         u = inp.sample(None, None, t)
-        c.flux.tick(inp.map, dt, inp.graph[1])
-        out.append((t, c.apply(u, np.zeros(3), inp.map, True)[0].copy()))
+        c.tick(inp.map, dt, inp.graph[1])
+        out.append((t, c.force(np.zeros(3))))
         t += dt
     return out, c
 
@@ -338,24 +287,21 @@ def test_flux_cancels_opposite_node_velocities_and_ignores_hidden_nodes():
     assert np.allclose(g.v_mean, 0)
 
 
-def test_flux_params_appear_only_in_flux_mode(setup):
+def test_flux_params_follow_the_substrate(setup):
     m, state, _, _ = setup
-    c = Control()
-    p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, control=c), {})
+    c = Flux()
+    p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, flux=c), {})
     names = lambda: [x.name for x in p.shown]
-    assert "kappa" not in names() and "k" not in names()
-    p.cmd = "set mode flux"
-    p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert c.mode == "flux" and "kappa" in names() and "tau_s" in names() and "k" not in names()
-    assert "substrate" in names() and "gain" not in names() and "sigma" in names()
+    assert {"kappa", "tau_s", "substrate", "sigma", "diffuse", "slice"} <= set(names())
+    assert not {"gain", "dead", "full", "tau", "mode", "k"} & set(names())
     p.cmd = "set substrate uniform"
     p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert c.flux.substrate == "uniform" and "sigma" not in names()
+    assert c.substrate == "uniform" and "sigma" not in names()
 
 
 def test_spatial_flux_injects_near_the_moving_node_and_decays():
     out, c = _flux_run("lift:1.0-2.0", 1.8, substrate="spatial")
-    fx = c.flux
+    fx = c
     mag = np.linalg.norm(fx.grid, axis=-1)
     g = np.linspace(-1, 1, fx.n)
     hand = fx.nodes[16]  # moving wrist
@@ -371,14 +317,14 @@ def test_spatial_flux_injects_near_the_moving_node_and_decays():
 
 def test_sphere_force_is_the_trilinearly_sampled_field_and_uniform_is_unchanged():
     out, c = _flux_run("lift:1.0-2.0", 1.6, substrate="spatial")
-    fx = c.flux
+    fx = c
     r = np.array([0.3, -0.2, 0.1])
-    f = c.apply(None, r, None, True)[0]
-    assert np.allclose(f, fx.sample(r)) and np.allclose(fx.felt, f)
+    f = fx.force(r)
+    assert np.allclose(f, fx.sample(r))
     g = np.linspace(-1, 1, fx.n)
     assert np.allclose(fx.sample([g[3], g[5], g[7]]), fx.grid[3, 5, 7])  # grid nodes are exact
     fx.substrate = "uniform"
-    assert np.allclose(c.apply(None, r, None, True)[0], fx.p)
+    assert np.allclose(fx.force(r), fx.p)
 
 
 def test_fluxview_draws_every_slice_axis():

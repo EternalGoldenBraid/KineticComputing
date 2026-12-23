@@ -10,10 +10,10 @@ adr docs --name kinetic     # review site, needs adr-docs installed separately
 Sandbox quick start (`uv run kinetic-sandbox` with no arguments opens a start menu: j/k, Enter, h/l camera):
 
 ```bash
-uv run --group camera kinetic-sandbox --preset hand     # webcam hand, overlay + graph, attract
+uv run --group camera kinetic-sandbox --preset hand     # webcam hand, overlay + graph, flux
 uv run --group camera kinetic-sandbox --preset pose     # webcam upper body
-uv run kinetic-sandbox --preset avatar                  # no camera, arrow keys; also --preset replay
+uv run kinetic-sandbox --preset avatar                  # no camera, W/S lift both hands; also --preset replay
 ```
 
-`--camera` takes an index or a name substring (`--camera ir`). Explicit flags override a preset (`--preset hand --control push`). Panel values (gain, dead, full, mode, k, mirror) are
+`--camera` takes an index or a name substring (`--camera ir`). Explicit flags override a preset (`--preset hand --no-mirror`). The force is flux (WP7.13): the motion of the whole skeleton drives a decaying field. Panel values (kappa, tau_s, sigma, diffuse, substrate, mirror) are
 remembered in `data/sandbox_settings.json` (gitignored); `?` in the window lists the keys.

@@ -1,6 +1,6 @@
 """One short command for a sensible sandbox session: presets, a start menu, and remembered panel values.
 
-Presets set argparse defaults, so any explicit flag still wins. The last-used gain, dead, full, mode, k and mirror
+Presets set argparse defaults, so any explicit flag still wins. The last-used flux values (kappa, tau_s, sigma, diffuse, substrate) and mirror
 are stored in a gitignored JSON file and reloaded on the next run, unless the matching flag is given explicitly.
 """
 
@@ -10,19 +10,18 @@ from pathlib import Path
 import numpy as np
 
 from . import cameras as cams_mod
-from .controlmode import MODES
 
 SETTINGS = Path("data/sandbox_settings.json")
-SAVED = ("gain", "dead", "full", "mode", "k", "mirror")
+SAVED = ("kappa", "tau_s", "sigma", "diffuse", "substrate", "mirror")
 
 PRESETS = {
-    "hand": ({"hand_live": True, "overlay": True, "graph": True, "control": "attract"},
-             "one hand on the webcam, overlay + graph, attract (hand places a target)"),
+    "hand": ({"hand_live": True, "overlay": True, "graph": True},
+             "one hand on the webcam, overlay + graph, flux"),
     "pose": ({"pose_live": True, "overlay": True, "graph": True},
-             "upper body on the webcam, overlay + graph, push"),
-    "avatar": ({"pose_avatar": True, "control": "attract"},
-               "no camera: arrow keys move a virtual wrist through the real mapper, attract"),
-    "replay": ({"pose_replay": "scripted"}, "no camera: the built-in scripted motion, push"),
+             "upper body on the webcam, overlay + graph, flux"),
+    "avatar": ({"pose_avatar": True, "graph": True, "overlay": True},
+               "no camera: virtual body, W/S lift both hands, flux"),
+    "replay": ({"pose_replay": "scripted"}, "no camera: the built-in scripted motion, flux"),
 }
 
 
@@ -39,21 +38,21 @@ def save(values: dict, path: Path = SETTINGS) -> None:
     path.write_text(json.dumps({k: values[k] for k in SAVED if k in values}, indent=1))
 
 
-def apply_saved(saved: dict, mapper, ctrl, explicit=()) -> None:
-    """Reload remembered values; names in `explicit` (flags the user typed) are left alone."""
-    if mapper is not None:
-        for k in ("gain", "dead", "full", "mirror"):
-            if k in saved and k not in explicit:
-                setattr(mapper, k, saved[k])
-    for k in ("mode", "k"):
-        if k in saved and k not in explicit and (k != "mode" or saved[k] in MODES):
-            setattr(ctrl, k, saved[k])
+def apply_saved(saved: dict, mapper, flux, explicit=()) -> None:
+    """Reload remembered values; names in `explicit` (flags the user typed) are left alone. Unknown or old keys are ignored."""
+    if mapper is not None and "mirror" in saved and "mirror" not in explicit:
+        mapper.mirror = bool(saved["mirror"])
+    for k in ("kappa", "tau_s", "sigma", "diffuse"):
+        if isinstance(saved.get(k), (int, float)):
+            setattr(flux, k, float(saved[k]))
+    if saved.get("substrate") in ("uniform", "spatial"):
+        flux.substrate = saved["substrate"]
 
 
-def collect(mapper, ctrl) -> dict:
-    d = {"mode": ctrl.mode, "k": ctrl.k}
+def collect(mapper, flux) -> dict:
+    d = {k: getattr(flux, k) for k in ("kappa", "tau_s", "sigma", "diffuse", "substrate")}
     if mapper is not None:
-        d.update({k: getattr(mapper, k) for k in ("gain", "dead", "full", "mirror")})
+        d["mirror"] = mapper.mirror
     return d
 
 
