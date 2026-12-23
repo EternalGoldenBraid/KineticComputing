@@ -12,6 +12,7 @@ Kinetic quick start (`uv run kinetic` with no arguments opens a start menu: j/k,
 ```bash
 uv run --group camera kinetic --preset hand     # webcam hand, overlay + graph, flux
 uv run --group camera kinetic --preset pose     # webcam upper body
+uv run --group camera kinetic --preset face     # webcam face (needs data/models/face_landmarker.task); headless uses a synthetic nodding face
 uv run kinetic --preset avatar                  # no camera, W/S lift both hands; also --preset replay
 ```
 

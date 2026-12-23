@@ -5,7 +5,7 @@ Run (headless):  uv run python -m kineticcomputing.interface.app --headless --ou
 Keys: arrows = x/y force, Q/E = depth (z) force, Space = reset sphere to the centre and restart the trial,
 R = new target, P = pause, C = recalibrate, D = dev panel, V = view, G = graph view, Tab = panel focus (j/k h/l),
 : = command line, ? = help, Esc = quit.
-Inputs: synthetic, keyboard, pose replay, avatar (--pose-avatar, optional --avatar-script), live webcam (--pose-live, --hand-live).
+Inputs: synthetic, keyboard, pose replay, avatar (--pose-avatar, optional --avatar-script), live webcam (--pose-live, --hand-live, --face-live).
 """
 
 import argparse
@@ -126,7 +126,9 @@ def synthetic_backdrop(pg, size):
 
 def mode_info(args, inp, fps=0.0):
     """(title, colour, detail line) of the active input: what is driving the sphere, which model and camera, mirror, fps."""
-    if args.hand_live:
+    if args.face_live:
+        title, model, cam = "FACE-LIVE", "MediaPipe face_landmarker", True
+    elif args.hand_live:
         title, model, cam = "HAND-LIVE", "MediaPipe hand_landmarker", True
     elif args.pose_live:
         title, model, cam = "POSE-LIVE", "MediaPipe pose_landmarker_lite", True
@@ -235,6 +237,12 @@ def _make_input(args, pg):
     from .pose import read_log
 
     mapper = PoseToForce(mirror=not args.no_mirror)
+    if args.face_live:
+        from .face_input import FaceDemoInput, FaceLiveInput
+
+        if args.headless:
+            return FaceDemoInput(mirror=not args.no_mirror), "FACE (synthetic, headless)"
+        return FaceLiveInput(mirror=not args.no_mirror, camera=args.camera), "FACE (webcam, MediaPipe face)"
     if args.hand_live:
         from .hand_input import HandLiveInput
 
@@ -272,11 +280,12 @@ def run(args):
     screen = disp.canvas
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
-    view = {"overlay": args.overlay or args.pose_live or args.hand_live, "graph": bool(getattr(args, "graph", False))}
+    view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False))}
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     inp, name = _make_input(args, pg)
+    view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"))
     fx = Flux()
     explicit = getattr(args, "explicit", ())
     saved = {} if args.headless else launcher.load()
@@ -367,6 +376,7 @@ def run(args):
         for _ in range(0 if paused else n_steps):
             u = inp.sample(sphere, trial, sphere.t)
             if has_map:
+                fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 fx.tick(inp.map, sphere.dt, (getattr(inp, "graph", None) or (None, None))[1])
                 fx.felt = fx.force(sphere.r)
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
@@ -453,6 +463,7 @@ def main(argv=None):
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
     ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
+    ap.add_argument("--face-live", action="store_true", help="drive the flux from your face on the webcam (needs --group camera and data/models/face_landmarker.task)")
     ap.add_argument("--hand-live", action="store_true", help="drive the force from one hand on the webcam (needs --group camera and data/models/hand_landmarker.task)")
     ap.add_argument("--pose-avatar", action="store_true", help="virtual body driven by the keys through the real pose mapper (no camera)")
     ap.add_argument("--avatar-script", default="", help="drive the avatar headless: 'right:1.5-2.5,up:3-4,lost:5-6,reset@7' (implies --pose-avatar; sim seconds; "
@@ -460,7 +471,7 @@ def main(argv=None):
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
-    ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live: device index or a name substring (e.g. rgb, ir, integrated)")
+    ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live / --face-live: device index or a name substring (e.g. rgb, ir, integrated)")
     ap.add_argument("--size", type=lambda v: [int(x) for x in v.lower().split("x")], default=[960, 720], metavar="WxH",
                     help="initial window size; the window is resizable, F11 toggles fullscreen")
     ap.add_argument("--seed", type=int, default=0)

@@ -31,6 +31,7 @@ class Flux:
     sigma: float = 0.3  # Gaussian kernel width of a node's injection, in cube half-sides
     diffuse: float = 0.3  # per-second mixing of each cell with its neighbours
     reach: float = 0.9  # cube half-side reached by one shoulder-width-normalised unit of `full`
+    gain_mod: float = 1.0  # runtime multiplier of kappa (the optional mouth modulator)
     inject: float = 0.15  # spatial injection per node, relative to the uniform drive (about 8 arm nodes act together)
     n: int = GRID
     grid: np.ndarray = field(default_factory=lambda: np.zeros((GRID, GRID, GRID, 3)))
@@ -85,8 +86,9 @@ class Flux:
     def step(self, dt: float) -> None:
         """Advance the substrate by dt under the current drive (exact for constant drive over dt)."""
         a = np.exp(-dt / self.tau_s)
-        self.p = self.p * a + self.kappa * self.tau_s * (1.0 - a) * self.shape(self.v_mean)
-        self.grid = self.grid * a + self.kappa * self.tau_s * (1.0 - a) * self.drive
+        kt = self.kappa * self.gain_mod * self.tau_s * (1.0 - a)
+        self.p = self.p * a + kt * self.shape(self.v_mean)
+        self.grid = self.grid * a + kt * self.drive
         if self.diffuse > 0:
             q = np.pad(self.grid, ((1, 1), (1, 1), (1, 1), (0, 0)), mode="edge")
             nb = (q[:-2, 1:-1, 1:-1] + q[2:, 1:-1, 1:-1] + q[1:-1, :-2, 1:-1] + q[1:-1, 2:, 1:-1] + q[1:-1, 1:-1, :-2] + q[1:-1, 1:-1, 2:]) / 6.0

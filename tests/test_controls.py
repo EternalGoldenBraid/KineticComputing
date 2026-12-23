@@ -48,7 +48,7 @@ def test_hjkl_only_act_when_focused_and_arrows_are_never_consumed(setup):
     p.handle(pg, key(pg.K_j, "j"))
     p.handle(pg, key(pg.K_k, "k"))
     p.handle(pg, key(pg.K_k, "k"))
-    assert p.params[p.sel].name == p.params[-1].name  # wraps upward
+    assert p.shown[p.sel].name == p.shown[-1].name  # wraps upward
 
 
 def test_command_line_set_and_errors_and_swallows_keys(setup):
@@ -198,7 +198,7 @@ def test_start_menu_keys_select_camera_and_start():
     surf = pg.Surface((960, 720))
     m.draw(pg, surf, (pg.font.SysFont("dejavusans", 30), pg.font.SysFont("dejavusans", 18)))
     assert m.preview.index == 2  # highlighted camera preset: previewing
-    m.sel = 2
+    m.sel = list(PRESETS).index("avatar")
     m.draw(pg, surf, (pg.font.SysFont("dejavusans", 30), pg.font.SysFont("dejavusans", 18)))
     assert m.preview.index is None  # avatar needs no camera
 
@@ -336,3 +336,77 @@ def test_fluxview_draws_every_slice_axis():
     font = pg.font.Font(None, 16)
     for ax in range(3):
         draw_slice(pg, surf, Camera((400, 300), dist=4.0), lambda p: np.array([0.0, 1.0, 0.0]), ax, 0.0, 1.0, 12, font)
+
+
+def _face(t, dy=0.0, dx=0.0, mouth=0.0, present=True):
+    from kineticcomputing.interface.face import FaceFrame
+
+    if not present:
+        return FaceFrame(t, None)
+    rng = np.random.default_rng(1)
+    lm = np.column_stack([0.5 + 0.12 * rng.uniform(-1, 1, 478), 0.5 + 0.15 * rng.uniform(-1, 1, 478), np.zeros(478)])
+    lm[[33, 263], 0], lm[[33, 263], 1] = (0.44, 0.56), 0.45  # outer eye corners: inter-ocular distance 0.12
+    lm[1, :2] = (0.5, 0.52)
+    lm[:, 0] += dx
+    lm[:, 1] += dy
+    return FaceFrame(t, lm, None, {"jawOpen": mouth})
+
+
+def _face_run(motion, seconds=3.0, mirror=False, mouth=False):
+    from kineticcomputing.interface.face_input import FaceInput
+
+    inp, fx, dt, t = FaceInput(mirror=mirror), Flux(substrate="uniform"), 1 / 120, 0.0
+    peak, next_frame = np.zeros(3), 0.0
+    while t < seconds:
+        if t >= next_frame:
+            inp.push(_face(t, *motion(t), mouth=0.5 if mouth else 0.0))
+            next_frame += 1 / 30
+        fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if mouth else 1.0
+        fx.tick(inp.map, dt, inp.graph[1])
+        if abs(fx.p[1]) > abs(peak[1]):
+            peak = fx.p.copy()
+        t += dt
+    return inp, fx, peak
+
+
+def test_face_nod_makes_a_vertical_field_and_a_still_face_gives_none():
+    nod = lambda t: (0.04 * min(max(t - 1.0, 0.0), 0.3) / 0.3, 0.0)  # head drops in the image (y down) over 0.3 s from t = 1
+    inp, fx, peak = _face_run(nod, 1.8)
+    assert peak[1] < -1.0 and abs(peak[0]) < 0.1 * abs(peak[1])  # image-down is -y; vertical dominates
+    assert len(inp.graph[0]) == 23
+    _, fx2, peak2 = _face_run(lambda t: (0.0, 0.0))
+    assert np.allclose(peak2, 0) and np.allclose(fx2.grid, 0)
+    _, fx3, _ = _face_run(nod, 5.0)
+    assert np.linalg.norm(fx3.p) < 0.1  # the head stopped: the field fades
+
+
+def test_face_mouth_modulator_and_lost_face_and_reanchor():
+    nod = lambda t: (0.04 * min(max(t - 1.0, 0.0), 0.3) / 0.3, 0.0)
+    _, _, plain = _face_run(nod, 1.8)
+    _, _, wide = _face_run(nod, 1.8, mouth=True)
+    assert wide[1] < 1.5 * plain[1]  # an open mouth (0.5) triples kappa; saturation keeps it from a full 3x
+    from kineticcomputing.interface.face_input import FaceInput
+
+    inp = FaceInput()
+    inp.push(_face(0.0, mouth=0.5))
+    assert inp.mouth_open == 0.5
+    inp.push(_face(0.1, present=False))
+    assert inp.map.pose is None and inp.graph == (None, None)
+    inp.recalibrate()
+    inp.push(_face(0.2, dy=0.1))
+    assert np.allclose(inp.map.pose[0], [0, 0, 0], atol=1e-9)  # the first frame after C is the new rest
+
+
+def test_face_nodes_draw_in_dev_panel_and_graph_view():
+    from kineticcomputing.interface.devpanel import draw_dev
+    from kineticcomputing.interface.face_input import FaceInput
+    from kineticcomputing.interface.graphview import draw_flux, draw_graph
+
+    pg.init()
+    inp = FaceInput()
+    for k in range(3):
+        inp.push(_face(k / 30, dy=0.01 * k))
+    surf, font = pg.Surface((960, 720)), pg.font.Font(None, 18)
+    draw_dev(pg, surf, font, inp, np.zeros(3), 60.0)
+    draw_graph(pg, surf, inp, font)
+    draw_flux(pg, surf, inp, Flux(), font)

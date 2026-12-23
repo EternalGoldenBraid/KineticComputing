@@ -9,6 +9,7 @@ Mapper units to pixels is approximate for pose (shoulder width from the 2-D imag
 import numpy as np
 
 from .capture import BONES
+from .face_input import FaceNormaliser
 from .graph import HAND21, HandNormaliser
 from .pose_control import pseudo_image  # noqa: F401  (re-exported for callers)
 
@@ -30,7 +31,7 @@ class Geometry:
         self.mirror, self.origin, self.k = m.mirror, None, None
         xy = (getattr(inp, "graph", None) or (None, None))[0]
         norm = m.normalise_fn
-        if isinstance(norm, HandNormaliser):
+        if isinstance(norm, (HandNormaliser, FaceNormaliser)):
             if norm._rest is not None:
                 (ox, oy), size = norm._rest
                 self.origin = self._disp(np.array([ox / norm.aspect, oy]))
@@ -58,11 +59,12 @@ def draw_graph(pg, surf, inp, font):
         return
     pts = np.array([geo._disp(p) for p in xy])
     hand = len(xy) == HAND21.n
-    for a, b in (HAND21.edges if hand else BONES):
+    edges = getattr(inp, "edges", None) or (HAND21.edges if hand else BONES)
+    for a, b in edges:
         pg.draw.line(surf, C_EDGE, pts[a], pts[b], 1)
     for i, p in enumerate(pts):
         pg.draw.circle(surf, vis_colour(1.0 if vis is None else vis[i]), p, 4)
-    surf.blit(font.render(f"graph: {'hand21' if hand else 'pose33'}   node colour = visibility", True, (230, 230, 230)), (10, 8))
+    surf.blit(font.render(f"graph: {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   node colour = visibility", True, (230, 230, 230)), (10, 8))
 
 
 def draw_flux(pg, surf, inp, flux, font):

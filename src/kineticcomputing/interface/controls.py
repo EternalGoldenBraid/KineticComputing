@@ -17,7 +17,7 @@ HELP = [
               ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
     ("Flux", [(":set substrate spatial", "field over the cube (default); uniform = one force everywhere"), (":set slice x", "slice axis of the arrow field")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
-    ("Command line", [(":set gain 8", "set a parameter by name; :set kappa 8"), (":recal :reset :cue :pause", "same as the keys"),
+    ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :reset :cue :pause", "same as the keys"),
                       (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
@@ -84,6 +84,7 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
             recalibrate()  # the normaliser and velocity history live in the mirrored frame
 
         P.append(Param("mirror", lambda: m.mirror, set_mirror))
+        P.append(Param("mouth", lambda: state.get("mouth", False), lambda v: on_view("mouth", bool(v)), when=lambda: state.get("has_mouth", False)))  # mouth_open scales kappa (face input)
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:
         P.append(Param("graph", lambda: state["graph"], lambda v: on_view("graph", bool(v))))

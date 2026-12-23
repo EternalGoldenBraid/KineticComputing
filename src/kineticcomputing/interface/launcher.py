@@ -20,6 +20,8 @@ PRESETS = {
              "one hand on the webcam, overlay + graph, flux"),
     "pose": ({"pose_live": True, "overlay": True, "graph": True},
              "upper body on the webcam, overlay + graph, flux"),
+    "face": ({"face_live": True, "overlay": True, "graph": True},
+             "your face on the webcam: head motion and expression drive the flux"),
     "avatar": ({"pose_avatar": True, "graph": True, "overlay": True},
                "no camera: virtual body, W/S lift both hands, flux"),
     "replay": ({"pose_replay": "scripted"}, "no camera: the built-in scripted motion, flux"),

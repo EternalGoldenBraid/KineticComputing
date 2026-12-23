@@ -7,6 +7,8 @@ Units are shoulder widths. Drawn with pygame only.
 import numpy as np
 
 from .capture import BONES
+from .face_input import EDGES as FACE_EDGES
+from .face_input import N_FACE
 from .graph import HAND21
 
 UPPER = [(a, b) for a, b in BONES if max(a, b) <= 24]
@@ -33,7 +35,7 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
     if p is None:
         surf.blit(font.render("no pose", True, C_BAD), (ox + 40, oy + 22))
         return
-    for a, b in (HAND21.edges if len(p) == HAND21.n else UPPER):  # hand21 vs 33-node pose
+    for a, b in (HAND21.edges if len(p) == HAND21.n else FACE_EDGES if len(p) == N_FACE else UPPER):  # hand21, face or 33-node pose
         pg.draw.line(surf, C_BONE, pt(p[a]), pt(p[b]), 2)
 
 
