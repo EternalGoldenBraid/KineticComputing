@@ -64,5 +64,6 @@ Status lives on each page; the tree groups children by status. Finished packages
 | 7.12 (#17) | IMU wearables | Scope a wristband and glove as extra observations; test raw-IMU rate, latency and drift. | proposed | [7.12](/work-packages/wp7-12-imu-wearables) |
 | 7.13 (#18) | Whole-body motion-flux force | The mean velocity of all tracked nodes, integrated into a decaying momentum substrate, gives an intuitive lift-like control with no labels. Observable: sphere height vs hand height, lift decay time. | active (baseline) | [7.13](/work-packages/wp7-13-body-flux-force) |
 | 7.14 (#19) | Face mode | Head pose and face keypoints parametrise the control volume. Observable: time to cue and controllability vs hand; head-pose jitter at rest. | proposed | [7.14](/work-packages/wp7-14-face-mode) |
+| 7.15 (#20) | Multi-person as native state | A fixed-capacity node tensor with a presence mask and block-diagonal adjacency lets people enter and leave with no special-case code. Observable: field behaviour on entry and exit; slot swap rate. | proposed | [7.15](/work-packages/wp7-15-multi-person-state) |
 
 The vision constraint holds throughout: the computer presents the directional cue, the human invents the movement ([vision](/vision)). Learned intent is never claimed from synthetic data.
