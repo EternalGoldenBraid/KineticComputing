@@ -14,7 +14,7 @@ from . import theme as T
 
 SETTINGS = Path("data/kinetic_settings.json")
 OLD_SETTINGS = Path("data/sandbox_settings.json")  # read once if the new file does not exist yet
-SAVED = ("kappa", "tau_s", "sigma", "diffuse", "substrate", "mirror", "selection", "v_dead", "min_cutoff", "beta")
+SAVED = ("kappa", "tau_s", "sigma", "diffuse", "substrate", "mirror", "selection", "v_dead", "min_cutoff", "beta", "dynamics", "rho", "gamma_s", "k_s", "c")
 
 PRESETS = {
     "hand": ({"hand_live": True, "overlay": True, "graph": True},
@@ -69,12 +69,18 @@ def apply_saved(saved: dict, mapper, flux, explicit=()) -> None:
             else:
                 setattr(flux.vel_filter, k, float(v))
                 setattr(flux.node_filter, k, float(v))
+    if saved.get("dynamics") in ("first", "second"):
+        flux.dynamics = saved["dynamics"]
+    for k, lo, hi in (("rho", 0.0, 5.0), ("gamma_s", 0.05, 10.0), ("k_s", 0.0, 10.0), ("c", 0.0, 3.0)):
+        v = saved.get(k)
+        if isinstance(v, (int, float)) and lo <= v <= hi:
+            setattr(flux, k, float(v))
     if saved.get("substrate") in ("uniform", "spatial"):
         flux.substrate = saved["substrate"]
 
 
 def collect(mapper, flux) -> dict:
-    d = {k: getattr(flux, k) for k in ("kappa", "tau_s", "sigma", "diffuse", "substrate", "v_dead")}
+    d = {k: getattr(flux, k) for k in ("kappa", "tau_s", "sigma", "diffuse", "substrate", "v_dead", "dynamics", "rho", "gamma_s", "k_s", "c")}
     d.update(min_cutoff=flux.node_filter.min_cutoff, beta=flux.node_filter.beta)
     if mapper is not None:
         d["mirror"] = mapper.mirror

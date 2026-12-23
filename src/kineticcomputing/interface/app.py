@@ -225,7 +225,8 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None):
                         pg.draw.line(surf, C_FIELD, a, b, 2)
                         pg.draw.circle(surf, C_FIELD, b, 2)
         else:
-            draw_slice(pg, surf, cam, fn, spatial["axis"], sphere.r[spatial["axis"]], spatial["f_ref"], spatial["n"], spatial["font"])
+            draw_slice(pg, surf, cam, fn, spatial["axis"], sphere.r[spatial["axis"]], spatial["f_ref"], spatial["n"], spatial["font"],
+                       **{k: spatial[k] for k in ("efn", "e_ref", "kind") if k in spatial})
     # target: ring plus a drop line to the floor
     tp, ts, _ = cam.project(trial.target)
     pg.draw.line(surf, T.BARK, tp, cam.project([trial.target[0], -1, trial.target[2]])[0], 1)
@@ -317,6 +318,8 @@ def run(args):
     explicit = getattr(args, "explicit", ())
     saved = {} if args.headless else launcher.load()
     launcher.apply_saved(saved, getattr(inp, "map", None), fx, explicit)
+    if args.dynamics:
+        fx.dynamics = args.dynamics
     sel = SelectState()
     if (d := saved.get("selection")) and not args.select:
         sel.load(d)
@@ -476,6 +479,8 @@ def run(args):
             sp = None
             if fx.substrate == "spatial":
                 sp = {"axis": AXES.index(fx.slice), "f_ref": max(fx.kappa * fx.tau_s * 0.5, 1e-6), "n": fx.n, "font": font}
+                if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
+                    sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, getattr(inp, "status", ""), backdrop, rect,
              title_font, extra, viz)
@@ -542,6 +547,7 @@ def main(argv=None):
                     "holds: right left up down away toward lost; taps: reset recal cue)")
     ap.add_argument("--slots", type=int, default=2, choices=range(1, 5), metavar="S", help="people (--pose-live) or hands (--hand-live) tracked at once, 1 to 4; "
                     "all feed the one shared field (1 keeps the single-person input)")
+    ap.add_argument("--dynamics", choices=("first", "second"), default=None, help="substrate law: first = decaying field, second = medium with inertia (default, remembered)")
     ap.add_argument("--jitter", type=float, default=0.0, help="--people-demo: Gaussian detector noise in metres on every node (0.002 is a steady webcam); for calibration demos")
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")

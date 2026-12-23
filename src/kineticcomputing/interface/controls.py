@@ -30,7 +30,12 @@ HELP = [
 # help, `:help <param>` and the docs generator (param_clips).
 PARAM_DOC = {
     "kappa": ("force per s", "how hard a gesture pushes: larger = stronger force from the same motion"),
-    "tau_s": ("s", "how long the field remembers a gesture: larger = longer glide"),
+    "tau_s": ("s", "first-order law only: how long the field remembers a gesture; larger = longer glide"),
+    "dynamics": ("choice", "first: the field follows the drive and forgets in tau_s; second: a medium with inertia, so repeated gestures build up"),
+    "rho": ("s", "inertia of the medium: larger = slower to start and to stop, repeated swipes accumulate more; 0 is the first-order law"),
+    "gamma_s": ("1/s", "damping of the medium: momentum dies out in rho / gamma_s seconds; a steady drive moves the field at kappa / gamma_s"),
+    "k_s": ("1/s", "restoring pull toward zero: 0 = free momentum, the field may drift on; larger = it relaxes back sooner and builds up less"),
+    "c": ("half-sides/s", "wave speed: how fast a push spreads through the cube as a wave; 0 = no propagation"),
     "substrate": ("choice", "uniform: one force everywhere from the mean motion; spatial: each node pushes near itself"),
     "sigma": ("cube half-sides", "how far a node's push spreads: larger = broader, softer field"),
     "diffuse": ("1/s", "how fast the field smooths out: larger = blurrier field"),
@@ -109,8 +114,14 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
         if flux is not None:
             fx = flux
             spatial = lambda: fx.substrate == "spatial"
+            second = lambda: fx.dynamics == "second" and fx.rho > 0
             P += [Param("kappa", lambda: fx.kappa, lambda v: setattr(fx, "kappa", v), 0.5, 0.0, 50.0),
-                  Param("tau_s", lambda: fx.tau_s, lambda v: setattr(fx, "tau_s", max(v, 0.05)), 0.1, 0.05, 5.0),
+                  Param("tau_s", lambda: fx.tau_s, lambda v: setattr(fx, "tau_s", max(v, 0.05)), 0.1, 0.05, 5.0, when=lambda: not second()),
+                  Param("dynamics", lambda: fx.dynamics, lambda v: setattr(fx, "dynamics", v), choices=("first", "second")),
+                  Param("rho", lambda: fx.rho, lambda v: setattr(fx, "rho", max(v, 0.0)), 0.1, 0.0, 5.0, when=second),
+                  Param("gamma_s", lambda: fx.gamma_s, lambda v: setattr(fx, "gamma_s", max(v, 0.05)), 0.1, 0.05, 10.0, when=second),
+                  Param("k_s", lambda: fx.k_s, lambda v: setattr(fx, "k_s", max(v, 0.0)), 0.1, 0.0, 10.0, when=second),
+                  Param("c", lambda: fx.c, lambda v: setattr(fx, "c", max(v, 0.0)), 0.1, 0.0, 3.0, when=lambda: second() and spatial()),
                   Param("substrate", lambda: fx.substrate, lambda v: setattr(fx, "substrate", v), choices=("uniform", "spatial")),
                   Param("v_dead", lambda: fx.v_dead, lambda v: setattr(fx, "v_dead", min(max(v, 0.0), 0.8 * fx.v_full)), 0.005, 0.0, 0.3),
                   Param("min_cutoff", lambda: fx.node_filter.min_cutoff, lambda v: [setattr(f, "min_cutoff", max(v, 0.2)) for f in (fx.vel_filter, fx.node_filter)], 0.25, 0.2, 10.0),

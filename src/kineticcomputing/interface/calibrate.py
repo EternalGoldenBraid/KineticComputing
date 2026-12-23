@@ -77,7 +77,8 @@ def cutoff_for(sigma_v: float, dt: float, target: float = TARGET) -> float:
 
 def _new_flux(base: Flux, v_dead: float, min_cutoff: float, beta: float) -> Flux:
     f = Flux(kappa=base.kappa, tau_s=base.tau_s, v_dead=v_dead, v_full=base.v_full, sigma=base.sigma, diffuse=base.diffuse,
-             inject=base.inject, substrate=base.substrate, reach=base.reach)
+             inject=base.inject, substrate=base.substrate, reach=base.reach, dynamics=base.dynamics, rho=base.rho,
+             gamma_s=base.gamma_s, k_s=base.k_s, c=base.c)
     for flt, ref in ((f.vel_filter, base.vel_filter), (f.node_filter, base.node_filter)):
         flt.min_cutoff, flt.beta, flt.d_cutoff = min_cutoff, beta, ref.d_cutoff
     return f

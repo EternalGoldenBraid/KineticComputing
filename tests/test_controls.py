@@ -241,7 +241,7 @@ def _flux_run(script, seconds, substrate="uniform"):
 
     pg.init()
     inp = AvatarInput(pg, mirror_default(), script=Script(script))
-    c = Flux(substrate=substrate)
+    c = Flux(substrate=substrate, dynamics="first")
     dt, t, out = 1 / 120, 0.0, []
     while t < seconds:
         u = inp.sample(None, None, t)
@@ -293,7 +293,11 @@ def test_flux_params_follow_the_substrate(setup):
     c = Flux()
     p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, flux=c), {})
     names = lambda: [x.name for x in p.shown]
-    assert {"kappa", "tau_s", "substrate", "sigma", "diffuse", "slice"} <= set(names())
+    assert {"kappa", "dynamics", "rho", "gamma_s", "k_s", "c", "substrate", "sigma", "diffuse", "slice"} <= set(names())
+    assert "tau_s" not in names()
+    p.cmd = "set dynamics first"
+    p.handle(pg, key(pg.K_RETURN, "\r"))
+    assert "tau_s" in names() and "rho" not in names()
     assert not {"gain", "dead", "full", "tau", "mode", "k"} & set(names())
     p.cmd = "set substrate uniform"
     p.handle(pg, key(pg.K_RETURN, "\r"))
@@ -356,7 +360,7 @@ def _face(t, dy=0.0, dx=0.0, mouth=0.0, present=True):
 def _face_run(motion, seconds=3.0, mirror=False, mouth=False):
     from kineticcomputing.interface.face_input import FaceInput
 
-    inp, fx, dt, t = FaceInput(mirror=mirror), Flux(substrate="uniform"), 1 / 120, 0.0
+    inp, fx, dt, t = FaceInput(mirror=mirror), Flux(substrate="uniform", dynamics="first"), 1 / 120, 0.0
     peak, next_frame = np.zeros(3), 0.0
     while t < seconds:
         if t >= next_frame:

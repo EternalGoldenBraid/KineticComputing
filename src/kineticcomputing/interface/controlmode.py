@@ -32,10 +32,17 @@ class Flux:
     diffuse: float = 0.3  # per-second mixing of each cell with its neighbours
     reach: float = 0.9  # cube half-side reached by one shoulder-width-normalised unit of `full`
     gain_mod: float = 1.0  # runtime multiplier of kappa (the optional mouth modulator)
+    dynamics: str = "second"  # "first": F' = -F/tau_s + kappa drive; "second": a damped wave medium with inertia (WP7.13 stage 3)
+    rho: float = 0.5  # inertia (s): rho F'' + gamma_s F' + k_s F = c^2 lap F + kappa drive; 0 is the first-order law
+    gamma_s: float = 1.0  # damping; momentum decays at gamma_s / rho and a steady drive gives F' = kappa drive / gamma_s
+    k_s: float = 0.6  # restoring rate (1/s): 0 = free momentum, the field may drift; first order uses 1 / tau_s
+    c: float = 0.4  # wave speed, cube half-sides per second: 0 = no propagation
     inject: float = 0.15  # spatial injection per node, relative to the uniform drive (about 8 arm nodes act together)
     n: int = GRID
     grid: np.ndarray = field(default_factory=lambda: np.zeros((GRID, GRID, GRID, 3)))
     drive: np.ndarray = field(default_factory=lambda: np.zeros((GRID, GRID, GRID, 3)))
+    mom: np.ndarray = field(default_factory=lambda: np.zeros((GRID, GRID, GRID, 3)))  # P = dF/dt of the grid (second order)
+    pmom: np.ndarray = field(default_factory=lambda: np.zeros(3))  # dp/dt of the uniform substrate
     nodes: np.ndarray | None = None  # node positions in the cube, (S, N, 3), for the view
     nodes_ok: np.ndarray | None = None  # (S, N): which of them carry a measurement
     felt: np.ndarray = field(default_factory=lambda: np.zeros(3))  # force the sphere feels now
@@ -96,18 +103,65 @@ class Flux:
             self.drive[:] = (self.inject * np.einsum("ng,nc->gc", K, shaped[act])).reshape(self.drive.shape)
 
     def step(self, dt: float) -> None:
-        """Advance the substrate by dt under the current drive (exact for constant drive over dt)."""
+        """Advance the substrate by dt under the current drive."""
+        if self.dynamics == "second" and self.rho > 0:
+            self._step2(dt)
+        else:
+            self._step1(dt)
+
+    def _step1(self, dt: float) -> None:
+        """First order, exact for constant drive over dt."""
         a = np.exp(-dt / self.tau_s)
         kt = self.kappa * self.gain_mod * self.tau_s * (1.0 - a)
         self.p = self.p * a + kt * self.shape(self.v_mean)
         self.grid = self.grid * a + kt * self.drive
-        if self.diffuse > 0:
-            q = np.pad(self.grid, ((1, 1), (1, 1), (1, 1), (0, 0)), mode="edge")
-            nb = (q[:-2, 1:-1, 1:-1] + q[2:, 1:-1, 1:-1] + q[1:-1, :-2, 1:-1] + q[1:-1, 2:, 1:-1] + q[1:-1, 1:-1, :-2] + q[1:-1, 1:-1, 2:]) / 6.0
-            self.grid = self.grid + min(self.diffuse * dt, 0.2) * (nb - self.grid)
+        self._diffuse(dt)
+        self.mom[:] = 0.0
+        self.pmom[:] = 0.0
 
-    def sample(self, r) -> np.ndarray:
-        """Trilinear sample of the spatial field at cube position r (clamped to the cube)."""
+    def _diffuse(self, dt: float) -> None:
+        if self.diffuse > 0:
+            self.grid = self.grid + min(self.diffuse * dt, 0.2) * (self._nbrs(self.grid) - self.grid)
+
+    @staticmethod
+    def _nbrs(g: np.ndarray) -> np.ndarray:
+        q = np.pad(g, ((1, 1), (1, 1), (1, 1), (0, 0)), mode="edge")
+        return (q[:-2, 1:-1, 1:-1] + q[2:, 1:-1, 1:-1] + q[1:-1, :-2, 1:-1] + q[1:-1, 2:, 1:-1] + q[1:-1, 1:-1, :-2] + q[1:-1, 1:-1, 2:]) / 6.0
+
+    def substeps(self, dt: float) -> int:
+        """Substeps so that dt_sub^2 K <= 2 (rho + gamma dt_sub) for the stiffest mode K = k_s + 12 c^2 / dx^2 (CFL-type bound)."""
+        K = self.k_s + 12.0 * self.c**2 / (2.0 / (self.n - 1)) ** 2
+        n = 1
+        while n < 64 and (dt / n) ** 2 * K > 2.0 * (self.rho + self.gamma_s * dt / n):
+            n *= 2
+        return n
+
+    def _step2(self, dt: float) -> None:
+        """Semi-implicit (damping and forcing implicit in P, then F += dt P) damped wave medium, on the grid and the uniform p."""
+        n = self.substeps(dt)
+        h = dt / n
+        den = self.rho + self.gamma_s * h
+        dx2 = (2.0 / (self.n - 1)) ** 2
+        kap = self.kappa * self.gain_mod
+        pdrive = kap * self.shape(self.v_mean)
+        for _ in range(n):
+            lap = (self._nbrs(self.grid) - self.grid) * (6.0 / dx2)
+            force = kap * self.drive - self.k_s * self.grid + self.c**2 * lap
+            self.mom = (self.rho * self.mom + h * force) / den
+            self.grid = self.grid + h * self.mom
+            self.pmom = (self.rho * self.pmom + h * (pdrive - self.k_s * self.p)) / den
+            self.p = self.p + h * self.pmom
+        self._diffuse(dt)
+
+    def energy_parts(self) -> tuple[float, float]:
+        """Mean kinetic 0.5 rho |P|^2 and restoring 0.5 k_s |F|^2 energy densities of the grid (the first order law has only the second)."""
+        kin = 0.5 * self.rho * float(np.mean(np.sum(self.mom**2, -1))) if self.dynamics == "second" else 0.0
+        k = self.k_s if self.dynamics == "second" and self.rho > 0 else 1.0 / self.tau_s
+        return kin, 0.5 * k * float(np.mean(np.sum(self.grid**2, -1)))
+
+    def sample(self, r, grid=None) -> np.ndarray:
+        """Trilinear sample of the spatial field (or of `grid`) at cube position r (clamped to the cube)."""
+        grid = self.grid if grid is None else grid
         u = (np.clip(np.asarray(r, float), -1.0, 1.0) + 1.0) * 0.5 * (self.n - 1)
         i0 = np.minimum(u.astype(int), self.n - 2)
         f = u - i0
@@ -116,8 +170,15 @@ class Flux:
             for dy in (0, 1):
                 for dz in (0, 1):
                     w = (f[0] if dx else 1 - f[0]) * (f[1] if dy else 1 - f[1]) * (f[2] if dz else 1 - f[2])
-                    out += w * self.grid[i0[0] + dx, i0[1] + dy, i0[2] + dz]
+                    out += w * grid[i0[0] + dx, i0[1] + dy, i0[2] + dz]
         return out
+
+    def energy_at(self, r) -> float:
+        """Energy density at r: 0.5 rho |P|^2 + 0.5 k_s |F|^2 (second order), 0.5 |F|^2 otherwise."""
+        F = self.sample(r)
+        if self.dynamics == "second" and self.rho > 0:
+            return 0.5 * self.rho * float(np.sum(self.sample(r, self.mom) ** 2)) + 0.5 * self.k_s * float(F @ F)
+        return 0.5 * float(F @ F)
 
     def force(self, r) -> np.ndarray:
         return self.sample(r) if self.substrate == "spatial" else self.p.copy()

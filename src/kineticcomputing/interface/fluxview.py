@@ -24,18 +24,18 @@ def slice_points(axis: int, level: float, a: np.ndarray, b: np.ndarray) -> np.nd
     return P
 
 
-def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells: int, font, arrows: int = 9, legend: bool = True):
+def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells: int, font, arrows: int = 9, legend: bool = True, efn=None, e_ref=None, kind: str = "0.5|F|^2 (flux has no potential)"):
     """Heatmap (cells at the substrate's own resolution) under a dense arrow field; `f_ref` is the |F| that maps to the top colour."""
     half = 1.0 / (n_cells - 1)
     g = np.linspace(-1.0, 1.0, n_cells)
     layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
-    e_ref = 0.5 * f_ref**2
+    e_ref = 0.5 * f_ref**2 if e_ref is None else e_ref
     centres = slice_points(axis, level, g, g)
     i, j = [k for k in range(3) if k != axis]
     for u in range(n_cells):
         for v in range(n_cells):
             F = fn(centres[u, v])
-            e = 0.5 * float(F @ F)
+            e = efn(centres[u, v]) if efn is not None else 0.5 * float(F @ F)
             if e < 1e-4 * e_ref:
                 continue
             corners = []
@@ -59,7 +59,7 @@ def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells
         pg.draw.circle(surf, col, b, 3)
     if not legend:
         return
-    lines = ("heat: energy density 0.5|F|^2 (flux has no potential)", "arrows: F, colour |F|", f"slice {AXES[axis]} = {level:+.2f} through the sphere")
+    lines = (f"heat: energy density {kind}", "arrows: F, colour |F|", f"slice {AXES[axis]} = {level:+.2f} through the sphere")
     lh = font.get_linesize() + 1
     w = max(font.size(t)[0] for t in lines) + 86
     x, y = 8, surf.get_height() - lh * len(lines) - 10

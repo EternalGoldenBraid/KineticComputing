@@ -101,6 +101,9 @@ def draw_flux(pg, surf, inp, flux, font):
         pg.draw.line(surf, col, o, tip, 4)
         pg.draw.circle(surf, col, tip, 6)
         texts.append((name, f"{vec[0]:+.2f} {vec[1]:+.2f} {vec[2]:+.2f}", col))
+    if flux.substrate == "spatial":
+        kin, pot = flux.energy_parts()
+        texts.append(("energy", f"K {kin:.2f}  U {pot:.2f}", T.DIM))
     vx = 10 + font.size("F at sphere")[0] + 14
     T.backing(pg, surf, pg.Rect(4, y - 4, vx - 4 + max(font.size(v)[0] for _, v, _ in texts) + 10, lh * len(texts) + 6))
     for k, (name, val, col) in enumerate(texts):
