@@ -28,3 +28,7 @@ Issue [#19](https://github.com/EternalGoldenBraid/KineticComputing/issues/19). P
 - Combining face with hand or body (two inputs at once) needs the multi-input design; not scoped here.
 
 **Observable.** Time to reach a cue and perceived controllability with head pose versus hand, same cues; jitter of head-pose output at rest.
+
+## Progress
+
+- 2026-12-23 (hand-pose-research): adapter `interface/face.py` (`MediaPipeFace.detect(bgr, t) -> FaceFrame`: 478 landmarks, head transform, yaw/pitch/roll, named keypoints, blendshapes, latency) and `interface/face_bench.py` (record/analyse jitter at rest). Unit-tested on synthetic data; the model loads and runs on a blank frame. No live measurement yet (hypothesis). Model: `data/models/face_landmarker.task` (gitignored; URL in the `face.py` docstring). Recording: `uv run python -m kineticcomputing.interface.face_bench record --out data/face/run1.jsonl`, then `analyse data/face/run1.jsonl`.

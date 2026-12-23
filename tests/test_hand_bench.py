@@ -70,3 +70,40 @@ def test_multi_hand_handedness_and_identity():
     c = det.frames_from_result(0.06, _res([("Right", 0.7, 0.9)]))
     assert [f.track_id for f in c] == [1]
     assert len(det.frames_from_result(0.09, _res([]))) == 0
+
+
+def test_face_adapter_and_bench(tmp_path):
+    import json
+    from types import SimpleNamespace as N
+
+    from kineticcomputing.interface import face, face_bench
+
+    def rot(yaw, pitch, roll):
+        a, b, c = np.radians([yaw, pitch, roll])
+        ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        rx = np.array([[1, 0, 0], [0, np.cos(b), -np.sin(b)], [0, np.sin(b), np.cos(b)]])
+        rz = np.array([[np.cos(c), -np.sin(c), 0], [np.sin(c), np.cos(c), 0], [0, 0, 1]])
+        m = np.eye(4)
+        m[:3, :3] = 3.0 * ry @ rx @ rz  # scaled, as MediaPipe's matrix can be
+        return m
+
+    assert np.allclose(face.yaw_pitch_roll(rot(20, 0, 0)), (20, 0, 0), atol=1e-6)
+    assert np.allclose(face.yaw_pitch_roll(rot(0, -15, 0)), (0, -15, 0), atol=1e-6)
+    assert np.allclose(face.yaw_pitch_roll(rot(0, 0, 10)), (0, 0, 10), atol=1e-6)
+
+    pt = lambda i: N(x=i / 1000, y=0.5, z=0.0)
+    res = N(face_landmarks=[[pt(i) for i in range(face.N_FACE)]], facial_transformation_matrixes=[rot(10, 0, 0)],
+            face_blendshapes=[[N(category_name="jawOpen", score=0.7), N(category_name="browInnerUp", score=0.3)]])
+    ff = face.face_from_result(1.0, res, 5.0)
+    assert ff.lm.shape == (478, 3) and ff.keypoint("nose_tip")[0] == 0.001
+    assert set(ff.keypoints) == set(face.KEYPOINTS) and ff.mouth_open == 0.7 and abs(ff.brow_up - 0.1) < 1e-9
+    assert not face.face_from_result(1.0, N(face_landmarks=[])).present
+
+    rng = np.random.default_rng(0)
+    p = tmp_path / "f.jsonl"
+    rows = [{"phase": "still", "t": 0.03 * k, "latency_ms": 5.0, "nose": [0.5 + 0.002 * rng.standard_normal(), 0.5],
+             "yaw": 0.3 * rng.standard_normal(), "pitch": 0.0, "roll": 0.0} for k in range(200)]
+    p.write_text(json.dumps({"width_px": 640}) + "\n" + "\n".join(json.dumps(r) for r in rows) + "\n")
+    r = face_bench.analyse(p)["results"]
+    assert 0.5 < r["nose|none"]["jitter_std"] < 2.5 and r["yaw|none"]["jitter_std"] > r["yaw|OneEuro(1,3)"]["jitter_std"] * 0
+    assert r["nose|OneEuro(1,3)"]["jitter_rms"] < r["nose|none"]["jitter_rms"]
