@@ -16,7 +16,7 @@ import numpy as np
 
 from .graph import MP_POSE33, HandNormaliser, Subgraph
 from .slotstate import SlotState
-from .slots import SlotAssigner, SlotUpdate, fill_slots
+from .slots import SlotAssigner, fill_slots
 
 SHOULDERS = MP_POSE33.idx("left_shoulder", "right_shoulder")
 PEOPLE = Subgraph("people", MP_POSE33, tuple(range(MP_POSE33.n)), SHOULDERS, SHOULDERS)
@@ -61,19 +61,9 @@ class MultiTracker:
     def _anchor(self, d: Det) -> np.ndarray:
         return d.img[list(SHOULDERS)].mean(axis=0) if self.kind == "pose" else d.img[0]
 
-    def _assign(self, t: float, dets: list[Det]):
-        if dets:
-            return self.assigner.assign(t, [self._anchor(d) for d in dets], [d.label for d in dets])
-        # SlotAssigner.assign cannot reshape an empty anchor list (slots.py, not mine): expire timed-out slots here
-        a = self.assigner
-        freed = {s for s, tr in a._tr.items() if t - tr["t"] > a.timeout}
-        for s in freed:
-            del a._tr[s]
-        return SlotUpdate([], set(), freed)
-
     def update(self, t: float, dets: list[Det]) -> SlotState:
         S, st = self.capacity, self.state
-        upd = self._assign(t, dets)
+        upd = self.assigner.assign(t, [self._anchor(d) for d in dets], [d.label for d in dets])
         if self.kind == "pose":
             Xw, m = fill_slots(S, self.n, upd, [d.lm for d in dets], [d.vis for d in dets])
             X, m = PEOPLE.normalise_slots(Xw, m)

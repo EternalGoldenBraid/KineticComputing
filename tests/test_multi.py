@@ -116,3 +116,13 @@ def test_hand_slots_use_their_own_normaliser():
     tr.update(0.1, [d(0.3, "Left"), d(0.75, "Right")])
     X = tr.state.X
     assert tr.state.count == "2/2" and np.allclose(X[0], X[0] * 0 + X[0]) and abs(X[0, 0, 0]) < 1e-9 and X[1, 0, 0] > 0.0
+
+
+def test_empty_frames_free_slots_after_timeout():
+    tr = MultiTracker("pose", 2, mirror=False)
+    av = _avatar()
+    tr.update(0.0, [_det(av, 0.5)])
+    assert tr.state.count == "1/2"
+    tr.update(0.2, [])
+    tr.update(1.0, [])
+    assert tr.state.count == "0/2" and not tr.assigner.occupied
