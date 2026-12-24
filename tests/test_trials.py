@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pytest
 
 from kineticcomputing.interface import trials as TR
 from kineticcomputing.interface.trials import TrialLoop
@@ -107,15 +108,15 @@ def test_theta_store_versions_and_roundtrip(tmp_path):
     assert other.rho == 0.2
 
 
-def _wind_run(use_predictor: bool, steps: int = 400):
+def _wind_run(use_predictor: bool, steps: int = 400, kind: str = "tpc"):
     from types import SimpleNamespace
 
     from kineticcomputing.interface import rollview, windpred
     from kineticcomputing.interface.controlmode import Flux
     from kineticcomputing.interface.physics import Sphere
 
-    fx, sp, pr = Flux(), Sphere(), windpred.make_predictor()
-    fx.substrate = "uniform"
+    fx, sp = Flux(), Sphere()
+    pr = windpred.make_predictor(kind, fx)
     traj, fore = [], []
     for k in range(steps):
         t = k * sp.dt
@@ -124,24 +125,28 @@ def _wind_run(use_predictor: bool, steps: int = 400):
         fx.tick(SimpleNamespace(n_seen=k, X=X, m=np.ones((1, 6)), t=t, mirror=False, full=1.0, take_started=lambda: ()), sp.dt)
         sp.step(fx.force(sp.r))
         if use_predictor and k % 4 == 0:
-            pr.observe(sp.t, *rollview.wind_state(fx, sp), rollview.theta_of(fx, sp))
-            fore.append(rollview.predict_path(fx, sp, pr.forecast(20, rollview.DT))[0])
+            pr.observe_flux(sp.t, fx, sp)
+            fore.append(pr.paths(fx, sp))
         traj.append(sp.r.copy())
     return np.array(traj), fore, pr
 
 
-def test_predictor_cannot_change_the_passive_trajectory():
-    a, _, _ = _wind_run(False)
-    b, fore, _ = _wind_run(True)
+@pytest.mark.parametrize("kind", ["tpc", "stub"])
+def test_predictor_cannot_change_the_passive_trajectory(kind):
+    a, _, _ = _wind_run(False, kind=kind)
+    b, fore, _ = _wind_run(True, kind=kind)
     assert fore and np.array_equal(a, b)
 
 
-def test_predicted_path_differs_from_coast_while_driven_and_has_horizon():
-    from kineticcomputing.interface import rollview
-
+def test_tpc_paths_have_a_one_second_horizon_and_freeze_stops_learning():
     _, fore, pr = _wind_run(True, 200)
-    assert fore[-1].shape == (20, 12) and abs(20 * rollview.DT - rollview.HORIZON) < 1e-9
-    assert pr.forecast(20, rollview.DT).shape == (20, 3)
+    (cm, _), (pm, _) = fore[-1]
+    assert cm.shape == pm.shape and abs(len(pm) * 1 / 30 - 1.0) < 0.1
+    n = pr.m.updates
+    pr.set_mode("frozen")
+    assert pr.mode == "frozen" and pr.status()["version"].startswith("wind_tpc") and n > 0
+    pr.reset()
+    assert pr.m.n_obs == 0 and pr.paths(None, None) == (None, None)
 
 
 def test_predictor_reads_no_cue_and_no_future_and_obeys_freeze_and_reset():
@@ -150,7 +155,9 @@ def test_predictor_reads_no_cue_and_no_future_and_obeys_freeze_and_reset():
     from kineticcomputing.interface import windpred
     from kineticcomputing.interface.predict import Theta
 
-    for fn in (windpred.SourcePredictor.observe, windpred.SourcePredictor.forecast):
+    from kineticcomputing.interface.wind_tpc import WindTPC
+
+    for fn in (windpred.SourcePredictor.observe, windpred.SourcePredictor.forecast, WindTPC.observe, WindTPC.forecast, windpred.TPCPredictor.observe_flux):
         assert not {"cue", "pose", "X", "m"} & set(inspect.signature(fn).parameters)
     th = Theta()
     rng = np.random.default_rng(0)

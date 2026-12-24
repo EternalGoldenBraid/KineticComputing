@@ -56,13 +56,15 @@ def _ellipse(cam, mean, cov, nsig=2.0, n=24):
 def draw_rollout(pg, surf, cam, means, covs, colour, every: int = 5, label=None, font=None) -> None:
     out = np.flatnonzero((np.abs(means[:, 0:3]) > 1.0).any(axis=1))  # the model has no walls: draw only the part inside the cube
     if len(out):
-        means, covs = means[: out[0]], covs[: out[0]]
+        means, covs = means[: out[0]], None if covs is None else covs[: out[0]]
     if len(means) < 2:
         return
     pts = [cam.project(m[0:3])[0] for m in means]
     layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
     n = len(means)
     for k in range(every - 1, n, every):
+        if covs is None:
+            break
         poly = _ellipse(cam, means[k, 0:3], covs[k, 0:3, 0:3])
         fade = 1.0 - 0.6 * k / n
         pg.draw.polygon(layer, (*colour, int(110 * fade)), poly)

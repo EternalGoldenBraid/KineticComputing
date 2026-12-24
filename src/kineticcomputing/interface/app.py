@@ -360,7 +360,7 @@ def run(args):
     fb = Feedback()
     from . import rollview, windpred
 
-    predictor = windpred.make_predictor()
+    predictor = windpred.make_predictor(args.predictor, fx)
     wlog = windpred.PredictionLog(Path("data/wind") / f"{args.wind_log}.jsonl") if args.wind_log else None
 
     pred, frame_no, nodes = None, 0, None
@@ -473,7 +473,7 @@ def run(args):
             predictor.reset()
         elif what in ("on", "off", "freeze"):
             view["learn"] = {"on": "on", "off": "off", "freeze": "frozen"}[what]
-            predictor.mode = "frozen" if what == "freeze" else "learn"
+            predictor.set_mode("frozen" if what == "freeze" else "learn")
         else:
             return f"usage: learn on|off|freeze|reset   ({view['learn']}, a = {predictor.a:.3f})"
         return f"learn {view['learn']}, a = {predictor.a:.3f}"
@@ -611,14 +611,15 @@ def run(args):
             dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
             extra = dots
         if has_map and not paused and view["learn"] != "off":
-            predictor.observe(sphere.t, *rollview.wind_state(fx, sphere), rollview.theta_of(fx, sphere))
+            predictor.observe_flux(sphere.t, fx, sphere)
         if has_map and (view["predict"] != "off" or wlog is not None) and (frame_no % 3 == 0 or pred is None):
-            coast = rollview.predict_path(fx, sphere)
-            live = predictor.forecast(len(coast[0]), rollview.DT) if view["learn"] != "off" else None
-            pred = (coast, rollview.predict_path(fx, sphere, live) if live is not None else None)
-            if wlog is not None and not paused:
-                wlog.write(sphere.t, *rollview.wind_state(fx, sphere), sphere.r, sphere.v, None if pred[1] is None else pred[1][0][:, 0:3],
-                           coast[0][:, 0:3], rollview.DT, predictor.status() if view["learn"] != "off" else {"update": "off"})
+            coast, live = predictor.paths(fx, sphere)
+            if view["learn"] == "off":
+                live = None
+            pred = (coast, live) if coast is not None else None
+            if wlog is not None and not paused and pred is not None:
+                wlog.write(sphere.t, *rollview.wind_state(fx, sphere), sphere.r, sphere.v, None if live is None else live[0][:, 0:3],
+                           coast[0][:, 0:3], predictor.m.dt if predictor.kind == "tpc" else rollview.DT, predictor.status() if view["learn"] != "off" else {"update": "off"})
         if has_map and view["predict"] != "off" and pred is not None:
             (cm, cc), live = pred
             lab = f"{rollview.HORIZON:.1f} s"
@@ -639,7 +640,7 @@ def run(args):
                 if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
-        status = (f"learn {view['learn']} a={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
+        status = (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop)
         if calib.active:
@@ -723,6 +724,7 @@ def main(argv=None):
     ap.add_argument("--trial-name", default="", help="name part of the trial log file data/trials/<date>-<name>.jsonl (default: the preset)")
     ap.add_argument("--replay-trials", default="", metavar="FILE", help="play a trial log (data/trials/*.jsonl) back in the viewer: logged sphere, cue and nodes")
     ap.add_argument("--predict", choices=("off", "on", "coast", "both"), default="off", help="draw the predicted-motion path (amber) and the coast reference (sage); key O cycles")
+    ap.add_argument("--predictor", choices=("tpc", "stub"), default="tpc", help="wind predictor: tpc = WindTPC (Cairn), stub = one-source AR(1) fallback")
     ap.add_argument("--wind-log", default="", metavar="NAME", help="stream wind state, forecasts and the model status to data/wind/NAME.jsonl (needs a flux input)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
