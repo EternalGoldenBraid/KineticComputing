@@ -75,6 +75,51 @@ The hand-scale proxy (wrist to middle knuckle, image units) has a still-hand noi
 
 Candidate list and sources: [WP7.6](/work-packages/wp7-6-hand-pose-benchmark). The desk ranking was MediaPipe HandLandmarker, then RTMPose-hand, then WiLoR. RTMPose-hand was measured once (run 1, 5 fps) and was less steady and five times slower than MediaPipe on CPU; WiLoR was not measured. The ranking is hypothesis-level.
 
+## 2026-12-24: inference cost and camera rate, dark room, no subject (measured)
+
+Question (from the app's ~9 fps live): is pose inference the bottleneck? Answer: no. Setup: laptop CPU (Intel Core Ultra 5 225U, 14 logical cores), MediaPipe 1.5.0 Tasks, OpenCV 5.1.0, load average 2.7 at the start. Frames were read into RAM and never saved or viewed; every configuration ran on the same 160 frames (first 10 discarded, n = 150 per row). **The room was too dark for RGB detection: frame mean 25 of 255 (std 7), and the hand, face and pose models each detected 0 % of frames.** So these timings are the no-subject case. Hypothesis: that is the slowest path (the detector runs on every frame), and a locked hand is cheaper; it needs the with-subject run (pending, needs light on the user and the app closed).
+
+**Camera read, not the bottleneck (measured, 90 reads each).** RGB delivers 30.0 fps at 640x480 (default YUYV and MJPG) and at 1280x720 MJPG (read 33.3 ms, p95 36 to 37 ms); IR (grey) 19.8 fps (50.5 ms, p95 52 ms).
+
+**Per-frame inference, mean ± SD ms (n = 150), including colour conversion and result unpacking:**
+
+| Configuration | ms | p95 |
+|---|---|---|
+| pose lite, VIDEO, 640x480 | 11.8 ± 3.3 | 19.1 |
+| pose full, VIDEO, 640x480 | 12.6 ± 4.0 | 22.7 |
+| hand, VIDEO, 640x480 | 12.5 ± 4.3 | 20.9 |
+| face, VIDEO, 640x480 | 6.9 ± 3.6 | 12.4 |
+| face + blendshapes + matrix | 8.0 ± 3.9 | 13.6 |
+| hand, IMAGE mode (no tracking) | 12.2 ± 4.0 | 21.2 |
+| hand, num_hands = 2 | 11.4 ± 3.4 | 19.5 |
+| hand at 1280x720 / 480x360 / 320x240 | 13.2 ± 3.5 / 12.6 ± 3.5 / 11.6 ± 3.2 | 21.2 / 20.4 / 18.0 |
+| pose lite at 1280x720 / 480x360 / 320x240 | 14.7 ± 4.7 / 13.1 ± 4.1 / 13.4 ± 4.6 | 26.2 / 23.5 / 24.5 |
+| cpu_num_threads 1 / 2 / 4 / 8, hand | 13.2 ± 4.6 / 8.5 ± 1.7 / 9.7 ± 1.5 / 9.2 ± 1.6 | 24.0 / 11.6 / 12.0 / 12.4 |
+| cpu_num_threads 1 / 2 / 4 / 8, pose lite | 14.0 ± 4.5 / 9.1 ± 1.8 / 9.0 ± 2.1 / 8.8 ± 2.1 | 24.1 / 11.6 / 11.7 / 12.5 |
+| GPU delegate (hand, pose) | fails to start: no WebGPU adapter on this machine | |
+
+Reading: about 12 ms per model per frame at any input size, because MediaPipe resizes internally; shrinking the camera image buys nothing. Two or more CPU threads are worth about 4 ms (9 versus 13 ms) and more than two add nothing. Pose full costs the same as lite here. The GPU delegate is not available, and the XNNPACK CPU path is already what runs.
+
+**Loop structure, live over 8 s per row (measured):**
+
+| Models | Loop | Processed fps | Latency, capture to landmarks, mean ± SD ms |
+|---|---|---|---|
+| hand | blocking (read, infer) | 28.8 | 11.5 ± 3.6 |
+| hand | worker thread, latest frame only | 28.8 | 13.7 ± 4.3 |
+| pose, hand, face | blocking, in sequence | 27.0 | 14.6 / 27.9 / 35.2 |
+| pose, hand, face | one worker thread each, latest frame only | 28.8 | 18.4 / 18.2 / 9.7 |
+
+In the worker layout a simulated 60 Hz app loop ran 0.09 ms late on average (p95 0.13 ms), so inference does not delay it. Both cameras at once with a hand model each in its own thread: RGB 28.8 fps (14 ± 5 ms, n = 220), IR 18.9 fps (15 ± 5 ms, n = 141), matching their camera rates (opening both cameras at once works).
+
+**Conclusions.**
+- Confirmed: three models on one CPU fit a 30 fps budget (about 36 ms of work per frame in sequence; 18 ms latency when threaded). Neither the camera nor the models explain 9 fps; the cost is elsewhere in the app loop (the running app was seen at roughly 480 % CPU in a process listing; the cause is not identified here).
+- Proposal: run each model in its own worker thread on the latest frame only, with `cpu_num_threads` 2 and 640x480 input. This cuts latency of the slowest model from 35 to 18 ms at the same throughput and leaves the app loop undisturbed. It was not compared on accuracy: with no subject in view there are no landmarks to compare (jitter and dropout remain as in run 3).
+- Finding, relevant to the IR and blend work: in this room's light the RGB stream is unusable for detection while the IR camera does not depend on room light. This is one dark frame mean on one evening, so it is a single observation, not a rate.
+- Embedded GPU board, later option, no work now: it would need a model build for that board's accelerator (for example ONNX or TensorRT for RTMPose-type models; MediaPipe's GPU delegate is not usable on this laptop and is not a given there), and a way to stream output back, which is the hassle noted.
+- Open: the with-subject run (detector versus tracking cost, accuracy under the same protocol as run 3), repeated runs for spread across sessions, and a profile of the app loop.
+
+Data: [perf-run1.json](/perf/perf-run1.json).
+
 ## Reproduce
 
 Script `src/kineticcomputing/interface/hand_bench.py`; figures `src/kineticcomputing/interface/hand_plots.py`.
@@ -84,4 +129,10 @@ uv run --group camera python -m kineticcomputing.interface.hand_bench record --o
 uv run python -m kineticcomputing.interface.hand_bench analyse data/hand/run3.jsonl
 uv run python -m kineticcomputing.interface.hand_plots data/hand/run3.jsonl docs/public/exp/hand-pose-benchmark
 uv run python -m kineticcomputing.interface.hand_plots compare data/hand/run3.jsonl data/hand/run4.jsonl docs/public/exp/hand-pose-benchmark
+```
+
+Inference cost (2026-12-24 entry): script `src/kineticcomputing/interface/perf_bench.py`.
+
+```
+uv run --group camera python -m kineticcomputing.interface.perf_bench all --prompt 30 --json docs/public/perf/perf-run1.json
 ```
