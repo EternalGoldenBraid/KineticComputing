@@ -34,25 +34,32 @@ The nodes and weights come from the existing `Selection`. Body and sphere must s
 
 ## Model
 
-Status: implemented as a proposal, 2026-12-24 (Cairn), for the one-pointer version above. `src/kineticcomputing/interface/gust.py`, tests in `tests/test_gust.py`. No cue anywhere.
+Status: implemented as a proposal, 2026-12-24 (Cairn), for the coarsened-graph version above. `src/kineticcomputing/interface/gust.py`, tests in `tests/test_gust.py`. No cue anywhere.
 
-**Decision proposed: the wave substrate stays as the carrier; the gust replaces its node injection.** `set_flux_drive` writes `G(r) = K(|r - p|) u gain` on the plane grid as `flux.drive` (the same on every z layer, no z component) instead of the Gaussian injection of `Flux._set_drive`; the unchanged `Flux.step` turns it into `F, P` and the sphere samples `F` as before. It adds no state, the planar `wind_tpc.Substrate` is the same law, and the inertia and decay of the wind stay. The alternative, `gust_force`, is the instantaneous push on the sphere with no carrier (no lag, no memory); it is there for comparison.
+**Decision proposed: the wave substrate stays as the carrier; the gust replaces its node injection.** `set_flux_drive` writes `G(r) = sum_j K(|r - p_j|) u_j gain` on the plane grid as `flux.drive` (the same on every z layer, no z component); the unchanged `Flux.step` turns it into `F, P` and the sphere samples `F` as before. No new state, the planar `wind_tpc.Substrate` is the same law, and the inertia and decay of the wind stay. `gust_force` is the instantaneous push with no carrier (no lag, no memory), kept for comparison.
 
-**Limit.** With `shaped=True` (the dead zone and saturation of `Flux.shape` applied to `G`, the default of the hook) and `gain = 1`, `ell -> infinity` is the drive of the uniform substrate for `v_mean = u`. Tested through the real `Flux`: a spatial `Flux` with the gust drive at `ell = 1e9` matches `Flux(substrate="uniform")` (grid equal to `p`, and `force` equal) after 2 s to 1e-9. `gust` and `gust_force` are unshaped by default, as in the proposal. Depth-0 wells add exactly nothing (tested, `array_equal`). Difference from the old spatial field: that one sums per-node shaped injections scaled by `inject`; the gust has one pointer.
+**Coarsening: repeated heavy-edge matching, not fixed anatomical levels.** `coarsen(graph, level)` merges, per level, each cluster with its neighbour sharing the most edges (ties: lowest id), so a level roughly halves the count; level 0 keeps every node, the top level is one pointer. Why matching: it needs only the graph, so the same code serves a grid, `hand21`, `mp_pose33`, any `Selection` (induced subgraph) and several slots (`block_adjacency`). Test on the 4 x 4 grid: 16, 8 (row pairs), 4 (the 2 x 2 blocks of the example, level 2), 2, 1; with `rounds=2` per level it is 16, 4, 1. Components that do not touch (two hands without a torso) never merge by matching; they are joined only when nothing else can merge, the top level, so two hands are two pointers at every level below the top (tested). Limits, found by looking at `mp_pose33`: (1) matching follows node order, so the clusters of a symmetric body are not mirror images (level 1 pairs the nose with both shoulders and the right elbow but the left elbow with the left wrist and fingers); (2) on the full body graph the hands can join through the torso before the top level; (3) the face landmarks have no edges and stay single until the top. If symmetric, named clusters are wanted (hand, forearm, upper arm, torso), fixed anatomical levels would be the better choice for the body; they cost a hand-written table per skeleton. Not built.
+
+**Pointers.** `p_j` is the weighted mean of the cluster's nodes (Selection weights, `ok` mask); `u_j` is the weighted mean of the finite-difference node velocities over nodes seen in both frames (equal to `dp_j/dt` while the set of seen nodes is constant, and no jerk when a node drops out). Clusters without weight give no pointer.
+
+**Limit and checks.** With one pointer, `ell -> infinity`, `shaped=True` and `gain = 1`, the drive is that of a uniform flux with `v_mean = u` (tested through the real `Flux`, 1e-9 after 2 s). At the top level `coarsen` gives one cluster and `MultiPointerTracker` reproduces the single `PointerTracker` result (tested: `p`, `u` and the shaped gust). Depth-0 wells add exactly nothing.
 
 **API.**
 
 ```text
-pointer(nodes_pos, weights=None, ok=None) -> p                    weighted mean position, None if no weight
-gust(r, p, u, ell, gain=1.0, mode="source", shaped=False)         G at points r (..., 2)
-gust_force(r, p, u, ell, gain=1.0, mode="source") -> (3,)         direct push, z = 0
-set_flux_drive(flux, p, u, ell, gain=1.0, mode="source", shaped=True)   hook: after Flux.observe, before Flux.step; p=None: no drive
-PointerTracker(smooth=0)(nodes_pos, weights, ok, t) -> (p, u)     u = dp/dt by finite difference
+coarsen(graph, level=0, nodes=None, rounds=1) -> (labels, n_clusters)   labels over all graph nodes, -1 = not selected
+top_level(graph, nodes=None, rounds=1) -> int                          level with one pointer
+pointers(nodes_pos, weights, ok, labels) -> (P (J, 2), ids)             cluster pointers with weight, and their cluster indices
+MultiPointerTracker(labels, smooth=0)(nodes_pos, weights, ok, t) -> (P, U); .ids
+gust(r, p, u, ell, gain=1.0, mode="source", shaped=False)               p, u: one pointer (2,) or arrays (J, 2)
+gust_force(r, p, u, ell, gain=1.0, mode="source") -> (3,)
+set_flux_drive(flux, p, u, ell, gain=1.0, mode="source", shaped=True)   after Flux.observe, before Flux.step; empty p: no drive
+pointer(...), PointerTracker(...)                                       the single-pointer forms, unchanged
 ```
 
-`mode="sink"` (force toward `p`) raises `NotImplementedError`: the switch is there, the mode is not. Positions are in the sphere's plane coordinates (cube half-sides, as `flux.nodes`). `ell` and `gain` are free parameters, not tuned here.
+`graph` is a `Skeleton` or an adjacency matrix. `mode="sink"` raises `NotImplementedError`. `ell` is a fixed constant here (open: scale it with the cluster extent). Which level steers best is open (Vernier).
 
-**What the predictor sees.** The planar carrier state `s = (F, P)` (`slice_state(flux)`): causal, cue free, and local where the gust acted. Open: the `WindTPC` basis is 3 x 3 to 5 x 5 Gaussians of width 0.6, which cannot resolve a gust with `ell` below about 0.3; its forecast may need a finer basis. Nothing has been run with a person or a synthetic steering user, so which `ell` makes steering feasible is open.
+**What the predictor sees.** The planar carrier state `s = (F, P)`: causal, cue free, local where the gusts acted. Open: the `WindTPC` basis (3 x 3 to 5 x 5 Gaussians, width 0.6) cannot resolve a gust with `ell` below about 0.3.
 
 Reproduce: `uv run pytest tests/test_gust.py`.
 

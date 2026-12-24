@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 
 from kineticcomputing.interface.controlmode import Flux
-from kineticcomputing.interface.gust import PointerTracker, gust, gust_force, pointer, set_flux_drive, shape
+from kineticcomputing.interface.gust import (MultiPointerTracker, PointerTracker, coarsen, gust, gust_force, pointer, pointers,
+                                             set_flux_drive, shape, top_level)
+from kineticcomputing.interface.graph import HAND21, MP_POSE33, SELECTIONS, block_adjacency
 from kineticcomputing.interface.hexcell import HexLattice
 from kineticcomputing.interface.physics import Sphere
 from kineticcomputing.interface.wind_tpc import slice_state
@@ -80,3 +82,92 @@ def test_pointer_tracker():
     assert np.allclose(u, [1.0, 0.0])
     p, u = tr(POS, [1, 0, 0, 0], np.zeros(4), 0.2)
     assert p is None and not u.any()
+
+
+def grid(n=4):
+    A = np.zeros((n * n, n * n))
+    for r in range(n):
+        for c in range(n):
+            i = n * r + c
+            if c < n - 1:
+                A[i, i + 1] = A[i + 1, i] = 1
+            if r < n - 1:
+                A[i, i + n] = A[i + n, i] = 1
+    return A
+
+
+def blocks(labels):
+    return sorted(tuple(np.flatnonzero(labels == j)) for j in range(labels.max() + 1))
+
+
+def test_coarsen_grid_4x4_to_2x2_to_1x1():
+    A = grid()
+    lab, n = coarsen(A, 0)
+    assert n == 16 and list(lab) == list(range(16))
+    lab, n = coarsen(A, 1)
+    assert n == 8 and all(len(b) == 2 for b in blocks(lab))
+    lab, n = coarsen(A, 2)
+    assert n == 4 and blocks(lab) == [(0, 1, 4, 5), (2, 3, 6, 7), (8, 9, 12, 13), (10, 11, 14, 15)]
+    assert coarsen(A, 3)[1] == 2 and coarsen(A, 4)[1] == 1 and coarsen(A, 9)[1] == 1 and top_level(A) == 4
+    lab, n = coarsen(A, 1, rounds=2)  # two rounds per level: 16 -> 4 -> 1
+    assert n == 4 and coarsen(A, 2, rounds=2)[1] == 1
+
+
+def test_coarsen_selection_marks_unselected_and_hands_merge_only_at_the_top():
+    sel = SELECTIONS["hand-torso"].nodes()
+    lab, n = coarsen(MP_POSE33, 0, nodes=sel)
+    assert n == len(sel) and (lab == -1).sum() == 33 - len(sel)
+    A = block_adjacency(HAND21, 2)
+    top = top_level(A)
+    for lv in range(top):
+        lab, n = coarsen(A, lv)
+        assert n > 1 and not set(lab[:21]) & set(lab[21:])  # a left-hand cluster never contains right-hand nodes
+    assert coarsen(A, top)[1] == 1
+    counts = [coarsen(HAND21, lv)[1] for lv in range(top_level(HAND21) + 1)]
+    assert counts[0] == 21 and counts[-1] == 1 and all(np.diff(counts) < 0)
+
+
+def test_gust_sums_over_pointers():
+    P, U = np.array([[0.5, 0.0], [-0.5, 0.0]]), np.array([[0.6, 0.0], [0.0, 0.4]])
+    r = np.array([0.0, 0.0])
+    assert np.allclose(gust(r, P, U, 0.5), gust(r, P[0], U[0], 0.5) + gust(r, P[1], U[1], 0.5))
+    assert not gust(r, np.zeros((0, 2)), np.zeros((0, 2)), 0.5).any()
+
+
+def test_coarsest_level_equals_the_one_pointer_result():
+    rng = np.random.default_rng(0)
+    pos = rng.uniform(-0.5, 0.5, (21, 2))
+    w = rng.uniform(0.5, 1.0, 21)
+    lab, n = coarsen(HAND21, top_level(HAND21))
+    P, ids = pointers(pos, w, None, lab)
+    assert n == 1 and np.allclose(P[0], pointer(pos, w))
+    one, multi = PointerTracker(), MultiPointerTracker(lab)
+    for k in range(5):
+        pos = pos + rng.normal(0, 0.02, pos.shape)
+        p1, u1 = one(pos, w, np.ones(21), k * 0.1)
+        pm, um = multi(pos, w, np.ones(21), k * 0.1)
+        assert np.allclose(pm[0], p1) and np.allclose(um[0], u1)
+    r = np.array([0.1, 0.2])
+    assert np.array_equal(gust(r, pm, um, 0.3, shaped=True), gust(r, p1, u1, 0.3, shaped=True))
+
+
+def test_multi_tracker_two_hands_and_dropout():
+    A = block_adjacency(HAND21, 2)
+    lab, n = coarsen(A, top_level(A) - 1)
+    tr = MultiPointerTracker(lab)
+    pos = np.zeros((42, 2))
+    pos[21:, 0] = 1.0
+    ok = np.ones(42, bool)
+    tr(pos, None, ok, 0.0)
+    pos[:21, 0] += 0.1
+    P, U = tr(pos, None, ok, 0.1)
+    left = np.array([np.all(np.flatnonzero(lab == j) < 21) for j in tr.ids])
+    assert len(P) == n and np.allclose(U[left, 0], 1.0) and np.allclose(U[~left, 0], 0.0)
+    ok[21:] = False
+    P, U = tr(pos, None, ok, 0.2)
+    assert len(P) < n and len(tr.ids) == len(P)
+    P, U = tr(pos, None, np.zeros(42, bool), 0.3)
+    assert len(P) == 0
+    f = Flux()
+    set_flux_drive(f, P, U, 0.3)
+    assert not f.drive.any()
