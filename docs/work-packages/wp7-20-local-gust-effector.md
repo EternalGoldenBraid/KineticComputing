@@ -18,16 +18,19 @@ Issue [#26](https://github.com/EternalGoldenBraid/KineticComputing/issues/26). P
 ## Proposal
 
 ```text
-pointer   p = Σ_n w_n r_n / Σ_n w_n        weighted mean of the selected node positions (weights w_n = selection weights)
-          u = velocity of p
-gust      G(r) = K(|r − p|) · u · gain      the pointer is the source of the force
-kernel    K(d) = exp(−d² / 2ℓ²)              one scalar knob: the size ℓ (ℓ → ∞ recovers a global wind)
+coarsen   G_k: the skeleton graph coarsened by a factor k (nearest-neighbour pooling of nodes by graph distance); k = 1 keeps every node
+pointer   p_j = Σ_{n ∈ cluster j} w_n r_n / Σ w_n      one pointer per cluster, u_j its velocity
+gust      G(r) = Σ_j K(|r − p_j|) · u_j · gain          each pointer is a source of force
 sphere    m r'' = G(r) − ∇U(r) − γ r'
 ```
 
-One pointer, one knob. A later variant makes the pointer a sink: the force points toward p instead of along u (not in scope now).
+**Knob: the downsample factor k**, not a distance. Example on a 4×4 grid graph: k = 1 gives 16 pointers, one coarsening step gives a 2×2 grid (4 pointers), and only the coarsest level gives a single pointer. Likewise on the body, the two hands merge into one pointer only at the coarsest level; before that each hand (and each finger group) is its own pointer.
 
-The nodes and weights come from the existing `Selection` (a hand, a fingertip or the whole body all work). Body and sphere must share the plane coordinates, so the user can see where to move.
+The earlier version (one weighted mean of all selected nodes, knob ℓ) was wrong: it collapses both hands into one point. Superseded 2026-12-24 by Nicklas.
+
+A later variant makes a pointer a sink: the force points toward p_j instead of along u_j (not in scope now).
+
+The nodes and weights come from the existing `Selection`. Body and sphere must share the plane coordinates, so the user can see where to move.
 
 ## Model
 
@@ -55,15 +58,16 @@ Reproduce: `uv run pytest tests/test_gust.py`.
 
 ## Questions
 
-- Which reach ℓ makes steering feasible, with a hand near the sphere and not across the screen?
+- Which coarsening level k makes steering feasible? The kernel size ℓ is fixed for now; whether it should scale with the cluster extent is open.
+- How is the coarsening built: repeated nearest-neighbour (heavy-edge) matching on the skeleton graph, or fixed anatomical levels (finger → hand → arm → body)?
 - Does the local gust replace the flux field or sit beside it (the wave substrate as the carrier of the gust)?
 - Does the predictor ([7.18](/work-packages/wp7-18-predictive-wind-dialogue)) still see a meaningful wind state?
 
 ## Work split
 
-- **Cairn:** the gust model with reach ℓ, built on the planar substrate, with ℓ → ∞ matching the current wind; tests.
-- **Moss:** a pointer mode in the app (`:reach ℓ`, show the reach as a soft disc around the pointer node and the sphere), same logs plus ℓ.
-- **Vernier:** the synthetic user steers with a hand that must approach the sphere; compare acquisition at several ℓ against the current global wind.
+- **Cairn:** the gust model, built on the planar substrate. Revised 2026-12-24: graph coarsening by factor k (`coarsen(graph, k)` → clusters), one pointer per cluster, gust = sum of kernels; k at the coarsest level reduces to the one-pointer version; tests.
+- **Moss:** a pointer mode in the app. Revised: the knob is the downsample factor (`:coarsen k`); draw every pointer with its disc and its cluster of nodes in the graph view; log pointers and k.
+- **Vernier:** the synthetic user steers with a hand that must approach the sphere; compare acquisition at several k against the current global wind (results below are for the one-pointer version).
 
 ## App (local gust)
 
