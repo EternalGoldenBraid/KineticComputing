@@ -25,4 +25,10 @@ COLOUR = {  # one hex per condition, identical in every figure
     "wind: tPC, frozen": "#ffb74d",
     "wind: AR stub, learning": "#ba68c8",
     "wind: AR stub, frozen": "#8d6e63",
+    "cells: wells off": "#9e9e9e",
+    "cells: depth 0.05": "#4fc3f7",
+    "cells: depth 0.1": "#ffb74d",
+    "cells: depth 0.2": "#f06292",
+    "cells: persistence": "#ffd54f",
+    "cells: uniform": "#8d6e63",
 }

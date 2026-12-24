@@ -62,6 +62,51 @@ Reproduce: `uv run pytest tests/test_hexcell.py`.
 - **Reproduce** (camera-free): `uv run kinetic --headless --preset avatar --trials 3 --predict coast --well-depth 0.5 --seconds 9 --shots 6 --size 1440x900 --out data/demo`; live: `uv run kinetic --preset avatar`, then `:cells both`, `:wells 0.5`. Tests: `uv run pytest tests/test_cells.py`.
 - **Not verified**: a real keyboard or camera, whether the cell labels are the right arrangement for spelling (they follow the axial order), and whether the guess is intelligible live.
 
+## Synthetic evaluation
+
+*2026-12-24 (Vernier). Synthetic users only, 5 seeds, no person, no camera. Labels: **finding** = measured here on synthetic traces; **hypothesis** = not supported or not tested.*
+
+**Setup.** Lattice R = 3 (37 cells), spacing 0.25 cube half-sides, wells of width 0.35 a at depth 0 (off), 0.05, 0.1, 0.2. The planar sphere and wind are the real `Flux` and `Sphere` with the synthetic pursuit user of WP7.4 (calmer gains, kp 1.5, kd 1.5; the WP7.4 default orbits a cell without settling). A cue is a cell. A commit is the sphere dwelling 0.4 s in one cell below 0.12 half-sides/s after it has left its start cell, or a 6 s timeout. The predictor reads only the wind (F, P) and the sphere state; the cue and cell labels never reach it (tested, below). The known lattice force enters the forecast rollout as a substrate term, not as wind. p(cell) is a Gaussian at the 1 s predicted endpoint, integrated per Voronoi cell; its isotropic sigma is fitted on the first 60 % of each session only, and all scores are on the held-out 40 %. This uses my own brute-force `cell_probabilities`, which agrees with `hexcell.cell_probabilities` to within 0.03 per cell (tested at equal spacing); it does not yet call `stop_cell_probabilities`.
+
+### Acquisition (cue cell, mean ± SD, n = 5 seeds × 30 cues)
+
+<iframe src="/cells/acquisition.html" style="width:100%;height:640px;border:0;background:#111418" title="Cell acquisition by well depth"></iframe>
+
+| Wells | Right cell | Time to commit, right cell (s) | Neighbour entries after cue cell | Timed out |
+|---|---|---|---|---|
+| off | 0.39 ± 0.06 | 3.8 ± 0.2 | 1.5 ± 0.4 | 0.21 ± 0.09 |
+| 0.05 | 0.39 ± 0.08 | 5.1 ± 0.4 | 2.7 ± 0.7 | 0.63 ± 0.11 |
+| 0.1 | 0.41 ± 0.06 | 5.8 ± 0.2 | 2.9 ± 0.2 | 0.75 ± 0.04 |
+| 0.2 | 0.29 ± 0.10 | 6.0 ± 0.0 | 2.5 ± 0.3 | 0.82 ± 0.05 |
+
+- **Finding.** With this user the wells do not help: the right-cell rate is flat up to depth 0.1 and falls at 0.2, time to commit rises with depth, and the sphere crosses more neighbour cells. The hypothesis that wells make a cell easier to hit is **not supported**; the commits that do succeed with deep wells are mostly the 6 s timeout landing in the right cell (time 6.0). Right-cell rates near 0.4 even with wells off say mostly that this user and commit rule are poor at stopping a free sphere in a 0.25 cell, not that the substrate is poor; a better user model (or a larger cell) is needed before depth is judged. Wrong-cell commits fell with depth (0.47 → 0.18) because the sphere stopped less often, not because it stopped more accurately.
+- **Spelling** (groups of 5 adjacent cells in a row, 6 groups per seed): the sequence error rate is 1.00 ± 0.00 at every depth, because the per-cell success is 0.28 to 0.39 (cell error 0.61 to 0.72). **Finding:** no 5-cell sequence was spelled correctly; this is a floor effect of the user model and does not discriminate depths.
+
+### Stop-cell prediction at +1 s (spelling sessions, held-out 40 %, n = 5)
+
+<iframe src="/cells/stopcell.html" style="width:100%;height:460px;border:0;background:#111418" title="Stop-cell prediction"></iframe>
+
+| Wells | Predictor | Top-1, all | Top-1, change | Log loss, all | ECE, all |
+|---|---|---|---|---|---|
+| off | coast | 0.746 ± 0.032 | 0.805 ± 0.040 | 0.631 ± 0.042 | 0.041 ± 0.016 |
+| off | tPC, learning | 0.797 ± 0.034 | 0.831 ± 0.040 | 0.515 ± 0.038 | 0.033 ± 0.017 |
+| off | tPC, frozen | 0.792 ± 0.029 | 0.831 ± 0.040 | 0.529 ± 0.031 | 0.032 ± 0.013 |
+| off | persistence (current cell) | 0.232 ± 0.030 | 0.184 ± 0.049 | 2.43 ± 0.04 | 0.054 ± 0.011 |
+| 0.1 | coast | 0.727 ± 0.018 | 0.829 ± 0.058 | 0.690 ± 0.039 | 0.040 ± 0.013 |
+| 0.1 | tPC, learning | 0.784 ± 0.017 | 0.880 ± 0.051 | 0.575 ± 0.036 | 0.033 ± 0.012 |
+| 0.1 | tPC, frozen | 0.769 ± 0.019 | 0.857 ± 0.046 | 0.595 ± 0.043 | 0.031 ± 0.012 |
+| 0.1 | persistence (current cell) | 0.188 ± 0.035 | 0.142 ± 0.032 | 2.40 ± 0.04 | 0.047 ± 0.018 |
+
+Uniform over 37 cells: log loss 3.61, top-1 at chance (1/37 = 0.027). "Change" = a cue appears within the forecast horizon.
+
+- **Finding.** The stop cell at +1 s is the argmax of p(cell) about 73 to 80 % of the time from the wind forecasts, against 19 to 23 % for the current cell. Most of that gain comes from the sphere's own velocity in the coast rollout, which persistence ignores; it is not evidence about the wind forecast.
+- **Finding.** tPC beats coast by 4 to 5 points top-1 and 0.06 to 0.12 nats of log loss in both lattices (about 1.5 SD of the seed spread, n = 5, so suggestive and not settled). Frozen tPC is nearly as good as learning (within 0.015 top-1), so most of the gain is the tPC forecast structure and not online learning. In WP7.18 tPC did *not* beat coast on wind error; the two results are consistent only if the endpoint here is dominated by the sphere's momentum and not by the wind, and I have not separated those.
+- **Finding.** Calibration is acceptable: ECE 0.03 to 0.04 over all windows (reliability points follow the diagonal in the figure), larger in change windows (0.07 to 0.13, small n) with an under-confident low-confidence bin.
+- **Not tested.** The wells are in the forecast rollout as a known force; a forecast that does not know the wells (as the current app path does) was not run. Reversal windows do not exist in these sessions (cue changes are the only change events). The Gaussian here is one isotropic sigma per predictor; `stop_cell_probabilities` propagates a covariance and may differ.
+- **No leaks.** The observation file holds only `t, F, P, r, v`; the forecast at frame i is bit-identical when later frames are replaced by noise; the cue is not an input (`tests/test_cell_eval.py`).
+
+Reproduce (about 40 min on 6 cores; versions `cell-eval-0.1`, `wind_tpc-0.1`): `uv run python -m kineticcomputing.interface.cell_eval --out docs/public/cells --seeds 5 --cues 30 --workers 6`, then `uv run python -m kineticcomputing.interface.cell_plots docs/public/cells/eval.json docs/public/cells`; one trace: `uv run python -m kineticcomputing.interface.cell_sim --kind spell --depth 0.1 --seed 0`; tests: `uv run pytest tests/test_cell_eval.py`. Code: `interface/cell_sim.py`, `cell_eval.py`, `cell_plots.py`; results `docs/public/cells/eval.json`.
+
 ## Out of scope
 
 Language priors over cell sequences (the next step, see [kinetic typing](/work-packages/wp7-4-adaptive-kinetic-typing)), autonomous sphere action, graph-wave substrates ([#23](https://github.com/EternalGoldenBraid/KineticComputing/issues/23)). No cue input to the predictor.

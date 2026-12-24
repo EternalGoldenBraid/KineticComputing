@@ -71,8 +71,9 @@ class PlanarWind:
                 + (1 - f[0]) * f[1] * F[i0[0], i0[1] + 1] + f[0] * f[1] * F[i0[0] + 1, i0[1] + 1])
 
 
-def sphere_path(wind: PlanarWind, fields, r0, v0) -> np.ndarray:
-    """Predicted sphere positions (h, 3): the unchanged Sphere, pushed by the forecast F(r) held over each frame."""
+def sphere_path(wind: PlanarWind, fields, r0, v0, extra=None) -> np.ndarray:
+    """Predicted sphere positions (h, 3): the unchanged Sphere, pushed by the forecast F(r) held over each frame.
+    `extra(xy) -> (2,)` is a known static force (the cell lattice of WP7.19), part of the substrate and not of the wind."""
     sp = Sphere()
     sp.r, sp.v = np.array(r0, float), np.array(v0, float)
     out = np.empty((len(fields), 3))
@@ -80,6 +81,8 @@ def sphere_path(wind: PlanarWind, fields, r0, v0) -> np.ndarray:
         for _ in range(SUB):
             f = np.zeros(3)
             f[:2] = wind.sample(F, sp.r[:2])
+            if extra is not None:
+                f[:2] += extra(sp.r[:2])
             sp.step(f)
         out[k] = sp.r
     return out
@@ -208,7 +211,7 @@ class Log:
     version: str = ""
 
 
-def run_causal(obs: dict, predictor, flux: dict, t_from: int = 0, h: int = H, freeze_at: int | None = None) -> Log:
+def run_causal(obs: dict, predictor, flux: dict, t_from: int = 0, h: int = H, freeze_at: int | None = None, extra=None) -> Log:
     """Feed frames in order. Frames before `t_from` are only observed (learning). From `t_from` a forecast is committed
     after each observation. At `freeze_at` learning is switched off. Nothing after frame i is read at frame i."""
     wind = PlanarWind(**flux)
@@ -223,7 +226,7 @@ def run_causal(obs: dict, predictor, flux: dict, t_from: int = 0, h: int = H, fr
         if i < t_from or i + h >= nT:
             continue
         fc = predictor.forecast(s, h)
-        path = sphere_path(wind, fc[:, 0], obs["r"][i], obs["v"][i])
+        path = sphere_path(wind, fc[:, 0], obs["r"][i], obs["v"][i], extra)
         log.t.append(float(obs["t"][i]))
         log.frame.append(i)
         log.path.append(path)
