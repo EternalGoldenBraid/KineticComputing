@@ -19,7 +19,39 @@ The earlier cue-conditioned substrate adaptation is parked on the branch `archiv
 
 ## Model
 
-*To be written by Cairn:* the computational graph of the causal temporal predictive coding model (`interface/wind_tpc.py`), the planar slice chosen, and the simplest choices made.
+`src/kineticcomputing/interface/wind_tpc.py` (Cairn), tests in `tests/test_wind_tpc.py`. Proposal, not a decision.
+
+**Planar slice.** The smallest compatible representation is one z-plane of the 12³ grid, in-plane components only: `s = (F, P)` of shape `(2, 12, 12, 2)`. `slice_state(flux)` reads it from a `Flux` (middle layer); `embed(F2)` puts a planar force back on a grid (the same on every z layer, zero z component) so the unchanged sphere can sample it. The transition `Substrate.step` is `Flux._step2` written on the plane (same law and substep rule, Laplacian and diffusion in-plane); a test checks it against `Flux.step` on a z-invariant field to 1e-12. Limitation: the real drive is a 3D Gaussian injection, so its out-of-plane part is not a planar drive; the latent absorbs it.
+
+**Computational graph.** The predictor sees `(t, s)` and nothing else.
+
+```text
+z[t+1]^ = A z[t]                              latent, L = 18 = 2 x 3x3 Gaussian-basis coefficients (the wind-driving source)
+u[t]    = Phi B z[t]                          source field on the plane (n, n, 2), Phi fixed
+s[t+1]^ = f(s[t], u[t]) = f(s[t], 0) + G u[t]   f = the substrate step, affine in u
+e_s = s[t+1] - s[t+1]^,   e_z = z[t] - A z[t-1]
+E   = |e_s|^2 / 2 sig_s^2 + |e_z|^2 / 2 sig_z^2
+```
+
+`observe(t, s)`: the residual `s[t+1] - f(s[t], 0)` is explained by `G Phi B z`; `z[t]` is relaxed to the minimum of `E` (quadratic, so one linear solve), then the weights move more slowly: `A` toward the forgetting-ridge least-squares map `z[t-1] -> z[t]` (the preconditioned form of `-dE/dA`), `B` by the normalised gradient, and `rho(A)` is capped at 0.995. `forecast(s, h)` rolls `z <- A z` and `s <- f(s, Phi B z)` from the given `s` and returns the predicted `F`, `P` and source fields; `coast(s, h)` is the same rollout with `u = 0`. Nothing touches a `Flux` or a sphere.
+
+**API.** `WindTPC(sub=Substrate(), k=3, ...)`; `.observe(t, s) -> {e_s, e_z, E}`; `.forecast(s=None, h=None) -> Forecast(t, F, P, u)`; `.coast(s, h)`; `.freeze()`, `.unfreeze()`, `.reset()`, `.state_dict()`; `slice_state(flux)`, `embed(F2)`, `Substrate.from_flux(flux)`. `h` is in steps of the mean observation interval (default 1 s).
+
+**What I found while building it.** One deterministic planar source that moves and reverses (2 s period), 700 frames at 30 fps, forecast +1 s, n = 74 forecasts after 500 frames of learning. One synthetic trace, with `sig_z` chosen on it: this is not an evaluation.
+
+| Predictor | endpoint error of F at +1 s (mean L2 over the plane) |
+| --- | --- |
+| coast (u = 0) | 0.648 |
+| tPC, learning on | 0.23 |
+| tPC, frozen at A = 0.8 I | 0.635 |
+
+- `A` must be learned: frozen, the latent only decays and the forecast is no better than coast.
+- Latent inference by a few gradient steps stalled in the poorly conditioned directions of the Gaussian basis (z stayed at its own prediction there, and learning then fitted its own output). Solving the quadratic exactly fixed that.
+- The result is sensitive to `sig_z`, the prior on the latent transition: 3e-3 gives 0.64 (no gain), 1e-2 gives 0.23, 3e-2 gives 0.53, 1.0 gives 1.0 (worse than coast). The default 1e-2 was set on this trace. Orthonormalising the basis was worse (0.99).
+- One-step prediction of the latent barely constrains a slow rotation (6 degrees per frame here), so a longer horizon is not guaranteed; the damped, non-rotating solution is the failure mode.
+- Other sources (two sources, stillness, swipes) are for Vernier's evaluation; I claim nothing beyond this trace.
+
+Reproduce: `uv run pytest tests/test_wind_tpc.py`.
 
 ## Synthetic evaluation
 
