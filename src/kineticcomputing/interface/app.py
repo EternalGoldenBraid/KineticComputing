@@ -18,7 +18,8 @@ from pathlib import Path
 import numpy as np
 
 from .fluxview import draw_slice
-from .planeview import PlaneCamera, draw_cells, draw_pointers, legend as cell_legend
+from . import gust as GU
+from .planeview import PlaneCamera, draw_cells, draw_pointer, legend as cell_legend
 from .physics import Field, Sphere, Trial, UniformField, WellField
 
 from . import theme as T
@@ -231,7 +232,7 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     if len(pts) > 1:
         pg.draw.lines(surf, T.SAGE, False, pts, 2)
     if gust is not None:
-        draw_pointers(pg, surf, cam, *gust[:2], gust[2], sphere.r, font)
+        draw_pointer(pg, surf, cam, gust[0], gust[1], sphere.r, font)
     sp, ssz, _ = cam.project(sphere.r)
     pg.draw.circle(surf, C_SPHERE, sp, max(3, int(sphere.radius * ssz)))
     if np.linalg.norm(force[:2]) > 1e-6:
@@ -303,12 +304,14 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=Non
         pg.draw.circle(surf, C_FORCE, tip, 4)
 
 
-def cell_fields(cells, cellp, loop, sphere, model=None, reach=None) -> dict:
+def cell_fields(cells, cellp, loop, sphere, model=None, reach=None, pointer=None) -> dict:
     """Log fields of the planar mode (WP7.19): the cue and sphere cells, the top-3 stop cells, and the predictor's model block."""
     out = {"sphere_cell": cells.cell_of(sphere.r), "cue_cell": loop.cue_cell if loop.used else None}
     if cellp is not None:
         out["p_top3"] = {"coast": cells.top(cellp[0]), "predicted": None if cellp[1] is None else cells.top(cellp[1])}
     out["reach"] = reach  # gust reach (None: the global flux)
+    if reach is not None and pointer is not None and pointer[0] is not None:
+        out["pointer"] = {"p": [float(x) for x in pointer[0]], "u": [float(x) for x in pointer[1]]}
     if model is not None:
         out["model"] = model
     return out
@@ -382,6 +385,8 @@ def run(args):
     cells = hexgrid.Cells(args.cell_labels, depth=args.well_depth)
     view["cell_obj"] = cells if plane else None
     rng = np.random.default_rng(args.seed)
+    gstate = {"p": None, "u": np.zeros(2)}
+    tracker = GU.PointerTracker()
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     from .trials import ReachScript, TrialLoop
@@ -650,7 +655,19 @@ def run(args):
             u = inp.sample(sphere, trial, sphere.t)
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
-                fx.tick(slots_of(inp, sel.sel), sphere.dt)
+                st_now = slots_of(inp, sel.sel)
+                if view["pointer"] and view["reach"] > 0:  # local gust: the one pointer drives the carrier instead of the node injection
+                    fx.substrate = "spatial"  # the gust is a local drive: it needs the spatial carrier
+                    if st_now.n_seen != fx._seen:
+                        fx._seen = st_now.n_seen
+                        fx.observe(st_now.X, st_now.m, st_now.t, st_now.mirror, full=st_now.full, started=st_now.take_started())
+                        pts, ok = (fx.nodes.reshape(-1, 3), fx.nodes_ok.reshape(-1)) if fx.nodes is not None else (np.zeros((0, 3)), np.zeros(0, bool))
+                        gstate["p"], gstate["u"] = tracker(pts, None, ok, st_now.t)
+                        GU.set_flux_drive(fx, gstate["p"], gstate["u"], view["reach"])
+                    fx.step(sphere.dt)
+                else:
+                    gstate["p"] = None if fx.nodes is None else GU.pointer(fx.nodes.reshape(-1, 3), None, fx.nodes_ok.reshape(-1))
+                    fx.tick(st_now, sphere.dt)
                 if calib.active and (done := calib.feed(sphere.t, slots_of(inp, sel.sel), fx)) is not None:
                     fb.say("toast", done.summary(), sphere.t, C_OK, dur=10.0)
                     if not args.headless:
@@ -686,7 +703,7 @@ def run(args):
                 theta = {"rho": fx.rho, "gamma_s": fx.gamma_s, "k_s": fx.k_s, "c": fx.c, "kappa": fx.kappa, "sigma": fx.sigma}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
                                         {"dynamics": fx.dynamics, "select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
-                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None) if plane else None))
+                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"])) if plane else None))
         if not paused:
             trail.append(sphere.r.copy())
             trail = trail[-180:]
@@ -750,7 +767,7 @@ def run(args):
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
         status = (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
-        pl = (cells, view["cells"], *(cellp or (None, None)), font, (fx.nodes, fx.nodes_ok, view["reach"]) if has_map and view["pointer"] else None) if plane else None
+        pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"]) if has_map and view["pointer"] else None) if plane else None
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop, pl, inp)
         if calib.active:
@@ -840,7 +857,7 @@ def main(argv=None):
     ap.add_argument("--volume", action="store_true", help="the earlier 3D cube view and physics instead of the plane")
     ap.add_argument("--cells", choices=("off", "coast", "predict", "both"), default="both", help="shade cells by p(stop cell): coast (sage), predicted (amber); plane mode")
     ap.add_argument("--cell-labels", default="", metavar="TEXT", help="cell labels: one per character ('abc') or comma separated ('a,b,SPC'); default A-Z and 12 controls")
-    ap.add_argument("--reach", type=float, default=None, metavar="L", help="pointer mode (WP7.20): show the gust reach L (cube half-sides) around the pointer nodes; view only until the gust effector lands")
+    ap.add_argument("--reach", type=float, default=None, metavar="L", help="pointer mode (WP7.20): local gust of size L (cube half-sides): one pointer (mean of the selected nodes) pushes the substrate near it; default is the global flux")
     ap.add_argument("--well-depth", type=float, default=0.0, help="lattice well depth (0 = readout only, the physics is unchanged; try 0.5)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)

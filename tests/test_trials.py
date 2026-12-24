@@ -80,6 +80,16 @@ def test_cue_trial_run_without_camera(tmp_path, monkeypatch):
     assert len(recs[10]["X"]) == 33
 
 
+def test_local_gust_run_logs_reach_and_pointer(tmp_path, monkeypatch):
+    from kineticcomputing.interface.app import main
+
+    monkeypatch.chdir(tmp_path)
+    main(["--headless", "--preset", "avatar", "--trials", "1", "--seconds", "8", "--reach", "0.4", "--shots", "--out", str(tmp_path / "o"), "--trial-name", "g"])
+    (f,) = (tmp_path / "data/trials").glob("*-g.jsonl")
+    recs = list(TR.frames(f))
+    assert all(r["reach"] == 0.4 for r in recs) and all(len(r["pointer"]["p"]) == 2 and len(r["pointer"]["u"]) == 2 for r in recs[5:])
+
+
 def test_panel_rows_drive_the_loop():
     from kineticcomputing.interface.controls import build_params
 

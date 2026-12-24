@@ -84,22 +84,14 @@ def test_cue_colour_is_a_named_berry_distinct_from_error_amber_and_sage():
     assert T.BERRY not in T.SLOTS  # a person slot never takes the cue's colour
 
 
-def test_pointer_view_lives_in_the_sphere_plane_and_is_nearest_first():
+def test_pointer_marker_is_drawn_at_p_and_nothing_without_it():
     pg = pytest.importorskip("pygame")
-    from kineticcomputing.interface.controlmode import Flux
-    from kineticcomputing.interface.planeview import PlaneCamera, draw_pointers, pointers
+    from kineticcomputing.interface.planeview import PlaneCamera, draw_pointer
 
-    fx = Flux()
-    X = np.zeros((1, 2, 3))
-    X[0, 0, 0], X[0, 1] = 0.5, (0.1, 0.2, 0.0)
-    for t in (0.0, 0.1):
-        fx.observe(X + t * 0.1, np.ones((1, 2)), t, mirror=True)
-    p = pointers(fx.nodes, fx.nodes_ok, np.array([0.0, 0.0, 0.0]))
-    assert p.shape == (2, 2) and np.linalg.norm(p[0]) <= np.linalg.norm(p[1])  # nearest the sphere first
-    assert fx.nodes[0, 0, 0] < 0  # mirrored, exactly as the substrate is driven
-    assert len(pointers(None, None, np.zeros(3))) == 0
-    surf = pg.Surface((400, 300))
     pg.font.init()
+    surf, font, cam = pg.Surface((400, 300)), pg.font.Font(None, 16), PlaneCamera((400, 300))
     before = pg.image.tobytes(surf, "RGB")
-    draw_pointers(pg, surf, PlaneCamera((400, 300)), fx.nodes, fx.nodes_ok, 0.4, np.array([0.3, 0.0, 0.0]), pg.font.Font(None, 16))
+    draw_pointer(pg, surf, cam, None, 0.4, np.array([0.3, 0.0, 0.0]), font)
+    assert pg.image.tobytes(surf, "RGB") == before
+    draw_pointer(pg, surf, cam, np.array([-0.2, 0.1]), 0.4, np.array([0.3, 0.0, 0.0]), font)
     assert pg.image.tobytes(surf, "RGB") != before

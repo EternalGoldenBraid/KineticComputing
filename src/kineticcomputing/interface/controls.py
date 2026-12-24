@@ -22,7 +22,7 @@ HELP = [
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help kappa", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
-                      (":predict on|off|coast|both", "predicted motion (amber) and coast reference (key O)"), (":cells on|off|coast|predict|both", "shade cells by p(stop cell)"), (":wells DEPTH [W]", "lattice wells; 0 = readout only"), (":reach L|off", "pointer mode: show the gust reach around the pointer nodes"), (":learn on|off|freeze|reset", "the predictor's online learning"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
+                      (":predict on|off|coast|both", "predicted motion (amber) and coast reference (key O)"), (":cells on|off|coast|predict|both", "shade cells by p(stop cell)"), (":wells DEPTH [W]", "lattice wells; 0 = readout only"), (":reach L|off", "pointer mode: one pointer (mean of the selected nodes) and the gust reach ℓ around it"), (":learn on|off|freeze|reset", "the predictor's online learning"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
 
@@ -54,7 +54,7 @@ PARAM_DOC = {
     "cue_radius": ("cube half-sides", "how close the sphere must come to the cue to count; smaller = harder"),
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "cells": ("choice", "view only: shade each hexagon by the probability that the sphere stops there; coast = if you let go (sage), predict = the predictor's guess (amber inner cell); outlines mark the likeliest cell"),
-    "reach": ("0 to 3 half-sides, 0 = off", "pointer mode: the radius of a gust around each pointer node (soft amber disc); the line shows the distance to the sphere. View only for now: the physics is still the global flux"),
+    "reach": ("0 to 3 half-sides, 0 = off", "pointer mode: ℓ: the size of the gust around the one pointer (the weighted mean of the selected nodes), a soft amber disc; the line shows the distance to the sphere. View only for now: the physics is still the global flux"),
     "depth": ("0 to 3, 0 = off", "well depth of the cell lattice: 0 = readout only, the physics is unchanged; above 0 each cell centre attracts the sphere, so it tends to settle in a cell"),
     "w": ("0.02 to 0.3 half-sides", "well width of the lattice: small = narrow wells at the centres, large = wide, smooth basins"),
     "predict": ("choice", "view only: where the predictor expects the sphere to go (amber, ~1 s, never a force) and the coast reference (dim sage: where it stops if the wind is not driven further)"),

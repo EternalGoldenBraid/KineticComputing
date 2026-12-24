@@ -44,3 +44,4 @@ Current control is flux ([decision 0004](/decisions/0004-flux-baseline)); the pu
 - Evidence: headless PNGs of avatar, scripted replay and overlay inspected by eye; `tests/test_devpanel.py`. Not verified: real keyboard, real camera.
 - 2026-12-24 Moss: cue cell in berry red (`theme.BERRY`), cue and person slots share the scene legend, horizon label no longer overlaps cell labels; `plane-cells.png` regenerated (synthetic).
 - 2026-12-24 Moss: WP7.20 pointer mode (`--reach`, `:reach`, panel row): pointer nodes, reach disc, line to the sphere, ℓ logged; plane legend moved bottom-right so it no longer overlaps the field legend; screenshots synthetic.
+- 2026-12-24 Moss: WP7.20 wired to Cairn's gust: `--reach`/`:reach` now drives the carrier from one pointer (marker, ℓ disc, line to the sphere), logs `reach` and `pointer {p, u}`.

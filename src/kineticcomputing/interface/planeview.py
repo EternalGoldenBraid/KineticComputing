@@ -89,39 +89,27 @@ def legend(pg, surf, font, mode, p_coast, p_pred, cells, cue=None, people=()):
         surf.blit(font.render(text, True, T.TEXT), (x + 16, y + k * lh))
 
 
-def pointers(nodes, ok, sphere_r, limit=4):
-    """Pointer nodes in plane coordinates (the cube positions the substrate is driven at), nearest to the sphere first, at most `limit`."""
-    if nodes is None or ok is None or not np.any(ok):
-        return np.zeros((0, 2))
-    p = np.asarray(nodes, float)[np.asarray(ok, bool)][:, :2]
-    d = np.linalg.norm(p - np.asarray(sphere_r, float)[:2], axis=1)
-    return p[np.argsort(d)[:limit]]
+def draw_pointer(pg, surf, cam, p, ell, sphere_r, font, mode="source"):
+    """Pointer mode: one marker at the weighted mean of the selected nodes, one soft disc of radius `ell`, and a line to the sphere.
 
-
-def draw_pointers(pg, surf, cam, nodes, ok, ell, sphere_r, font):
-    """Pointer mode (WP7.20): the selected nodes, a soft disc of the reach `ell` around the nearest ones, and a line to the sphere.
-
-    The disc is the region where a gust acts; the line is green-dim when the sphere is outside the reach (move closer) and amber inside.
-    View only until the gust effector lands: the physics is the global flux regardless of `ell`.
+    The disc is where the gust acts; the line is amber inside the reach and dim outside ("move closer"). `mode` is "source" (force along the
+    pointer's velocity); "sink" (force toward the pointer) will change only the marker glyph, an arrow toward the pointer. View only until
+    the gust is wired.
     """
-    pts = pointers(nodes, ok, sphere_r)
-    if not len(pts):
+    if p is None:
         return
+    c, unit, _ = cam.project([p[0], p[1], 0.0])
     sp = cam.project(sphere_r)[0]
-    layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
-    for p in pts[:2] if ell else ():
-        c, unit, _ = cam.project([p[0], p[1], 0.0])
+    if ell:
+        layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
         for k in range(6, 0, -1):  # soft edge: stacked translucent discs
             pg.draw.circle(layer, (*T.ACCENT, 26), c, max(2, int(ell * unit * k / 6)))
-    surf.blit(layer, (0, 0))
-    for i, p in enumerate(pts):
-        c = cam.project([p[0], p[1], 0.0])[0]
-        pg.draw.circle(surf, T.ACCENT if i == 0 else T.DIM, c, 6 if i == 0 else 3, 0 if i == 0 else 1)
-    near = pts[0]
-    d = float(np.linalg.norm(near - np.asarray(sphere_r, float)[:2]))
-    inside = ell is None or not ell or d <= ell
-    c0 = cam.project([near[0], near[1], 0.0])[0]
-    pg.draw.line(surf, T.ACCENT if inside else T.FAINT, c0, sp, 2 if inside else 1)
+        surf.blit(layer, (0, 0))
+    d = float(np.linalg.norm(p - np.asarray(sphere_r, float)[:2]))
+    inside = not ell or d <= ell
+    pg.draw.line(surf, T.ACCENT if inside else T.FAINT, c, sp, 2 if inside else 1)
+    pg.draw.circle(surf, T.ACCENT, c, 7)
+    pg.draw.circle(surf, T.BG, c, 7, 2)
     txt = f"pointer to sphere {d:.2f}" + (f" / reach {ell:g}" if ell else "") + ("" if inside else "  move closer")
     img = font.render(txt, True, T.TEXT if inside else T.DIM)
     box = img.get_rect(midtop=(sp[0], sp[1] + 22))
