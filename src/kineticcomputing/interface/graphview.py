@@ -54,8 +54,10 @@ C_DIM = T.FAINT
 SLOT_COLOURS = T.SLOTS
 
 
-def draw_graph(pg, surf, inp, font, sel=None):
-    """Skeleton of every filled slot: bones in the slot colour, node dots by visibility; nodes outside `sel` (a graph.Selection) dimmed."""
+def draw_graph(pg, surf, inp, font, sel=None, labels=None):
+    """Skeleton of every filled slot: bones in the slot colour, node dots by visibility; nodes outside `sel` (a graph.Selection) dimmed.
+
+    `labels`: pointer cluster per node (slot-stacked, -1 unselected); nodes are then ringed in their cluster colour."""
     W, H = surf.get_size()
     slots = getattr(inp, "slots", None)
     if slots is not None and slots.occupied.any():
@@ -79,11 +81,13 @@ def draw_graph(pg, surf, inp, font, sel=None):
         for i, p in enumerate(pts):
             if in_sel[i]:
                 pg.draw.circle(surf, vis_colour(1.0 if vis is None else vis[i]), p, 5)
+                if labels is not None and 0 <= (lab := int(labels[s * n + i] if s * n + i < len(labels) else -1)):
+                    pg.draw.circle(surf, T.CLUSTERS[lab % len(T.CLUSTERS)], p, 9, 2)
             else:
                 pg.draw.circle(surf, C_DIM, p, 2)
         if slots is not None and slots.capacity > 1:
             surf.blit(font.render(f"#{s}", True, col), pts[0] + (8, -22))
-    text = f"graph {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   node colour = visibility" + (f"   selection {sel.name}, unused nodes dim" if sel is not None else "")
+    text = f"graph {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   " + ("rings = pointer clusters" if labels is not None else "node colour = visibility") + (f"   selection {sel.name}" if sel is not None else "")
     T.backing(pg, surf, pg.Rect(4, 4, font.size(text)[0] + 14, font.get_linesize() + 6))
     surf.blit(font.render(text, True, T.DIM), (10, 7))
 

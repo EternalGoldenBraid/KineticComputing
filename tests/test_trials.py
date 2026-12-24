@@ -80,14 +80,15 @@ def test_cue_trial_run_without_camera(tmp_path, monkeypatch):
     assert len(recs[10]["X"]) == 33
 
 
-def test_local_gust_run_logs_reach_and_pointer(tmp_path, monkeypatch):
+def test_coarsened_pointer_run_logs_pointers_and_level(tmp_path, monkeypatch):
     from kineticcomputing.interface.app import main
 
     monkeypatch.chdir(tmp_path)
-    main(["--headless", "--preset", "avatar", "--trials", "1", "--seconds", "8", "--reach", "0.4", "--shots", "--out", str(tmp_path / "o"), "--trial-name", "g"])
+    main(["--headless", "--preset", "avatar", "--trials", "1", "--seconds", "8", "--coarsen", "top", "--shots", "--out", str(tmp_path / "o"), "--trial-name", "g"])
     (f,) = (tmp_path / "data/trials").glob("*-g.jsonl")
     recs = list(TR.frames(f))
-    assert all(r["reach"] == 0.4 for r in recs) and all(len(r["pointer"]["p"]) == 2 and len(r["pointer"]["u"]) == 2 for r in recs[5:])
+    assert all(r["reach"] == 0.4 and r["pointer"]["level"] == "top" for r in recs[5:])
+    assert all(np.shape(r["pointer"]["p"]) == (1, 2) and np.shape(r["pointer"]["u"]) == (1, 2) for r in recs[5:])  # the top level is one pointer
 
 
 def test_panel_rows_drive_the_loop():

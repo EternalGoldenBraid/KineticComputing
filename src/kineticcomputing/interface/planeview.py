@@ -89,28 +89,34 @@ def legend(pg, surf, font, mode, p_coast, p_pred, cells, cue=None, people=()):
         surf.blit(font.render(text, True, T.TEXT), (x + 16, y + k * lh))
 
 
-def draw_pointer(pg, surf, cam, p, ell, sphere_r, font, mode="source"):
-    """Pointer mode: one marker at the weighted mean of the selected nodes, one soft disc of radius `ell`, and a line to the sphere.
-
-    The disc is where the gust acts; the line is amber inside the reach and dim outside ("move closer"). `mode` is "source" (force along the
-    pointer's velocity); "sink" (force toward the pointer) will change only the marker glyph, an arrow toward the pointer. View only until
-    the gust is wired.
+def draw_pointer(pg, surf, cam, p, ell, sphere_r, font, ids=None, mode="source"):
+    """Pointer mode: one marker and one soft disc of radius `ell` per pointer (P is (J, 2), or a single (2,)), tinted by cluster id,
+    and a line from the nearest pointer to the sphere: amber inside the reach, dim outside ("move closer"). `mode` is "source" (force
+    along the pointer's velocity); "sink" (force toward the pointer) will change only the marker glyph.
     """
-    if p is None:
+    if p is None or len(p) == 0:
         return
-    c, unit, _ = cam.project([p[0], p[1], 0.0])
+    P = np.atleast_2d(np.asarray(p, float))
+    ids = np.arange(len(P)) if ids is None or len(ids) != len(P) else ids
     sp = cam.project(sphere_r)[0]
-    if ell:
-        layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
-        for k in range(6, 0, -1):  # soft edge: stacked translucent discs
-            pg.draw.circle(layer, (*T.ACCENT, 26), c, max(2, int(ell * unit * k / 6)))
-        surf.blit(layer, (0, 0))
-    d = float(np.linalg.norm(p - np.asarray(sphere_r, float)[:2]))
-    inside = not ell or d <= ell
+    cols = [T.CLUSTERS[int(i) % len(T.CLUSTERS)] for i in ids]
+    for q, col in zip(P, cols):
+        c, unit, _ = cam.project([q[0], q[1], 0.0])
+        if ell:
+            layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
+            for k in range(6, 0, -1):  # soft edge: stacked translucent discs
+                pg.draw.circle(layer, (*col, 22), c, max(2, int(ell * unit * k / 6)))
+            surf.blit(layer, (0, 0))
+    ds = np.linalg.norm(P - np.asarray(sphere_r, float)[:2], axis=1)
+    j = int(np.argmin(ds))
+    d, inside = float(ds[j]), (not ell or float(ds[j]) <= ell)
+    c = cam.project([P[j][0], P[j][1], 0.0])[0]
     pg.draw.line(surf, T.ACCENT if inside else T.FAINT, c, sp, 2 if inside else 1)
-    pg.draw.circle(surf, T.ACCENT, c, 7)
-    pg.draw.circle(surf, T.BG, c, 7, 2)
-    txt = f"pointer to sphere {d:.2f}" + (f" / reach {ell:g}" if ell else "") + ("" if inside else "  move closer")
+    for q, col in zip(P, cols):
+        c = cam.project([q[0], q[1], 0.0])[0]
+        pg.draw.circle(surf, col, c, 7)
+        pg.draw.circle(surf, T.BG, c, 7, 2)
+    txt = f"{len(P)} pointer{'s' if len(P) != 1 else ''}, nearest to sphere {d:.2f}" + (f" / reach {ell:g}" if ell else "") + ("" if inside else "  move closer")
     img = font.render(txt, True, T.TEXT if inside else T.DIM)
     box = img.get_rect(midtop=(sp[0], sp[1] + 22))
     pg.draw.rect(surf, T.BG, box.inflate(8, 2), border_radius=3)

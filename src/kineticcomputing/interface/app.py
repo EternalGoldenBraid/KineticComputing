@@ -197,7 +197,7 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     if len(pts) > 1:
         pg.draw.lines(surf, T.SAGE, False, pts, 2)
     if gust is not None:
-        draw_pointer(pg, surf, cam, gust[0], gust[1], sphere.r, font)
+        draw_pointer(pg, surf, cam, gust[0], gust[1], sphere.r, font, gust[2] if len(gust) > 2 else None)
     sp, ssz, _ = cam.project(sphere.r)
     pg.draw.circle(surf, C_SPHERE, sp, max(3, int(sphere.radius * ssz)))
     if np.linalg.norm(force[:2]) > 1e-6:
@@ -209,14 +209,36 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     cell_legend(pg, surf, font, mode, p_coast, p_pred, cells, None if cue_cell is None else cells.lat.label(cue_cell), people)
 
 
+POINTER_ELL = 0.4  # dev constant: the size of the gust around each pointer (cube half-sides)
+COARSEN_CHOICES = ("off", "0", "1", "2", "3", "4", "top")
+
+
+def coarsen_level(v: str) -> int | None:
+    """The coarsening level of a setting: None = global flux (no pointers), `top` = one pointer."""
+    return None if v == "off" else 99 if v == "top" else int(v)
+
+
+def pointer_labels(level: int, n: int, slots: int, sel):
+    """(labels, n_clusters) over the slot-stacked graph of `slots` skeletons with `n` nodes, restricted to the selection;
+    None when no known skeleton has n nodes (the face mesh), which keeps the global flux."""
+    from .graph import SKELETONS, block_adjacency
+
+    sk = next((s for s in SKELETONS.values() if s.n == n), None)
+    if sk is None:
+        return None
+    keep = np.flatnonzero(sel.mask() > 0) if sel is not None and len(sel.mask()) == n else np.arange(n)
+    nodes = [s * n + int(i) for s in range(slots) for i in keep]
+    return GU.coarsen(sk if slots == 1 else block_adjacency(sk, slots), level, nodes if len(nodes) < slots * n else None)
+
+
 def cell_fields(cells, cellp, loop, sphere, model=None, reach=None, pointer=None) -> dict:
     """Log fields of the planar mode (WP7.19): the cue and sphere cells, the top-3 stop cells, and the predictor's model block."""
     out = {"sphere_cell": cells.cell_of(sphere.r), "cue_cell": loop.cue_cell if loop.used else None}
     if cellp is not None:
         out["p_top3"] = {"coast": cells.top(cellp[0]), "predicted": None if cellp[1] is None else cells.top(cellp[1])}
-    out["reach"] = reach  # gust reach (None: the global flux)
+    out["reach"] = reach  # gust reach ℓ (None: the global flux)
     if reach is not None and pointer is not None and pointer[0] is not None:
-        out["pointer"] = {"p": [float(x) for x in pointer[0]], "u": [float(x) for x in pointer[1]]}
+        out["pointer"] = {"p": np.asarray(pointer[0], float).tolist(), "u": np.asarray(pointer[1], float).tolist(), "level": pointer[2]}
     if model is not None:
         out["model"] = model
     return out
@@ -282,14 +304,13 @@ def run(args):
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
             "predict": args.predict, "learn": "on", "cells": args.cells,
-            "reach": args.reach or 0.0, "pointer": args.reach is not None}
+            "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off"}
     from . import hexgrid
 
     cells = hexgrid.Cells(args.cell_labels, depth=args.well_depth)
     view["cell_obj"] = cells
     rng = np.random.default_rng(args.seed)
-    gstate = {"p": None, "u": np.zeros(2)}
-    tracker = GU.PointerTracker()
+    gstate = {"p": None, "u": np.zeros(2), "key": None, "labels": None, "tracker": None}
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     from .trials import ReachScript, TrialLoop
@@ -363,8 +384,10 @@ def run(args):
 
     def set_view(key, value):
         view[key] = value
-        if key == "reach":
-            view["pointer"] = value > 0
+        if key == "coarsen":
+            view["pointer"] = value != "off"
+            view["reach"] = POINTER_ELL if view["pointer"] else 0.0
+            gstate["key"] = None
         if key == "trials":
             trials_on(value)
         if key == "slots":
@@ -450,17 +473,11 @@ def run(args):
         view["cells"] = "both" if a[0] == "on" else a[0]
         return f"cells {view['cells']}"
 
-    def cmd_reach(a):
-        try:
-            if a and a[0] in ("off", "global"):
-                view["pointer"], view["reach"] = False, 0.0
-            elif a:
-                view["reach"], view["pointer"] = min(max(float(a[0]), 0.05), 3.0), True
-            else:
-                view["pointer"] = not view["pointer"]
-        except ValueError:
-            return "usage: reach L|off   (L in cube half-sides)"
-        return "reach: global flux (no pointer)" if not view["pointer"] else f"reach {view['reach']:g}" if view["reach"] else "pointer on, reach global"
+    def cmd_coarsen(a):
+        if not a or a[0] not in COARSEN_CHOICES:
+            return f"usage: coarsen {'|'.join(COARSEN_CHOICES)}   (now {view['coarsen']}; off = global flux, top = one pointer)"
+        set_view("coarsen", a[0])
+        return f"coarsen {view['coarsen']}: " + ("global flux" if not view["pointer"] else f"{0 if gstate['p'] is None else len(gstate['p'])} pointer(s)")
 
     def cmd_wells(a):
         try:
@@ -495,7 +512,7 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, reach=cmd_reach)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict"}
     if args.trials:
@@ -548,16 +565,25 @@ def run(args):
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 st_now = slots_of(inp, sel.sel)
-                if view["pointer"] and view["reach"] > 0:  # local gust: the one pointer drives the carrier instead of the node injection
+                if view["pointer"]:  # local gust: one pointer per cluster of the coarsened graph drives the carrier instead of the node injection
                     if st_now.n_seen != fx._seen:
                         fx._seen = st_now.n_seen
                         fx.observe(st_now.X, st_now.m, st_now.t, st_now.mirror, full=st_now.full, started=st_now.take_started())
-                        pts, ok = (fx.nodes.reshape(-1, 3), fx.nodes_ok.reshape(-1)) if fx.nodes is not None else (np.zeros((0, 3)), np.zeros(0, bool))
-                        gstate["p"], gstate["u"] = tracker(pts, None, ok, st_now.t)
-                        GU.set_flux_drive(fx, gstate["p"], gstate["u"], view["reach"])
+                        if fx.nodes is not None:
+                            S, N = fx.nodes.shape[:2]
+                            key = (view["coarsen"], S, N, None if not view["has_select"] or sel.sel is None else tuple(sel.sel.mask()))
+                            if key != gstate["key"]:
+                                gstate["key"], gstate["labels"] = key, pointer_labels(coarsen_level(view["coarsen"]), N, S, sel.sel if view["has_select"] else None)
+                                gstate["tracker"] = None if gstate["labels"] is None else GU.MultiPointerTracker(gstate["labels"][0])
+                            if gstate["tracker"] is not None:
+                                gstate["p"], gstate["u"] = gstate["tracker"](fx.nodes.reshape(-1, 3), None, fx.nodes_ok.reshape(-1), st_now.t)
+                                GU.set_flux_drive(fx, gstate["p"] if len(gstate["p"]) else None, gstate["u"], POINTER_ELL)
+                        else:
+                            gstate["p"] = None
+                            GU.set_flux_drive(fx, None, gstate["u"], POINTER_ELL)
                     fx.step(sphere.dt)
                 else:
-                    gstate["p"] = None if fx.nodes is None else GU.pointer(fx.nodes.reshape(-1, 3), None, fx.nodes_ok.reshape(-1))
+                    gstate["p"] = None
                     fx.tick(st_now, sphere.dt)
                 if calib.active and (done := calib.feed(sphere.t, slots_of(inp, sel.sel), fx)) is not None:
                     fb.say("toast", done.summary(), sphere.t, C_OK, dur=10.0)
@@ -592,7 +618,7 @@ def run(args):
                 theta = {k: getattr(fx, k) for k in TRIAL_THETA}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
                                         {"select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
-                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"]))))
+                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"], view["coarsen"]))))
         if not paused:
             trail.append(sphere.r.copy())
             trail = trail[-180:]
@@ -614,7 +640,7 @@ def run(args):
         if use_ov:
             backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size))
-        extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None), draw_flux(pg, scene, inp, fx, font))) \
+        extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None, gstate["labels"][0] if view["pointer"] and gstate["labels"] else None), draw_flux(pg, scene, inp, fx, font))) \
             if view["graph"] and use_ov and hasattr(inp, "map") else None
         if nodes is not None:
             dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
@@ -653,8 +679,8 @@ def run(args):
             sp = {"f_ref": f_ref, "n": fx.n, "font": font, "efn": fx.energy_at, "e_ref": 0.5 * fx.restoring_pull * f_ref**2,
                   "kind": "1/2 inertia|P|^2 + 1/2 pull|F|^2"}
             viz = (fx.force, sp)
-        status = (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
-        pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"]) if has_map and view["pointer"] else None)
+        status = (f"pointers {0 if gstate['p'] is None else len(gstate['p'])} (coarsen {view['coarsen']})   " if view["pointer"] else "") + (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
+        pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"], None if gstate["tracker"] is None else gstate["tracker"].ids) if has_map and view["pointer"] else None)
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop, pl, inp)
         if calib.active:
@@ -740,7 +766,7 @@ def main(argv=None):
     ap.add_argument("--wind-log", default="", metavar="NAME", help="stream wind state, forecasts and the model status to data/wind/NAME.jsonl (needs a flux input)")
     ap.add_argument("--cells", choices=("off", "coast", "predict", "both"), default="both", help="shade cells by p(stop cell): coast (sage), predicted (amber); plane mode")
     ap.add_argument("--cell-labels", default="", metavar="TEXT", help="cell labels: one per character ('abc') or comma separated ('a,b,SPC'); default A-Z and 12 controls")
-    ap.add_argument("--reach", type=float, default=None, metavar="L", help="pointer mode (WP7.20): local gust of size L (cube half-sides): one pointer (mean of the selected nodes) pushes the substrate near it; default is the global flux")
+    ap.add_argument("--coarsen", choices=COARSEN_CHOICES, default="off", help="pointer mode (WP7.20): coarsen the skeleton graph by this many levels, one local gust per cluster; top = one pointer; off (default) = the global flux")
     ap.add_argument("--well-depth", type=float, default=0.0, help="lattice well depth (0 = readout only, the physics is unchanged; try 0.5)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)

@@ -21,7 +21,7 @@ HELP = [
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set push_gain 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help push_gain", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
-                      (":predict on|off|coast|both", "predicted motion (amber) and coast reference (key O)"), (":cells on|off|coast|predict|both", "shade cells by p(stop cell)"), (":wells DEPTH [W]", "lattice wells; 0 = readout only"), (":reach L|off", "pointer mode: one pointer (mean of the selected nodes) and the gust reach ℓ around it"), (":learn on|off|freeze|reset", "the predictor's online learning"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
+                      (":predict on|off|coast|both", "predicted motion (amber) and coast reference (key O)"), (":cells on|off|coast|predict|both", "shade cells by p(stop cell)"), (":wells DEPTH [W]", "lattice wells; 0 = readout only"), (":coarsen off|0..4|top", "pointer mode: one local gust per cluster of the coarsened graph; off = global flux"), (":learn on|off|freeze|reset", "the predictor's online learning"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
 
@@ -47,7 +47,7 @@ PARAM_DOC = {
     "trials": ("switch", "cue trials: a translucent target appears, steer the sphere onto it and hold; each trial is logged to data/trials/ (node positions only); the cue exerts no force"),
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "cells": ("choice", "view only: shade each hexagon by the probability that the sphere stops there; coast = if you let go (sage), predict = the predictor's guess (amber inner cell); outlines mark the likeliest cell"),
-    "reach": ("0 to 3 half-sides, 0 = off", "pointer mode: ℓ: the size of the gust around the one pointer (the weighted mean of the selected nodes), a soft amber disc; the line shows the distance to the sphere. View only for now: the physics is still the global flux"),
+    "coarsen": ("level", "pointer mode: off = the global flux; 0 = every node its own pointer; each level merges nearest neighbours (about half as many pointers); top = one pointer. Each pointer is a marker with a soft disc (the dev constant reach), tinted like the rings in the graph view"),
     "depth": ("0 to 3, 0 = off", "well depth of the cell lattice: 0 = readout only, the physics is unchanged; above 0 each cell centre attracts the sphere, so it tends to settle in a cell"),
     "w": ("0.02 to 0.3 half-sides", "well width of the lattice: small = narrow wells at the centres, large = wide, smooth basins"),
     "predict": ("choice", "view only: where the predictor expects the sphere to go (amber, ~1 s, never a force) and the coast reference (dim sage: where it stops if the wind is not driven further)"),
@@ -143,7 +143,7 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
               Param("hold_time", lambda: loop.hold, lambda v: setattr(loop, "hold", max(v, 0.05)), 0.1, 0.05, 3.0)]
     if (cells := state.get("cell_obj")) is not None:
         P += [Param("cells", lambda: state["cells"], lambda v: on_view("cells", v), choices=("off", "coast", "predict", "both")),
-              Param("reach", lambda: state.get("reach", 0.0), lambda v: on_view("reach", max(v, 0.0)), 0.05, 0.0, 3.0, when=lambda: mapper is not None),
+              Param("coarsen", lambda: state["coarsen"], lambda v: on_view("coarsen", v), choices=("off", "0", "1", "2", "3", "4", "top"), when=lambda: mapper is not None),
               Param("depth", lambda: cells.depth, lambda v: setattr(cells, "depth", max(v, 0.0)), 0.1, 0.0, 3.0),
               Param("w", lambda: cells.w, lambda v: setattr(cells, "w", min(max(v, 0.02), 0.3)), 0.01, 0.02, 0.3)]
     P.append(Param("predict", lambda: state.get("predict", "off"), lambda v: on_view("predict", v), choices=("off", "on", "coast", "both"), when=lambda: mapper is not None))

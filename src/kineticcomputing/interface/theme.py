@@ -23,6 +23,10 @@ CLAY: Colour = (214, 101, 84)      # errors and TRACKING LOST only
 GOLD: Colour = (240, 221, 146)     # force arrow, top of the energy ramp
 LILAC: Colour = (178, 156, 196)    # third slot / full-scale marker
 
+TEAL: Colour = (104, 186, 176)     # pointer clusters
+SAND: Colour = (205, 170, 120)
+CLUSTERS: tuple[Colour, ...] = (ACCENT, TEAL, LILAC, SAND, MIST, GOLD)  # one per pointer cluster; apart from BERRY (cue), CLAY (errors)
+
 SLOTS: tuple[Colour, ...] = (MIST, ACCENT, LILAC, SAGE)
 TEXT_ROLES = {"TEXT": TEXT, "DIM": DIM, "ACCENT": ACCENT, "SAGE": SAGE, "MIST": MIST, "CLAY": CLAY, "BERRY": BERRY}
 
