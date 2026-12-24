@@ -22,6 +22,7 @@ class Flux:
 
     push_gain: float = 8.0  # momentum gained per second at saturated motion
     rest_deadband: float = 0.03  # |v_mean| below this gives no force
+    lost_after: float = 0.4  # s: a gap in detection shorter than this is held (last positions and drive kept); longer is lost
     v_full: float = 0.3  # |v_mean| at which the drive saturates
     vel_filter: OneEuro = field(default_factory=lambda: OneEuro(min_cutoff=2.0, beta=0.2, d_cutoff=2.0))
     v_mean: np.ndarray = field(default_factory=lambda: np.zeros(3))
@@ -45,6 +46,7 @@ class Flux:
     _ok: np.ndarray | None = None
     _t: float | None = None
     _seen: int = -1
+    _t_ok: float = -1e9
 
     def shape(self, v: np.ndarray) -> np.ndarray:
         n = float(np.linalg.norm(v))
@@ -63,6 +65,8 @@ class Flux:
             self.vel_filter.reset()
             self.node_filter.reset()
         if not ok.any():
+            if self._prev is not None and t - self._t_ok <= self.lost_after:
+                return  # short gap (a strobing IR camera): hold the last nodes and drive; nothing is extrapolated
             self._prev, self.v_mean, self.nodes, self.nodes_ok = None, np.zeros(3), None, None
             self.vel_filter.reset()
             self.node_filter.reset()
@@ -79,7 +83,7 @@ class Flux:
             self.v_mean = self.vel_filter(v, t)
             self.node_filter.restart(np.flatnonzero(fresh), vi)
             self._set_drive(X, self.node_filter(vi, t), both, mirror, full)
-        self._prev, self._t, self._ok, self.nodes_ok = X.copy(), t, ok, ok
+        self._prev, self._t, self._ok, self.nodes_ok, self._t_ok = X.copy(), t, ok, ok, t
 
     def _set_drive(self, X, vi, counts, mirror, full) -> None:
         """Each counted node injects momentum at its cube position along its own velocity, with a Gaussian kernel."""

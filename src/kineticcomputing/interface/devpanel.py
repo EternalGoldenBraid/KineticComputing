@@ -130,6 +130,29 @@ def input_state(inp) -> str:
     return "ok"
 
 
+class TrackingGate:
+    """Debounced tracking state for the banner and the trial loop: lost after `lost_after` s without a valid detection,
+    found again after `found_after` s of valid ones. Time, not frame counts, so 20 and 30 fps behave alike."""
+
+    def __init__(self, found_after: float = 0.15):
+        self.found_after, self.lost, self._last_ok, self._ok_since = found_after, False, None, None
+
+    def update(self, t: float, valid: bool, lost_after: float) -> bool:
+        """True while tracking counts as lost."""
+        if self._last_ok is None:
+            self._last_ok = t
+        if valid:
+            self._last_ok = t
+            self._ok_since = t if self._ok_since is None else self._ok_since
+            if self.lost and t - self._ok_since >= self.found_after:
+                self.lost = False
+        else:
+            self._ok_since = None
+            if not self.lost and t - self._last_ok >= lost_after:
+                self.lost = True
+        return self.lost
+
+
 def draw_banner(pg, surf, fonts, rect, title, sub="", colour=FG, progress=None):
     """Large centred message over the scene rect, with an optional progress bar."""
     big, small = fonts

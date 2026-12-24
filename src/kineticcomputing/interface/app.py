@@ -290,7 +290,7 @@ def run(args):
     from . import launcher
     from .controlmode import Flux
     from .controls import ControlPanel, build_params, draw_help
-    from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
+    from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, TrackingGate, draw_banner, draw_dev, input_state
     from .graphview import draw_flux, draw_graph
     from .selectstate import SelectState
     from .slotstate import slots_of
@@ -310,6 +310,7 @@ def run(args):
     cells = hexgrid.Cells(args.cell_labels, depth=args.well_depth)
     view["cell_obj"] = cells
     rng = np.random.default_rng(args.seed)
+    gate = TrackingGate()
     gstate = {"p": None, "u": np.zeros(2), "key": None, "labels": None, "tracker": None}
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
@@ -601,7 +602,8 @@ def run(args):
             sphere.r[2], sphere.v[2] = 0.0, 0.0
             if not loop.used:
                 trial.update(sphere)
-        state = input_state(inp)
+        raw = input_state(inp)
+        state = "lost" if gate.update(sphere.t, raw != "lost", fx.lost_after) else raw if raw != "lost" else "ok"
         if loop.used and not paused and rep is None:
             ev = loop.step(sphere.t, sphere.r, state != "lost")
             if ev in ("acquired", "timeout", "lost"):
@@ -617,7 +619,7 @@ def run(args):
                     X, m = (st.X[k], st.m[k]) if st.X.size else (None, None)
                 theta = {k: getattr(fx, k) for k in TRIAL_THETA}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
-                                        {"select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
+                                        {"select": sel.name, "tracking": "lost" if state == "lost" else "ok", "detected": raw != "lost", "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
                                         cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"], view["coarsen"]))))
         if not paused:
             trail.append(sphere.r.copy())

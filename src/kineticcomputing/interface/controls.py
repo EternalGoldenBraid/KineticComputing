@@ -34,6 +34,7 @@ PARAM_DOC = {
     "damping": ("1/s", "damping of the medium: momentum dies out in inertia / damping seconds; a steady drive moves the field at push_gain / damping"),
     "restoring_pull": ("1/s", "restoring pull toward zero: 0 = free momentum, the field may drift on; larger = it relaxes back sooner and builds up less"),
     "wave_speed": ("half-sides/s", "wave speed: how fast a push spreads through the cube as a wave; 0 = no propagation"),
+    "lost_after_s": ("s", "a detection gap shorter than this is bridged (last nodes and drive held, TRACKING LOST not shown): a strobing IR camera misses about half the frames; longer gaps count as lost and the force decays"),
     "smoothing": ("1/s", "how fast the field smooths out: larger = blurrier field"),
     "rest_deadband": ("shoulder widths/s", "deadband: node speeds below this give no force, so a still body keeps the field at rest (set by calibrate)"),
     "rest_filter_hz": ("Hz", "velocity filter at rest: lower = calmer idle field but slower to follow a gesture (set by calibrate)"),
@@ -124,7 +125,8 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
                   Param("rest_deadband", lambda: fx.rest_deadband, lambda v: setattr(fx, "rest_deadband", min(max(v, 0.0), 0.8 * fx.v_full)), 0.005, 0.0, 0.3),
                   Param("rest_filter_hz", lambda: fx.node_filter.min_cutoff, lambda v: [setattr(f, "min_cutoff", max(v, 0.2)) for f in (fx.vel_filter, fx.node_filter)], 0.25, 0.2, 10.0),
                   Param("filter_opening", lambda: fx.node_filter.beta, lambda v: [setattr(f, "beta", max(v, 0.0)) for f in (fx.vel_filter, fx.node_filter)], 0.05, 0.0, 5.0),
-                  Param("smoothing", lambda: fx.smoothing, lambda v: setattr(fx, "smoothing", v), 0.1, 0.0, 2.0)]
+                  Param("smoothing", lambda: fx.smoothing, lambda v: setattr(fx, "smoothing", v), 0.1, 0.0, 2.0),
+                  Param("lost_after_s", lambda: fx.lost_after, lambda v: setattr(fx, "lost_after", min(max(v, 0.1), 2.0)), 0.05, 0.1, 2.0)]
 
         def set_mirror(v):
             m.mirror = bool(v)
