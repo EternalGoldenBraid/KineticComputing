@@ -56,3 +56,15 @@ def test_substrate_theta_changes_outcome_for_same_user():
     fast = run_trial(0, cue, {**theta_of(Flux()), "gamma_s": 1.0}, seed=1)
     weak = run_trial(0, cue, {**theta_of(Flux()), "kappa": 1.0}, seed=1)
     assert fast[-1]["event"] == "acquired" and weak[-1]["t"] > fast[-1]["t"]
+
+
+def test_hook_and_scenarios():
+    from kineticcomputing.interface.trial_sim import run_trial
+
+    calls = []
+    run_trial(0, (0.8, 0.0, 0.0), {}, seed=0, hook=lambda fx, sp, loop, valid: calls.append(valid))
+    assert calls and any(calls)
+    calls.clear()
+    run_trial(0, (0.8, 0.0, 0.0), {}, seed=0, scenario={"dropout": (0.5, 1.0)},
+              hook=lambda fx, sp, loop, valid: calls.append(valid))
+    assert not all(calls) and any(calls)

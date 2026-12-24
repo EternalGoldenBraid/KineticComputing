@@ -52,6 +52,44 @@ Rank correlation of each loss with the on-policy metrics, over the 25 θ cells:
 
 **Fitting θ from one session.** The states of a session recorded at the default θ, re-evaluated under every grid θ (off-policy), put the coast minimum at (ρ 0.1, γ_s 0.25) and the held minimum at (ρ 2, γ_s 4). The on-policy best acquisition is (ρ 0.1, γ_s 1). Neither recovers it: coast picks low damping (overshoot-prone), held picks the highest damping. So with the present targets, a loss minimiser on this user would not find the best θ.
 
+## Closed-loop adaptation (synthetic, hypothesis)
+
+`interface/trial_adapt.py` runs Moss's `Adapter` (`interface/adapt.py`) inside `trial_sim` through a per-frame hook: 30 trials per session, θ carried across trials, 5 seeds, paired against adaptation off. The *frozen* control applies the final adapted θ from trial 1 on, so it separates "adapted θ is bad" from "adapting is disruptive". Values are the mean difference to off ± 95 % CI (t, n = 5).
+
+```
+uv run --group diff python -m kineticcomputing.interface.trial_adapt --out docs/public/trials
+```
+
+| user | condition | Δ time to cue (s) | Δ overshoot | Δ success |
+|---|---|---|---|---|
+| default | pc | +2.07 ± 2.51 | +0.18 ± 0.20 | −0.35 ± 0.46 |
+| default | bptt | +0.92 ± 0.29 | −0.07 ± 0.01 | −0.11 ± 0.08 |
+| default | frozen | +2.31 ± 3.09 | +0.20 ± 0.25 | −0.41 ± 0.53 |
+| slow | pc | +3.08 ± 3.48 | +0.26 ± 0.28 | −0.51 ± 0.54 |
+| fast | pc | −0.11 ± 0.58 | +0.03 ± 0.05 | +0.01 ± 0.09 |
+| noisy | pc | +0.38 ± 0.12 | −0.03 ± 0.01 | −0.01 ± 0.05 |
+| delayed | pc | −0.01 ± 0.14 | +0.03 ± 0.04 | −0.01 ± 0.08 |
+
+**Findings (synthetic, one user family).**
+
+- Adaptation does not help here. It is neutral for the fast and delayed users and slower for the default, slow and noisy users; only the default and slow intervals are wide (seed spread large).
+- The trust bound saturates in every seed: γ_s reaches −34 to −50 % (three of five at −50 %), κ reaches +50 % in two. The adapter then freezes (state `frozen`). The direction (less damping) is what the held-input loss rewards least and the overshoot term what the coast loss prefers, consistent with the sweep above.
+- The frozen control is as bad as pc (default +2.31 s), so the damage comes from the θ that the loss selects, not from the act of adapting.
+- bptt shows the least degradation on the default user (lower overshoot, +0.9 s slower).
+
+**Stress** (pc, `finite` = θ stays finite and positive; all held):
+
+| scenario | adapter state | max drift | acquired |
+|---|---|---|---|
+| tracking lost 1 s | frozen/on | 50 % | 1.0 |
+| cue jump at 1 s | frozen | 50 % | 0.2 |
+| user stops at 1 s | frozen | 50 % | 0.8 |
+| very large noise | on | 0 % | 0.0 |
+
+No crash, no non-finite θ. With very large noise nothing is adapted because no approach is detected, which is safe. Commands: after `freeze` the drift change is 0 %; after `reset` the drift is 0 %.
+
+Not shown: anything about a person; these results must be repeated once Cairn's time/effort loss lands (the current loss has no time cost, as the sweep predicted).
+
 ## What this does and does not show
 
 - Confirmed (synthetic): the harness runs end to end; θ changes time to cue and overshoot for a fixed user; the loss definitions are computable from logs.

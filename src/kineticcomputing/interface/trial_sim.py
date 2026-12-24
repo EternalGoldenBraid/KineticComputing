@@ -104,12 +104,28 @@ def theta_of(fx: Flux) -> dict:
     return {k: float(getattr(fx, k)) for k in THETA_KEYS}
 
 
+@dataclass
+class CueState:
+    """What an adapter needs of the trial loop (the attributes of `trials.TrialLoop` it reads)."""
+
+    index: int
+    cue: np.ndarray
+    state: str = "rest"
+    used: bool = True
+
+
 def run_trial(trial: int, cue, theta: dict, user_params: UserParams | None = None, seed: int = 0, tol: float = 0.15,
-              hold: float = 0.3, timeout: float = 8.0, sim_dt: float = 1 / 120) -> list[dict]:
+              hold: float = 0.3, timeout: float = 8.0, sim_dt: float = 1 / 120, hook=None,
+              scenario: dict | None = None) -> list[dict]:
     """One trial from rest at the origin; returns the logged frames (the shared schema). Ends on acquisition or timeout.
 
     Acquired = within `tol` of the cue for `hold` s (the same rule as `physics.Trial`). `theta` sets Flux fields.
+    `hook(fx, sphere, cue_state, valid)` is called once per logged frame (30 Hz) after the frame is logged; it may change
+    fx parameters (an adapter) and the next frames log the new theta. `scenario` perturbs the trial, times in s from
+    cue_on: {"dropout": (t0, duration)} nodes masked; {"cue_jump": (t, new_cue)} the cue moves; {"stop": t} the user
+    stops commanding. The perturbed cue is what the log and the success test use from then on.
     """
+    scenario = scenario or {}
     fx, sphere = Flux(), Sphere(dt=sim_dt)
     for k, val in theta.items():
         setattr(fx, k, float(val))
@@ -127,7 +143,11 @@ def run_trial(trial: int, cue, theta: dict, user_params: UserParams | None = Non
         cue_on = t >= cue_t
         if k % every == 0:
             X = user.nodes(fx.reach)
-            m = mask if user.visible(t) else [0.0] * len(mask)
+            tc = t - cue_t
+            if "cue_jump" in scenario and tc >= scenario["cue_jump"][0]:
+                cue = np.asarray(scenario["cue_jump"][1], float)
+            hidden = "dropout" in scenario and cue_on and scenario["dropout"][0] <= tc < sum(scenario["dropout"])
+            m = mask if user.visible(t) and not hidden else [0.0] * len(mask)
             fx.observe(X[None], np.asarray(m)[None], t)
             if event is None and cue_on and not any(f["event"] == "cue_on" for f in frames):
                 event = "cue_on"
@@ -136,6 +156,9 @@ def run_trial(trial: int, cue, theta: dict, user_params: UserParams | None = Non
                            "v": sphere.v.tolist(), "X": np.round(X, 5).tolist(), "m": m, "theta": th,
                            "event": event, "meta": meta})
             event = None
+            if hook is not None:
+                hook(fx, sphere, CueState(trial, cue, "cue_on" if cue_on else "rest"), m[0] > 0)
+                th = theta_of(fx)
             if cue_on and d <= tol:
                 inside_since = t if inside_since is None else inside_since
                 if t - inside_since >= hold:
@@ -146,7 +169,7 @@ def run_trial(trial: int, cue, theta: dict, user_params: UserParams | None = Non
             if t - cue_t > timeout:
                 frames[-1]["event"] = "timeout"
                 return frames
-        user.step(t, sim_dt, sphere.r, sphere.v, cue, cue_on)
+        user.step(t, sim_dt, sphere.r, sphere.v, cue, cue_on and not ("stop" in scenario and t - cue_t >= scenario["stop"]))
         fx.step(sim_dt)
         sphere.step(fx.force(sphere.r))
         k += 1
