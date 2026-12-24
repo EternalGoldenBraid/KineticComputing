@@ -1,12 +1,14 @@
 ---
 parent: work-packages/wp7-4-adaptive-sphere-control
 nav: "Simulated user sweep"
-status: active
+status: parked
 issue: 8
 date: 2026-12-23
 ---
 
 # Adaptive sphere control: synthetic-user evaluation
+
+**Parked: see branch `archive/wp7-4-cue-adaptation`.** The cue-conditioned substrate adaptation was judged premature; the work continues as [WP7.18](/work-packages/wp7-18-predictive-wind-dialogue). The app keeps the cue, trial loop, logger and replay, and the substrate parameters stay fixed.
 
 **Synthetic data only.** Part of [adaptive sphere control](/work-packages/wp7-4-adaptive-sphere-control), issue [#8](https://github.com/EternalGoldenBraid/KineticComputing/issues/8). It tests the offline harness and the sanity of the loss before any human trial. Nothing here says anything about a person adapting.
 

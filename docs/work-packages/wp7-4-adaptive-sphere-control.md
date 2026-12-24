@@ -2,12 +2,14 @@
 parent: work-packages/wp7-4-personalised-learning
 nav: "Adaptive sphere control"
 order: 1
-status: proposed
+status: parked
 issue: 8
 date: 2026-12-23
 ---
 
 # Adaptive sphere control
+
+**Parked: see branch `archive/wp7-4-cue-adaptation`.** The cue-conditioned substrate adaptation was judged premature; the work continues as [WP7.18](/work-packages/wp7-18-predictive-wind-dialogue). The app keeps the cue, trial loop, logger and replay, and the substrate parameters stay fixed.
 
 **Status: proposed.** First experiment under [WP7.4](/work-packages/wp7-4-personalised-learning), issue [#8](https://github.com/EternalGoldenBraid/KineticComputing/issues/8). No implementation or human trial is claimed.
 
@@ -113,7 +115,7 @@ Reproduce: `uv run pytest tests/test_predict_diff.py` (the scenario is `WIN` in 
 
 A cue and trial logger in the app: show a target sphere, record per trial `t, c, r, v, node positions (masked), θ, outcome`, and replay it offline. The loss above can be computed and plotted from a recording before any adaptation is live. This does not exist yet.
 
-**Implemented in the app (2026-12-23, synthetic only):** `uv run kinetic --preset avatar --trials N` (or `T` / `:trial start N`) shows a translucent amber cue, runs rest, cue, acquired, timeout or lost, and streams one JSON line per frame to `data/trials/<date>-<name>.jsonl` in the shared schema (`interface/trials.py`; node positions only, no images). `--replay-trials FILE` plays a log back; `trials.load(path)` yields trials. The cue exerts no force and does not reach Flux. Panel rows `trials`, `cue_radius`, `hold_time`, `rollout`; `:theta save|load NAME` keeps versioned parameter sets in `data/theta/`; `:rollout held|coast|off` (key `O`, since `P` is pause) draws the `predict.rollout` mean path with a 2-sigma tube and shows the predicted KL loss in the trial line. Headless, a scripted synthetic user swipes toward the cue (fast out, slow back; it needs the uniform substrate, which the app selects): about 12 of 15 cues reached in 120 s. **Online adaptation wired (2026-12-23, synthetic only):** `--adapt off|pc|bptt` (default off; needs `uv sync --all-groups` for torch) and `:adapt on|off|freeze|reset|baseline`, panel row `adapt` (`interface/adapt.py`, on `predict_diff.adapt_step`). It adapts kappa, rho, gamma_s, k_s (never the sphere's mass or damping) only while a cue is on, tracking is valid, the sphere moves toward the cue (not during rest, lost, calibration or pause), one step per four frames from the live state (held drive, coast loss primary). Theta0 is the parameter set at the first adaptation or `:adapt baseline`; `:adapt reset` restores it. It freezes itself with a message when a parameter reaches the +-50 % trust bound or the prediction is non-finite. The HUD shows ADAPTING / FROZEN, loss at the first window vs now and the drift from theta0; the trial log keeps theta per frame and `meta.adapt`. Synthetic result (`--headless --preset avatar --trials 20 --adapt pc --seconds 300`): the predicted loss fell from 64 to 2.2 within the first approach (about 4 s), then rho hit the trust bound and it froze, so later trials ran on the adapted values (20 of 20 reached vs 17 of 20 without adaptation, one seed, not a significant difference). So the trust region, not the learning rate, is the binding limit in this demo; loss over many trials is not shown. Not verified: a human reaching with a camera, the feel of the cue size and hold time, and the rollout against real motion (the tube uses an assumed initial spread).
+**Implemented in the app (2026-12-23, synthetic only):** `uv run kinetic --preset avatar --trials N` (or `T` / `:trial start N`) shows a translucent amber cue, runs rest, cue, acquired, timeout or lost, and streams one JSON line per frame to `data/trials/<date>-<name>.jsonl` in the shared schema (`interface/trials.py`; node positions only, no images). `--replay-trials FILE` plays a log back; `trials.load(path)` yields trials. The cue exerts no force and does not reach Flux. Panel rows `trials`, `cue_radius`, `hold_time`, `rollout`; `:theta save|load NAME` keeps versioned parameter sets in `data/theta/`; `:rollout held|coast|off` (key `O`, since `P` is pause) draws the `predict.rollout` mean path with a 2-sigma tube and shows the predicted KL loss in the trial line. Headless, a scripted synthetic user swipes toward the cue (fast out, slow back; it needs the uniform substrate, which the app selects): about 12 of 15 cues reached in 120 s. Not verified: a human reaching with a camera, the feel of the cue size and hold time, and the rollout against real motion (the tube uses an assumed initial spread).
 
 ## Separation and evaluation
 

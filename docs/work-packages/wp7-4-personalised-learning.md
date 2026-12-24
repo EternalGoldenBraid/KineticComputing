@@ -1,13 +1,15 @@
 ---
 parent: research/kinetic-interface
 nav: "7.4 Personalised learning"
-status: proposed
+status: parked
 owner: Nicklas, kinetic-dev
 issue: 8
 date: 2026-12-22
 ---
 
 # WP7.4: Personalised learning
+
+**Parked: see branch `archive/wp7-4-cue-adaptation`.** The cue-conditioned substrate adaptation was judged premature; the work continues as [WP7.18](/work-packages/wp7-18-predictive-wind-dialogue). The app keeps the cue, trial loop, logger and replay, and the substrate parameters stay fixed.
 
 Issue [#8](https://github.com/EternalGoldenBraid/KineticComputing/issues/8). Pose history and dynamics should predict the cue better than static pose on held-out trials.
 

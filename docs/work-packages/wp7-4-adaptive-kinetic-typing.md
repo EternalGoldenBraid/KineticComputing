@@ -2,12 +2,14 @@
 parent: work-packages/wp7-4-personalised-learning
 nav: "Adaptive kinetic typing"
 order: 2
-status: proposed
+status: parked
 issue: 8
 date: 2026-12-23
 ---
 
 # Adaptive kinetic typing
+
+**Parked: see branch `archive/wp7-4-cue-adaptation`.** The cue-conditioned substrate adaptation was judged premature; the work continues as [WP7.18](/work-packages/wp7-18-predictive-wind-dialogue). The app keeps the cue, trial loop, logger and replay, and the substrate parameters stay fixed.
 
 **Status: proposed.** Follow-up to [adaptive sphere control](/work-packages/wp7-4-adaptive-sphere-control) under [WP7.4](/work-packages/wp7-4-personalised-learning), issue [#8](https://github.com/EternalGoldenBraid/KineticComputing/issues/8). No implementation or human trial is claimed.
 
