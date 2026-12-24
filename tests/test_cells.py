@@ -95,3 +95,21 @@ def test_pointer_marker_is_drawn_at_p_and_nothing_without_it():
     assert pg.image.tobytes(surf, "RGB") == before
     draw_pointer(pg, surf, cam, np.array([-0.2, 0.1]), 0.4, np.array([0.3, 0.0, 0.0]), font)
     assert pg.image.tobytes(surf, "RGB") != before
+
+
+def test_cue_is_a_hexagon_never_a_ring_with_or_without_the_trial_loop(monkeypatch):
+    pg = pytest.importorskip("pygame")
+    from kineticcomputing.interface import app, theme as T
+    from kineticcomputing.interface.planeview import PlaneCamera
+
+    pg.font.init()
+    circles = []
+    monkeypatch.setattr(pg.draw, "circle", lambda surf, col, *a, **k: circles.append(tuple(col)))
+    cells, font, cam = Cells(), pg.font.Font(None, 16), PlaneCamera((400, 300))
+    sphere, trial, rng = Sphere(), None, np.random.default_rng(0)
+    trial = app.new_trial(rng, sphere, cells)
+    assert cells.cell_of(trial.target) != cells.cell_of(sphere.r) and trial.cell_of == cells.cell_of  # reached = inside the cell
+    surf = pg.Surface((400, 300))
+    app._plane_scene(pg, surf, cam, sphere, trial, np.zeros(3), [], None, None, (cells, "off", None, None, font, None))
+    assert T.BERRY not in circles  # the cue is the berry hexagon polygon, no circle in the cue colour
+    assert any(surf.get_at((x, y))[:3] != (0, 0, 0) for x in range(0, 400, 7) for y in range(0, 300, 7))

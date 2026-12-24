@@ -96,9 +96,8 @@ def test_panel_rows_drive_the_loop():
     loop, seen = TrialLoop(), {}
     P = {p.name: p for p in build_params(None, {"overlay": False, "graph": False}, lambda: None, lambda k, v: seen.update({k: v}), None, loop)}
     P["trials"].adjust(1)
-    P["cue_radius"].parse("0.3")
     P["hold_time"].parse("1")
-    assert seen == {"trials": True} and loop.radius == 0.3 and loop.hold == 1.0
+    assert seen == {"trials": True} and "cue_radius" not in P and loop.hold == 1.0
 
 
 def test_theta_store_versions_and_roundtrip(tmp_path):

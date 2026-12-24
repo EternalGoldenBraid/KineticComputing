@@ -95,6 +95,7 @@ class Trial:
     min_dist: float = np.inf
     path_len: float = 0.0
     _last: np.ndarray | None = None
+    cell_of: object = None  # optional r -> cell index: reached means being inside the target's cell instead of within `tol`
 
     def begin(self, sphere: Sphere):
         self.t0 = sphere.t
@@ -109,7 +110,7 @@ class Trial:
         self.min_dist = min(self.min_dist, d)
         self.path_len += float(np.linalg.norm(sphere.r - self._last))
         self._last = sphere.r.copy()
-        if d <= self.tol:
+        if (self.cell_of(sphere.r) == self.cell_of(self.target)) if self.cell_of is not None else d <= self.tol:
             if self.inside_since is None:
                 self.inside_since = sphere.t
             if sphere.t - self.inside_since >= self.hold:

@@ -165,7 +165,8 @@ def label(param, value) -> str:
 
 def render_frame(pg, runs, labels, i, motion: Motion, fonts):
     """One video frame: header, the views side by side, numbers under each. `runs` are simulate() results."""
-    from .app import Camera, C_SPHERE, C_FORCE
+    from .app import C_SPHERE, C_FORCE
+    from .planeview import PlaneCamera
     from .fluxview import draw_slice
 
     small, tiny = fonts
@@ -180,12 +181,8 @@ def render_frame(pg, runs, labels, i, motion: Motion, fonts):
         x0 = 6 + k * (PANEL + 6)
         view = surf.subsurface(pg.Rect(x0, HEAD, PANEL, PANEL))
         view.fill((20, 24, 30))
-        cam = Camera((PANEL, PANEL), dist=3.3)
-        c = [np.array([a, b, d]) for a in (-1, 1) for b in (-1, 1) for d in (-1, 1)]
-        for p in range(8):
-            for q in range(p + 1, 8):
-                if np.sum(np.abs(c[p] - c[q])) == 2:
-                    pg.draw.line(view, (90, 96, 106), cam.project(c[p])[0], cam.project(c[q])[0], 1)
+        cam = PlaneCamera((PANEL, PANEL), unit=0.4)
+        pg.draw.rect(view, (90, 96, 106), pg.Rect(cam.project((-1, 1, 0))[0], (2 * cam.unit, 2 * cam.unit)), 1)
         fx = s["flux"]
         if fx.substrate == "spatial" or fx.substrate == "uniform":
             draw_slice(pg, view, cam, fx.force, 2, s["r"][2], F_REF, fx.n, tiny, arrows=7, legend=False)

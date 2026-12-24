@@ -14,11 +14,11 @@ from .theme import ACCENT, DIM, TEXT as FG
 C_OK, C_BAD = T.SAGE, T.CLAY
 
 HELP = [
-    ("Sphere", [("arrows", "x / y force"), ("Q / E", "depth: away / toward"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
+    ("Sphere", [("arrows", "x / y force"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue (skips the trial in trial mode)"), ("P", "pause"), ("T", "cue trials on / off"), ("N", "skip trial")]),
-    ("View", [("V", "camera overlay <-> free 3D"), ("G", "graph view (skeleton)"),
+    ("View", [("V", "camera backdrop on / off"), ("G", "graph view (skeleton)"),
               ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
-    ("Flux", [(":set substrate spatial", "spatial (default) or uniform"), (":set slice x", "slice axis of the arrow field")]),
+    ("Flux", [(":set substrate spatial", "spatial (default) or uniform")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help kappa", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
@@ -43,7 +43,6 @@ PARAM_DOC = {
     "v_dead": ("shoulder widths/s", "deadband: node speeds below this give no force, so a still body keeps the field at rest (set by calibrate)"),
     "min_cutoff": ("Hz", "velocity filter at rest: lower = calmer idle field but slower to follow a gesture (set by calibrate)"),
     "beta": ("s", "how quickly the velocity filter opens up when the node accelerates: higher = less lag, more noise passes"),
-    "slice": ("axis", "view only: the arrow slice is normal to this axis"),
     "mirror": ("switch", "flip left/right so the sphere moves like your reflection (recalibrates)"),
     "slots": ("count", "how many people or hands are tracked at once (each gets its own slot; all push the one shared field); changing it restarts tracking"),
     "select": ("choice", "which pose nodes count: all, a preset (hands+feet, face-min, ...) or custom; the others are dimmed in the graph and add no momentum"),
@@ -51,7 +50,6 @@ PARAM_DOC = {
     "use_group": ("switch", "add or remove the chosen group from the selection (makes it custom; the origin is then the centroid of the visible selected nodes)"),
     "mouth": ("switch", "face only: an open mouth multiplies kappa by 1 to 3"),
     "trials": ("switch", "cue trials: a translucent target appears, steer the sphere onto it and hold; each trial is logged to data/trials/ (node positions only); the cue exerts no force"),
-    "cue_radius": ("cube half-sides", "how close the sphere must come to the cue to count; smaller = harder"),
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "cells": ("choice", "view only: shade each hexagon by the probability that the sphere stops there; coast = if you let go (sage), predict = the predictor's guess (amber inner cell); outlines mark the likeliest cell"),
     "reach": ("0 to 3 half-sides, 0 = off", "pointer mode: ℓ: the size of the gust around the one pointer (the weighted mean of the selected nodes), a soft amber disc; the line shows the distance to the sphere. View only for now: the physics is still the global flux"),
@@ -137,8 +135,7 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
                   Param("min_cutoff", lambda: fx.node_filter.min_cutoff, lambda v: [setattr(f, "min_cutoff", max(v, 0.2)) for f in (fx.vel_filter, fx.node_filter)], 0.25, 0.2, 10.0),
                   Param("beta", lambda: fx.node_filter.beta, lambda v: [setattr(f, "beta", max(v, 0.0)) for f in (fx.vel_filter, fx.node_filter)], 0.05, 0.0, 5.0),
                   Param("sigma", lambda: fx.sigma, lambda v: setattr(fx, "sigma", max(v, 0.05)), 0.05, 0.05, 1.0, when=spatial),
-                  Param("diffuse", lambda: fx.diffuse, lambda v: setattr(fx, "diffuse", v), 0.1, 0.0, 2.0, when=spatial),
-                  Param("slice", lambda: fx.slice, lambda v: setattr(fx, "slice", v), choices=("x", "y", "z"), when=spatial)]
+                  Param("diffuse", lambda: fx.diffuse, lambda v: setattr(fx, "diffuse", v), 0.1, 0.0, 2.0, when=spatial)]
 
         def set_mirror(v):
             m.mirror = bool(v)
@@ -154,7 +151,6 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
               Param("use_group", lambda: sel.has(sel.group), lambda v: sel.toggle(on=bool(v)), when=has)]
     if loop is not None:
         P += [Param("trials", lambda: loop.enabled, lambda v: on_view("trials", bool(v))),
-              Param("cue_radius", lambda: loop.radius, lambda v: setattr(loop, "radius", max(v, 0.03)), 0.01, 0.03, 0.5),
               Param("hold_time", lambda: loop.hold, lambda v: setattr(loop, "hold", max(v, 0.05)), 0.1, 0.05, 3.0)]
     if (cells := state.get("cell_obj")) is not None:
         P += [Param("cells", lambda: state["cells"], lambda v: on_view("cells", v), choices=("off", "coast", "predict", "both")),

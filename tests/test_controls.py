@@ -293,7 +293,7 @@ def test_flux_params_follow_the_substrate(setup):
     c = Flux()
     p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, flux=c), {})
     names = lambda: [x.name for x in p.shown]
-    assert {"kappa", "dynamics", "rho", "gamma_s", "k_s", "c", "substrate", "sigma", "diffuse", "slice"} <= set(names())
+    assert {"kappa", "dynamics", "rho", "gamma_s", "k_s", "c", "substrate", "sigma", "diffuse"} <= set(names())
     assert "tau_s" not in names()
     p.cmd = "set dynamics first"
     p.handle(pg, key(pg.K_RETURN, "\r"))
@@ -332,15 +332,13 @@ def test_sphere_force_is_the_trilinearly_sampled_field_and_uniform_is_unchanged(
     assert np.allclose(fx.force(r), fx.p)
 
 
-def test_fluxview_draws_every_slice_axis():
+def test_fluxview_draws_the_plane_slice():
     from kineticcomputing.interface.fluxview import draw_slice
-    from kineticcomputing.interface.app import Camera
+    from kineticcomputing.interface.planeview import PlaneCamera
 
     pg.init()
     surf = pg.Surface((400, 300))
-    font = pg.font.Font(None, 16)
-    for ax in range(3):
-        draw_slice(pg, surf, Camera((400, 300), dist=4.0), lambda p: np.array([0.0, 1.0, 0.0]), ax, 0.0, 1.0, 12, font)
+    draw_slice(pg, surf, PlaneCamera((400, 300)), lambda p: np.array([0.0, 1.0, 0.0]), 2, 0.0, 1.0, 12, pg.font.Font(None, 16))
 
 
 def _face(t, dy=0.0, dx=0.0, mouth=0.0, present=True):

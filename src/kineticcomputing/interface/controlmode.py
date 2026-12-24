@@ -26,7 +26,6 @@ class Flux:
     vel_filter: OneEuro = field(default_factory=lambda: OneEuro(min_cutoff=2.0, beta=0.2, d_cutoff=2.0))
     v_mean: np.ndarray = field(default_factory=lambda: np.zeros(3))
     p: np.ndarray = field(default_factory=lambda: np.zeros(3))
-    slice: str = "z"  # view only: the arrow/heat slice is normal to this axis
     substrate: str = "spatial"  # "uniform": F = p everywhere; "spatial": F(r) is the grid field below (WP7.13 stage 2)
     sigma: float = 0.3  # Gaussian kernel width of a node's injection, in cube half-sides
     diffuse: float = 0.3  # per-second mixing of each cell with its neighbours

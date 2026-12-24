@@ -2,8 +2,8 @@
 
 Run (window):    uv run kinetic   (or: python -m kineticcomputing.interface.app)
 Run (headless):  uv run python -m kineticcomputing.interface.app --headless --out data/kinetic
-Keys: arrows = x/y force, Q/E = depth (z) force, Space = reset sphere to the centre and restart the trial,
-R = new target, P = pause, C = recalibrate, D = dev panel, V = view, G = graph view, Tab = panel focus (j/k h/l),
+Keys: arrows = x/y force, Space = reset sphere to the centre and restart the trial,
+R = new target, P = pause, C = recalibrate, D = dev panel, V = camera backdrop, G = graph view, Tab = panel focus (j/k h/l),
 : = command line, ? = help, Esc = quit.
 Inputs: synthetic, keyboard, pose replay, avatar (--pose-avatar, optional --avatar-script), live webcam (--pose-live, --hand-live, --face-live).
 """
@@ -29,40 +29,6 @@ C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.BERRY, T.GOLD, T.SAGE,
 GAIN = 6.0  # force magnitude for full key deflection
 
 
-class Camera:
-    def __init__(self, size, yaw=0.6, pitch=0.35, dist=4.2, focal=1.8):
-        self.w, self.h = size
-        self.yaw, self.pitch, self.dist, self.focal = yaw, pitch, dist, focal
-        cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
-        ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
-        rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
-        self.R = rx @ ry
-
-    def project(self, p):
-        q = self.R @ np.asarray(p, float)
-        z = self.dist + q[2]
-        s = self.focal * min(self.w, self.h) / 2 / z
-        return (self.w / 2 + s * q[0] * 1.0, self.h / 2 - s * q[1]), s, z
-
-
-class OverlayCamera:
-    """Pinhole at the physical camera: looking along -z from z = dist, so x/y of the volume line up with the image.
-
-    The camera image is the plane z = 0 (the cube cross-section [-1, 1]^2 spans `unit` pixels per half-side);
-    points toward the camera (z > 0) appear larger and spread outward, points away shrink toward the centre.
-    """
-
-    def __init__(self, size, dist=3.0, unit=0.42):
-        self.w, self.h = size
-        self.dist, self.unit = dist, unit * size[1]
-
-    def project(self, p):
-        p = np.asarray(p, float)
-        z = self.dist - p[2]
-        s = self.unit * self.dist / z
-        return (self.w / 2 + s * p[0], self.h / 2 - s * p[1]), s, z
-
-
 def backdrop_surface(pg, img_bgr, size, mirror=False, dim=0.55):
     """Camera image as a dimmed pygame surface scaled to the window."""
     import cv2
@@ -81,7 +47,7 @@ class KeyboardInput:
     def sample(self, sphere, trial, t):
         k = self.pg.key.get_pressed()
         pg = self.pg
-        return GAIN * np.array([k[pg.K_RIGHT] - k[pg.K_LEFT], k[pg.K_UP] - k[pg.K_DOWN], k[pg.K_e] - k[pg.K_q]], float)
+        return GAIN * np.array([k[pg.K_RIGHT] - k[pg.K_LEFT], k[pg.K_UP] - k[pg.K_DOWN], 0.0], float)
 
 
 class SyntheticInput:
@@ -96,13 +62,13 @@ class SyntheticInput:
         return f if n <= GAIN else f * GAIN / n
 
 
-def new_trial(rng, sphere, plane=False):
+def new_trial(rng, sphere, cells):
+    """A free-running cue: the centre of a random cell away from the sphere; reached when the sphere is inside that cell."""
     while True:
-        tgt = rng.uniform(-0.7, 0.7, 3)
-        if plane:
-            tgt[2] = 0.0
+        tgt = cells.lat.centres[int(rng.integers(len(cells.lat.centres)))]
+        tgt = np.array([tgt[0], tgt[1], 0.0])
         if np.linalg.norm(tgt - sphere.r) > 0.7:
-            return Trial(target=tgt)
+            return Trial(target=tgt, cell_of=cells.cell_of)
 
 
 HUD_H, LEGEND_H = 128, 28  # text strip above and one quiet key line below the scene, so neither overlaps the cube
@@ -172,7 +138,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
     scene = surf.subsurface(rect)
     if backdrop is not None:
         scene.blit(backdrop, (0, 0))
-    _scene(pg, scene, cam, sphere, trial, field, force, trail, viz, loop, plane, inp)
+    _plane_scene(pg, scene, cam, sphere, trial, force, trail, viz, loop, plane, inp)
     if extra is not None:
         extra(scene)
     draw_pill(pg, surf, title_font or font, 12, 6, mode[0], mode[1])
@@ -202,7 +168,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
 
 
 def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, inp=None):
-    """The 2D scene (WP7.19): the square cross-section z = 0, the field slice, the hexagonal cells, trail, sphere, force. No depth cues."""
+    """The scene: the square plane z = 0, the field slice, the hexagonal cells, trail, sphere, force. No depth cues."""
     sq = [cam.project([x, y, 0])[0] for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
     pg.draw.polygon(surf, DIM, sq, 1)
     if viz is not None:
@@ -224,10 +190,9 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     cells, mode, p_coast, p_pred, font, gust = plane
     on = loop is not None and loop.used
     cue_cell = loop.cue_cell if on and loop.cue_visible else None
+    if not on and trial is not None:  # the free-running cue is a cell too, drawn as the same berry hexagon
+        cue_cell = cells.cell_of(trial.target)
     draw_cells(pg, surf, cam, cells, font, mode, p_coast, p_pred, cue_cell, cells.cell_of(sphere.r))
-    if not on and trial is not None:  # the free-running cue (no trial loop): a ring at its plane position
-        tp, ts, _ = cam.project(trial.target)
-        pg.draw.circle(surf, C_TARGET, tp, max(3, int(trial.tol * ts)), 2)
     pts = [cam.project(p)[0] for p in trail]
     if len(pts) > 1:
         pg.draw.lines(surf, T.SAGE, False, pts, 2)
@@ -242,66 +207,6 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     slots = getattr(inp, "slots", None)
     people = list(np.flatnonzero(slots.occupied)) if slots is not None else []
     cell_legend(pg, surf, font, mode, p_coast, p_pred, cells, None if cue_cell is None else cells.lat.label(cue_cell), people)
-
-
-def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=None, plane=None, inp=None):
-    if plane is not None:
-        return _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, inp)
-    c = [np.array([x, y, z]) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
-    edges = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.sum(np.abs(c[i] - c[j])) == 2]
-    nearest = min(range(8), key=lambda i: cam.project(c[i])[2])
-    for i, j in edges:
-        near = nearest in (i, j)
-        pg.draw.line(surf, FG if near else DIM, cam.project(c[i])[0], cam.project(c[j])[0], 2 if near else 1)
-    for g in np.linspace(-1, 1, 5):  # floor grid at y = -1 for a depth cue
-        pg.draw.line(surf, T.FAINT, cam.project([g, -1, -1])[0], cam.project([g, -1, 1])[0], 1)
-        pg.draw.line(surf, T.FAINT, cam.project([-1, -1, g])[0], cam.project([1, -1, g])[0], 1)
-    if not isinstance(field, UniformField):  # field slice at z = 0
-        for gx in np.linspace(-0.8, 0.8, 5):
-            for gy in np.linspace(-0.8, 0.8, 5):
-                p = np.array([gx, gy, 0.0])
-                a, _, _ = cam.project(p)
-                b, _, _ = cam.project(p + 0.05 * field.force(p, sphere.t))
-                pg.draw.line(surf, C_FIELD, a, b, 2)
-    if viz is not None:  # the force field: dense slice with heatmap (spatial) or a 5x5 arrow slice (uniform)
-        fn, spatial = viz
-        if spatial is None:
-            for gx in np.linspace(-0.8, 0.8, 5):
-                for gy in np.linspace(-0.8, 0.8, 5):
-                    p = np.array([gx, gy, sphere.r[2]])
-                    F = fn(p)
-                    n = np.linalg.norm(F)
-                    if n > 1e-6:
-                        a, _, _ = cam.project(p)
-                        b, _, _ = cam.project(p + F * min(0.1, 0.3 / n))
-                        pg.draw.line(surf, C_FIELD, a, b, 2)
-                        pg.draw.circle(surf, C_FIELD, b, 2)
-        else:
-            draw_slice(pg, surf, cam, fn, spatial["axis"], sphere.r[spatial["axis"]], spatial["f_ref"], spatial["n"], spatial["font"],
-                       **{k: spatial[k] for k in ("efn", "e_ref", "kind") if k in spatial})
-    # target: ring plus a drop line to the floor
-    cue, tol, show = (loop.cue, loop.radius, loop.cue_visible) if loop is not None and loop.used else (trial.target, trial.tol, True)
-    if show:  # a small translucent amber sphere; it exerts no force
-        tp, ts, _ = cam.project(cue)
-        rad = max(3, int(tol * ts))
-        pg.draw.line(surf, T.BARK, tp, cam.project([cue[0], -1, cue[2]])[0], 1)
-        glass = pg.Surface((2 * rad + 2, 2 * rad + 2), pg.SRCALPHA)
-        pg.draw.circle(glass, (*C_TARGET, 70), (rad + 1, rad + 1), rad)
-        surf.blit(glass, (tp[0] - rad - 1, tp[1] - rad - 1))
-        pg.draw.circle(surf, C_TARGET, tp, rad, 2)
-    pts = [cam.project(p)[0] for p in trail]
-    if len(pts) > 1:
-        pg.draw.lines(surf, T.SAGE, False, pts, 2)
-    # shadow on floor, then sphere (size encodes depth)
-    sh, ss, _ = cam.project([sphere.r[0], -1, sphere.r[2]])
-    pg.draw.ellipse(surf, T.PANEL, (sh[0] - sphere.radius * ss, sh[1] - sphere.radius * ss * 0.35,
-                                        2 * sphere.radius * ss, 0.7 * sphere.radius * ss))
-    sp, ssz, _ = cam.project(sphere.r)
-    pg.draw.circle(surf, C_SPHERE, sp, max(3, int(sphere.radius * ssz)))
-    if np.linalg.norm(force) > 1e-6:
-        tip, _, _ = cam.project(sphere.r + 0.15 * force)
-        pg.draw.line(surf, C_FORCE, sp, tip, 3)
-        pg.draw.circle(surf, C_FORCE, tip, 4)
 
 
 def cell_fields(cells, cellp, loop, sphere, model=None, reach=None, pointer=None) -> dict:
@@ -364,7 +269,6 @@ def run(args):
     from .controlmode import Flux
     from .controls import ControlPanel, build_params, draw_help
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, draw_banner, draw_dev, input_state
-    from .fluxview import AXES
     from .graphview import draw_flux, draw_graph
     from .selectstate import SelectState
     from .slotstate import slots_of
@@ -379,11 +283,10 @@ def run(args):
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
             "predict": args.predict, "learn": "on", "cells": args.cells,
             "reach": args.reach or 0.0, "pointer": args.reach is not None}
-    plane = not args.volume
     from . import hexgrid
 
     cells = hexgrid.Cells(args.cell_labels, depth=args.well_depth)
-    view["cell_obj"] = cells if plane else None
+    view["cell_obj"] = cells
     rng = np.random.default_rng(args.seed)
     gstate = {"p": None, "u": np.zeros(2)}
     tracker = GU.PointerTracker()
@@ -391,8 +294,8 @@ def run(args):
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     from .trials import ReachScript, TrialLoop
 
-    loop = TrialLoop(n=args.trials, radius=args.cue_radius, hold=args.hold_time, seed=args.seed)
-    loop.cells = cells if plane else None
+    loop = TrialLoop(n=args.trials, hold=args.hold_time, seed=args.seed)
+    loop.cells = cells
     reach = None
     if args.trials and args.pose_avatar and not args.avatar_script and args.headless:
         reach = ReachScript(loop, sphere)  # the synthetic user reaches for each cue, so the loop runs without a camera
@@ -421,7 +324,7 @@ def run(args):
     script = getattr(inp, "script", None)
     dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
     title_font = pg.font.SysFont("dejavusans", 20, bold=True)
-    trial = new_trial(rng, sphere, plane)
+    trial = new_trial(rng, sphere, cells)
     trial.begin(sphere)
     trail, log, shots = [], [], []
     from .trials import TrialLoop, TrialLog, frame_record, log_path
@@ -503,14 +406,14 @@ def run(args):
         elif name == "reset":  # sphere to the centre, same cue, fresh trial clock; physics itself is untouched
             sphere.r, sphere.v, trail = np.zeros(3), np.zeros(3), []
             loop.restart_cue(sphere.t)
-            trial = Trial(target=trial.target)
+            trial = Trial(target=trial.target, cell_of=cells.cell_of)
             trial.begin(sphere)
             fb.say("toast", "sphere reset to the centre, trial restarted", sphere.t, C_OK)
         elif name == "cue" and loop.used:
             loop.skip(sphere.t)
             fb.say("toast", "trial skipped", sphere.t)
         elif name == "cue":
-            trial = new_trial(rng, sphere)
+            trial = new_trial(rng, sphere, cells)
             trial.begin(sphere)
             fb.say("toast", "new cue", sphere.t)
         return True
@@ -638,7 +541,7 @@ def run(args):
             else:
                 sphere.t, sphere.r, sphere.v = rec["t"], np.array(rec["r"]), np.array(rec["v"])
                 loop.cue, loop.index = np.array(rec["cue"]), rec["trial"]
-                loop.cue_cell = rec.get("cue_cell", cells.cell_of(loop.cue) if plane else None)
+                loop.cue_cell = rec.get("cue_cell", cells.cell_of(loop.cue))
                 ev = rec["event"]
                 if ev in ("start", "cue_on"):
                     loop.state, loop._t_state = "cue_on", loop._t_state if ev == "cue_on" else rec["t"]
@@ -678,12 +581,10 @@ def run(args):
                 fx.felt = fx.force(sphere.r)
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
             f = u + field.force(sphere.r, sphere.t)
-            if plane:  # the sphere lives on the plane z = 0: no z force, cell wells in x, y (zero at depth 0)
-                f = f + cells.force(sphere.r)
-                f[2] = 0.0
+            f = f + cells.force(sphere.r)  # the sphere lives on the plane z = 0: no z force, cell wells in x, y (zero at depth 0)
+            f[2] = 0.0
             sphere.step(f)
-            if plane:
-                sphere.r[2], sphere.v[2] = 0.0, 0.0
+            sphere.r[2], sphere.v[2] = 0.0, 0.0
             if not loop.used:
                 trial.update(sphere)
         state = input_state(inp)
@@ -703,7 +604,7 @@ def run(args):
                 theta = {"rho": fx.rho, "gamma_s": fx.gamma_s, "k_s": fx.k_s, "c": fx.c, "kappa": fx.kappa, "sigma": fx.sigma}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
                                         {"dynamics": fx.dynamics, "select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
-                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"])) if plane else None))
+                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"]))))
         if not paused:
             trail.append(sphere.r.copy())
             trail = trail[-180:]
@@ -712,14 +613,14 @@ def run(args):
             r = trial.result
             fb.say("result", f"REACHED in {r['time_to_acquire']:.1f} s" if r["success"] else f"TIMEOUT, {r['final_distance']:.2f} from the cue",
                    sphere.t, C_OK if r["success"] else C_BAD, dur=2.0)
-            trial = new_trial(rng, sphere, plane)
+            trial = new_trial(rng, sphere, cells)
             trial.begin(sphere)
             trail = []
         frame = getattr(inp, "frame", None)
         use_ov = view["overlay"]
         size = screen.get_size()
         rect = scene_rect(pg, size, dev)
-        cam = PlaneCamera(rect.size) if plane else OverlayCamera(rect.size) if use_ov else Camera(rect.size, dist=4.0)
+        cam = PlaneCamera(rect.size)
         mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
         backdrop = None
         if use_ov:
@@ -732,20 +633,20 @@ def run(args):
             extra = dots
         if has_map and not paused and view["learn"] != "off":
             predictor.observe_flux(sphere.t, fx, sphere)
-        want_cells = plane and view["cells"] != "off"
+        want_cells = view["cells"] != "off"
         if has_map and (view["predict"] != "off" or wlog is not None or want_cells) and (frame_no % 3 == 0 or pred is None):
             coast, live = predictor.paths(fx, sphere)
             if view["learn"] == "off":
                 live = None
             pred = (coast, live) if coast is not None else None
             cellp = None
-            if plane and pred is not None:
+            if pred is not None:
                 cov = lambda path: None if path[1] is None else path[1][-1]
                 cellp = (cells.probs(coast[0], cov(coast)), None if live is None else cells.probs(live[0], cov(live)))
             if wlog is not None and not paused and pred is not None:
                 wlog.write(sphere.t, *rollview.wind_state(fx, sphere), sphere.r, sphere.v, None if live is None else live[0][:, 0:3],
                            coast[0][:, 0:3], predictor.m.dt if predictor.kind == "tpc" else rollview.DT, predictor.status() if view["learn"] != "off" else {"update": "off"},
-                           extra=cell_fields(cells, cellp, loop, sphere) if plane else None)
+                           extra=cell_fields(cells, cellp, loop, sphere))
         if has_map and view["predict"] != "off" and pred is not None:
             (cm, cc), live = pred
             lab = f"{rollview.HORIZON:.1f} s"
@@ -762,12 +663,12 @@ def run(args):
         if has_map:
             sp = None
             if fx.substrate == "spatial":
-                sp = {"axis": AXES.index(fx.slice), "f_ref": max(fx.kappa * fx.tau_s * 0.5, 1e-6), "n": fx.n, "font": font}
+                sp = {"f_ref": max(fx.kappa * fx.tau_s * 0.5, 1e-6), "n": fx.n, "font": font}
                 if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
         status = (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
-        pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"]) if has_map and view["pointer"] else None) if plane else None
+        pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"]) if has_map and view["pointer"] else None)
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop, pl, inp)
         if calib.active:
@@ -840,21 +741,18 @@ def main(argv=None):
     ap.add_argument("--jitter", type=float, default=0.0, help="--people-demo: Gaussian detector noise in metres on every node (0.002 is a steady webcam); for calibration demos")
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
-    ap.add_argument("--overlay", action="store_true", help="start in the camera-overlay view (V toggles); the image is the plane z = 0")
+    ap.add_argument("--overlay", action="store_true", help="start in the camera-backdrop view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
     ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live / --face-live: device index or a name substring (e.g. rgb, ir, integrated)")
     ap.add_argument("--size", type=lambda v: [int(x) for x in v.lower().split("x")], default=[960, 720], metavar="WxH",
                     help="initial window size; the window is resizable, F11 toggles fullscreen")
     ap.add_argument("--trials", type=int, default=0, metavar="N", help="run N cue trials (a translucent target to steer the sphere onto) and log them to data/trials/ (WP7.4); 0 = off")
-    ap.add_argument("--cue-radius", type=float, default=0.15, help="the sphere must come within this distance of the cue (cube half-sides)")
     ap.add_argument("--hold-time", type=float, default=0.3, help="seconds the sphere must stay within the cue radius")
     ap.add_argument("--trial-name", default="", help="name part of the trial log file data/trials/<date>-<name>.jsonl (default: the preset)")
     ap.add_argument("--replay-trials", default="", metavar="FILE", help="play a trial log (data/trials/*.jsonl) back in the viewer: logged sphere, cue and nodes")
     ap.add_argument("--predict", choices=("off", "on", "coast", "both"), default="off", help="draw the predicted-motion path (amber) and the coast reference (sage); key O cycles")
     ap.add_argument("--predictor", choices=("tpc", "stub"), default="tpc", help="wind predictor: tpc = WindTPC (Cairn), stub = one-source AR(1) fallback")
     ap.add_argument("--wind-log", default="", metavar="NAME", help="stream wind state, forecasts and the model status to data/wind/NAME.jsonl (needs a flux input)")
-    ap.add_argument("--plane", action="store_true", help="2D mode (default): the sphere lives on the plane z = 0 over a hexagonal cell lattice; depth is not drawn or simulated")
-    ap.add_argument("--volume", action="store_true", help="the earlier 3D cube view and physics instead of the plane")
     ap.add_argument("--cells", choices=("off", "coast", "predict", "both"), default="both", help="shade cells by p(stop cell): coast (sage), predicted (amber); plane mode")
     ap.add_argument("--cell-labels", default="", metavar="TEXT", help="cell labels: one per character ('abc') or comma separated ('a,b,SPC'); default A-Z and 12 controls")
     ap.add_argument("--reach", type=float, default=None, metavar="L", help="pointer mode (WP7.20): local gust of size L (cube half-sides): one pointer (mean of the selected nodes) pushes the substrate near it; default is the global flux")
