@@ -18,7 +18,9 @@ steps stall in the poorly conditioned directions of the basis and leave z at its
 learn, slower than the latent (each step is a fraction of the way to a discounted minimiser): A to the ridge-regularised
 least-squares map z[t-1] -> z[t] with forgetting (the preconditioned form of -dE/dA = e_z z[t-1]^T / sig_z^2), B along
 -dE/dB = (Phi^T G^T e_s) z[t]^T / sig_s^2, normalised. The spectral radius of A is capped, so the latent forecast cannot
-grow. Forecasting rolls z with A and s with f, from the given s.
+grow. Forecasting rolls z with A and s with f, from the given s, shrinking z by `decay` (0.8) per step: without it the
+forecast overshoots at reversals. Defaults (k=5, sig_z=0.03, decay=0.8) were chosen on synthetic seeds 100,101 and
+checked on 102,103; with decay, results are flat in sig_z. A fixed-decay AR baseline is within ~2% of this model.
 
 The plane is a slice: the Laplacian and diffusion act in the plane only, and the part of the real drive that is not planar
 is absorbed by the latent. Pure numpy; Substrate.step matches Flux._step2 on a field that does not vary along z.
@@ -105,10 +107,10 @@ class Forecast:
 @dataclass
 class WindTPC:
     sub: Substrate = field(default_factory=Substrate)
-    k: int = 3  # basis centres per axis, latent size L = 2 k^2
+    k: int = 5  # basis centres per axis, latent size L = 2 k^2
     width: float = 0.6  # Gaussian basis width, cube half-sides
     sig_s: float = 0.05  # std of the wind residual
-    sig_z: float = 0.01  # std of the latent transition (the latent's own scale is ~0.03; 3e-3 and 3e-2 forecast worse, see the WP page)
+    sig_z: float = 0.03  # std of the latent transition; with `decay` the forecast is flat for 0.03 to 1 (WP page)
     lr_a: float = 1.0  # A moves this fraction of the way to the discounted minimiser of sum |e_z|^2 per observation
     forget: float = 0.995  # discount per observation of that sum
     ridge: float = 1e-3  # weight of the pull toward the initial A, so unexcited directions stay put
@@ -116,6 +118,8 @@ class WindTPC:
     rho_a: float = 0.995  # cap on the spectral radius of A
     a0: float = 0.8  # A starts at a0 I, B at I
     orthonormal: bool = False  # orthonormalise the basis (measured worse here: the unexcited directions get amplified)
+    decay: float = 0.8  # extra per-step shrink of z in the forecast only (1 = none): a trust in the extrapolated source
+    u_max: float = float("inf")  # clip of the forecast source, in units of the largest source rms seen so far
     horizon: float = 1.0  # default forecast horizon, s
     version: str = "wind_tpc-0.1"
 
@@ -146,6 +150,7 @@ class WindTPC:
         self.A0 = self.A.copy()
         self.R = self.ridge * np.eye(self.L)  # discounted second moment of the latent z[t-1] ...
         self.C = self.ridge * self.A0  # ... and its cross moment with z[t]; A moves toward C R^-1
+        self.u_scale = 0.0  # largest rms of an inferred source so far
         self.z = np.zeros(self.L)  # latest inferred z: the drive of the last observed transition
         self.s = None
         self.t = None
@@ -207,6 +212,7 @@ class WindTPC:
             self.B += self.lr_b * np.outer(GP.T @ e_s, z) / ((z @ z + 1e-4) * np.linalg.norm(GP, 2) ** 2)
             self.updates += 1
         self.z, self.s, self.t, self.dt = z, s, t, dt
+        self.u_scale = max(self.u_scale, float(np.sqrt(((self.Phi @ (self.B @ z)) ** 2).mean())))
         self.n_obs += 1
         self.last = {"e_s": float(np.linalg.norm(e_s)), "e_z": float(np.linalg.norm(e_z)),
                      "E": float(0.5 * (e_s @ e_s) / self.sig_s**2 + 0.5 * (e_z @ e_z) / self.sig_z**2)}
@@ -228,8 +234,10 @@ class WindTPC:
         z = self.z.copy()
         Fs, Ps, us = [], [], []
         for _ in range(h):
-            z = self.A @ z
+            z = self.decay * (self.A @ z)
             u = (self.Phi @ (self.B @ z)).reshape(n, n, 2)
+            if np.isfinite(self.u_max):
+                u = u * min(1.0, self.u_max * self.u_scale / max(float(np.sqrt((u**2).mean())), 1e-12))
             s = self.sub.step(s, u, self.dt)
             Fs.append(s[0]), Ps.append(s[1]), us.append(u)
         t0 = 0.0 if self.t is None else self.t

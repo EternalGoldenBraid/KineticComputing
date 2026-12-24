@@ -37,19 +37,34 @@ E   = |e_s|^2 / 2 sig_s^2 + |e_z|^2 / 2 sig_z^2
 
 **API.** `WindTPC(sub=Substrate(), k=3, ...)`; `.observe(t, s) -> {e_s, e_z, E}`; `.forecast(s=None, h=None) -> Forecast(t, F, P, u)`; `.coast(s, h)`; `.freeze()`, `.unfreeze()`, `.reset()`, `.state_dict()`; `slice_state(flux)`, `embed(F2)`, `Substrate.from_flux(flux)`. `h` is in steps of the mean observation interval (default 1 s).
 
-**What I found while building it.** One deterministic planar source that moves and reverses (2 s period), 700 frames at 30 fps, forecast +1 s, n = 74 forecasts after 500 frames of learning. One synthetic trace, with `sig_z` chosen on it: this is not an evaluation.
+**Revision after Vernier's evaluation (synthetic only).** The first version did not beat coast (12 to 20 % worse wind error, forecast peak |F| 9.3 against 1.15). Cause: the latent rolled forward undamped, so at a reversal the forecast kept pushing the old source and overshot; the result was also very sensitive to `sig_z`, which I had set by hand on one trace (the "0.23 against 0.648" I reported earlier came from that trace and is withdrawn).
 
-| Predictor | endpoint error of F at +1 s (mean L2 over the plane) |
-| --- | --- |
-| coast (u = 0) | 0.648 |
-| tPC, learning on | 0.23 |
-| tPC, frozen at A = 0.8 I | 0.635 |
+Changes: the forecast shrinks `z` by `decay` per step (`z <- decay * A z`); `decay`, `sig_z` and the basis size `k` are chosen by validation, not by hand. Tuning on synthetic seeds 100, 101 (scenarios swipes, reversals, two, mixed; 60 s; wind RMS averaged over leads 1 to 30 frames; last 40 % held out), confirmed on seeds 102, 103; Vernier's seeds 0 to 4 were not used for tuning. Ratio of wind RMS to coast (lower is better):
 
-- `A` must be learned: frozen, the latent only decays and the forecast is no better than coast.
-- Latent inference by a few gradient steps stalled in the poorly conditioned directions of the Gaussian basis (z stayed at its own prediction there, and learning then fitted its own output). Solving the quadratic exactly fixed that.
-- The result is sensitive to `sig_z`, the prior on the latent transition: 3e-3 gives 0.64 (no gain), 1e-2 gives 0.23, 3e-2 gives 0.53, 1.0 gives 1.0 (worse than coast). The default 1e-2 was set on this trace. Orthonormalising the basis was worse (0.99).
-- One-step prediction of the latent barely constrains a slow rotation (6 degrees per frame here), so a longer horizon is not guaranteed; the damped, non-rotating solution is the failure mode.
-- Other sources (two sources, stillness, swipes) are for Vernier's evaluation; I claim nothing beyond this trace.
+| Predictor | tuning seeds | validation seeds |
+| --- | --- | --- |
+| coast | 1 (0.0441) | 1 (0.0455) |
+| tPC, no decay (old defaults) | 1.11 | not run |
+| fixed-decay AR, `a = 0.8`, no learning | 0.905 | 0.917 |
+| tPC, decay 0.8, k = 3 | 0.912 | 0.923 |
+| tPC, decay 0.8, k = 5 (new default) | 0.890 | 0.895 |
+
+- With decay 0.8 the result is flat in `sig_z` from 0.03 to 1.0 (0.911 to 0.913), so the sensitivity was the missing damping. Decay 0.8 was the best of 0.7 to 0.95. `k` saturates at 5 to 6.
+- **The honest reading:** most of the gain over coast is the decay. A one-parameter fixed-decay AR gets 0.917 on validation, tPC 0.895, a gap of about 2 %. Learning `A` adds 1 to 3 % (`lr_a = 0`: 0.942 against 0.912 at k = 3); frozen against learning differs by about 1 % in Vernier's evaluation. The online-LMS AR stub in `wind_eval` (learned decay) is worse than coast (1.30).
+- Gradient inference of the latent stalled in the poorly conditioned directions of the basis; the closed-form solve fixed that. One-step latent learning barely constrains a slow rotation.
+
+Vernier's `wind_eval` with the new defaults (5 seeds, mean ± SD of held-out wind RMS; not yet in the evaluation section below):
+
+| scenario | window | coast | tPC learning | tPC frozen |
+|---|---|---|---|---|
+| swipes | change | 0.0420 ± 0.0010 | 0.0382 ± 0.0010 | 0.0384 ± 0.0009 |
+| reversals | change | 0.0428 ± 0.0026 | 0.0387 ± 0.0022 | 0.0390 ± 0.0021 |
+| reversals | reversal | 0.0404 ± 0.0031 | 0.0411 ± 0.0030 | 0.0410 |
+| two | change | 0.0624 ± 0.0027 | 0.0559 ± 0.0019 | 0.0570 ± 0.0021 |
+| mixed | change | 0.0444 ± 0.0023 | 0.0411 ± 0.0020 | 0.0414 ± 0.0024 |
+| mixed | reversal | 0.0436 ± 0.0064 | 0.0452 ± 0.0062 | 0.0447 |
+
+tPC is now 8 to 11 % better than coast in change windows in every moving scenario, and equal or 2 to 4 % worse in reversal windows (the model cannot know a reversal is coming from the wind alone). Stillness is unchanged (about 0.0004). Forecast peak |F| is 0.85 to 0.92 against 0.74 for coast. Caveats: one scripted-hand family, defaults chosen on synthetic data, and no claim about people.
 
 Reproduce: `uv run pytest tests/test_wind_tpc.py`.
 

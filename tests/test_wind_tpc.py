@@ -109,9 +109,10 @@ def test_learning_beats_coast_on_a_reversing_source_and_stays_stable():
                 ec.append(np.linalg.norm(m.coast(h=30).F[-1] - tgt))
         return np.mean(ef), np.mean(ec)
 
-    learned, coast = score(WindTPC())
+    slow = dict(k=3, sig_z=0.01, decay=1.0)  # the regime this trace needs: a source that persists and rotates
+    learned, coast = score(WindTPC(**slow))
     assert learned < 0.6 * coast
-    m = WindTPC()
+    m = WindTPC(**slow)
     m.freeze()
     frozen, _ = score(m)
     assert frozen > 0.9 * coast  # without learning A the latent only decays: no better than coast
@@ -122,3 +123,15 @@ def test_embed_is_planar():
     F2 = np.ones((12, 12, 2))
     g = embed(F2)
     assert g.shape == (12, 12, 12, 3) and not g[..., 2].any() and np.array_equal(g[:, :, 5, :2], F2)
+
+
+def test_default_forecast_does_not_overshoot_the_observed_wind():
+    tr = oscillating(300)
+    m = WindTPC()
+    peak_obs = peak_fc = 0.0
+    for i, (t, s) in enumerate(tr):
+        m.observe(t, s)
+        peak_obs = max(peak_obs, float(np.abs(s[0]).max()))
+        if i % 10 == 0:
+            peak_fc = max(peak_fc, float(np.abs(m.forecast(h=30).F).max()))
+    assert peak_fc < 1.5 * peak_obs
