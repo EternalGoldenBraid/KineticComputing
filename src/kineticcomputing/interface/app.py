@@ -315,7 +315,7 @@ def run(args):
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
-            "rollout": args.rollout}
+            "predict": args.predict, "learn": "on"}
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
@@ -358,7 +358,10 @@ def run(args):
     tlog = None
     clock, acc, t_wall, running, paused = pg.time.Clock(), 0.0, time.perf_counter(), True, False
     fb = Feedback()
-    from . import rollview
+    from . import rollview, windpred
+
+    predictor = windpred.make_predictor()
+    wlog = windpred.PredictionLog(Path("data/wind") / f"{args.wind_log}.jsonl") if args.wind_log else None
 
     pred, frame_no, nodes = None, 0, None
     rep = None
@@ -419,9 +422,9 @@ def run(args):
         elif name == "recal" and hasattr(inp, "recalibrate"):
             inp.recalibrate()
             fb.say("toast", "reset: pose normalisation re-anchored", sphere.t, C_NEUTRAL)
-        elif name == "rollout":
-            view["rollout"] = {"off": "held", "held": "coast", "coast": "off"}[view["rollout"]]
-            fb.say("toast", f"rollout {view['rollout']}", sphere.t, dur=1.5)
+        elif name == "predict":
+            view["predict"] = {"off": "on", "on": "coast", "coast": "both", "both": "off"}[view["predict"]]
+            fb.say("toast", f"predict {view['predict']}", sphere.t, dur=1.5)
         elif name == "trial":
             trials_on(not loop.enabled)
         elif name == "reset":  # sphere to the centre, same cue, fresh trial clock; physics itself is untouched
@@ -458,12 +461,22 @@ def run(args):
         sel.toggle(a[0])
         return f"group {a[0]}: {'in' if sel.has(a[0]) else 'out'} ({sel.name})"
 
-    def cmd_rollout(a):
-        v = {"on": "held"}.get(a[0], a[0]) if a else ""
-        if v not in ("off", "held", "coast"):
-            return f"usage: rollout held|coast|off   (now {view['rollout']})"
-        view["rollout"] = v
-        return f"rollout {v}"
+    def cmd_predict(a):
+        if not a or a[0] not in ("on", "off", "coast", "both"):
+            return f"usage: predict on|off|coast|both   (now {view['predict']})"
+        view["predict"] = a[0]
+        return f"predict {a[0]}"
+
+    def cmd_learn(a):
+        what = a[0] if a else ""
+        if what == "reset":
+            predictor.reset()
+        elif what in ("on", "off", "freeze"):
+            view["learn"] = {"on": "on", "off": "off", "freeze": "frozen"}[what]
+            predictor.mode = "frozen" if what == "freeze" else "learn"
+        else:
+            return f"usage: learn on|off|freeze|reset   ({view['learn']}, a = {predictor.a:.3f})"
+        return f"learn {view['learn']}, a = {predictor.a:.3f}"
 
     def cmd_theta(a):
         from . import thetastore
@@ -489,9 +502,9 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, rollout=cmd_rollout, theta=cmd_theta)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, theta=cmd_theta)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "rollout"}
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict"}
     if args.trials:
         trials_on(True)
     while running:
@@ -594,16 +607,26 @@ def run(args):
                 rect.size, synthetic_backdrop(pg, rect.size))
         extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None), draw_flux(pg, scene, inp, fx, font))) \
             if view["graph"] and use_ov and hasattr(inp, "map") else None
-        pred_loss = None
         if nodes is not None:
             dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
             extra = dots
-        if has_map and view["rollout"] != "off":
-            if frame_no % 3 == 0 or pred is None:
-                pred = rollview.predict_path(fx, sphere, view["rollout"], loop.cue if loop.cue_visible else None)
-            means, covs, pred_loss = pred
-            col = rollview.MODE_COLOUR[view["rollout"]]
-            roll = lambda scene: rollview.draw_rollout(pg, scene, cam, means, covs, col)
+        if has_map and not paused and view["learn"] != "off":
+            predictor.observe(sphere.t, *rollview.wind_state(fx, sphere), rollview.theta_of(fx, sphere))
+        if has_map and (view["predict"] != "off" or wlog is not None) and (frame_no % 3 == 0 or pred is None):
+            coast = rollview.predict_path(fx, sphere)
+            live = predictor.forecast(len(coast[0]), rollview.DT) if view["learn"] != "off" else None
+            pred = (coast, rollview.predict_path(fx, sphere, live) if live is not None else None)
+            if wlog is not None and not paused:
+                wlog.write(sphere.t, *rollview.wind_state(fx, sphere), sphere.r, sphere.v, None if pred[1] is None else pred[1][0][:, 0:3],
+                           coast[0][:, 0:3], rollview.DT, predictor.status() if view["learn"] != "off" else {"update": "off"})
+        if has_map and view["predict"] != "off" and pred is not None:
+            (cm, cc), live = pred
+            lab = f"{rollview.HORIZON:.1f} s"
+            def roll(scene, cm=cm, cc=cc, live=live):
+                if view["predict"] in ("coast", "both") or live is None:
+                    rollview.draw_rollout(pg, scene, cam, cm, cc, rollview.COAST_COLOUR, label=lab if live is None else None, font=font)
+                if view["predict"] in ("on", "both") and live is not None:
+                    rollview.draw_rollout(pg, scene, cam, live[0], live[1], rollview.PREDICT_COLOUR, label=lab, font=font)
             extra = roll if extra is None else (lambda scene, a=extra: (a(scene), roll(scene)))
         frame_no += 1
         fps = clock.get_fps()
@@ -616,7 +639,7 @@ def run(args):
                 if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
-        status = (f"pred loss {pred_loss:.0f}   " if pred_loss is not None else "") + getattr(inp, "status", "")
+        status = (f"learn {view['learn']} a={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop)
         if calib.active:
@@ -655,6 +678,8 @@ def run(args):
     (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log, "cue_trials": loop.results}, indent=1))
     if tlog is not None:
         tlog.close()
+    if wlog is not None:
+        wlog.close()
     if hasattr(inp, "close"):
         inp.close()
     pg.quit()
@@ -697,7 +722,8 @@ def main(argv=None):
     ap.add_argument("--hold-time", type=float, default=0.3, help="seconds the sphere must stay within the cue radius")
     ap.add_argument("--trial-name", default="", help="name part of the trial log file data/trials/<date>-<name>.jsonl (default: the preset)")
     ap.add_argument("--replay-trials", default="", metavar="FILE", help="play a trial log (data/trials/*.jsonl) back in the viewer: logged sphere, cue and nodes")
-    ap.add_argument("--rollout", choices=("off", "held", "coast"), default="off", help="draw the predicted sphere path with a covariance tube (key O)")
+    ap.add_argument("--predict", choices=("off", "on", "coast", "both"), default="off", help="draw the predicted-motion path (amber) and the coast reference (sage); key O cycles")
+    ap.add_argument("--wind-log", default="", metavar="NAME", help="stream wind state, forecasts and the model status to data/wind/NAME.jsonl (needs a flux input)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])

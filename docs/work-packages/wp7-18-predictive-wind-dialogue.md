@@ -27,7 +27,31 @@ The earlier cue-conditioned substrate adaptation is parked on the branch `archiv
 
 ## App
 
-*To be written by Moss:* the camera-free demo with the coast and predicted paths, the predictor controls (`:learn on|off|freeze|reset`, `:predict`), the logging, a screenshot and the exact reproduction commands.
+The app draws where the sphere is predicted to go. Two paths from the current sphere and wind state, both rolled through the unchanged wind and sphere integrators (picture only, never a force):
+
+- **coast** (dim sage): the wind is not driven further.
+- **predicted** (amber, horizon tick and label, 1.0 s): the predictor's expected source over the next second.
+
+![Predicted and coast paths, synthetic avatar](/ui/predict-paths.png)
+
+*Synthetic avatar script, no camera.* The predictor sees only the wind state at the sphere, s = (F, P), and its time stamp; not the pose, the cue or future frames (tested).
+
+**Reproduce (camera-free).**
+
+```
+uv run kinetic --headless --preset avatar --trials 3 --predict both --wind-log demo --seconds 10 --shots 4 --size 1440x900 --out data/demo
+uv run kinetic --preset avatar --predict both      # live: O cycles off/on/coast/both
+```
+
+**Controls.** `:predict on|off|coast|both` (key `O`), `:learn on|off|freeze|reset` (panel rows `predict`, `learn`; HUD shows `learn <state> a=<value>`). Learning is independent of the substrate parameters, which stay fixed.
+
+**Stand-in predictor.** `interface/windpred.py` `SourcePredictor` (version `stub-ar1-1`) recovers the source from the observed wind transition, u = (rho dP + gamma_s P + k_s F)/kappa, and forecasts it decaying by a factor a per step, learned by LMS on its own one-step errors. `make_predictor()` is the single swap point for `WindTPC.observe(t, s)` / `.forecast(s, h)`.
+
+**Log** (`--wind-log NAME` → `data/wind/NAME.jsonl`, gitignored, streamed, one line per forecast): `t`, `s` = {`F`, `P`} observed wind at the sphere, `r`, `v`, `pred` = {`h`, `dt`, `r` predicted path, `coast`}, `model` = {`model`, `version`, `a`, `update` learn|frozen|off, `err`}. The subsequent actual trajectory is the later `r` of the same file joined by `t`, so a forecast never holds future data. Not yet aligned with the wind_eval format; field names are the only part to agree on.
+
+**Planar mode (proposal, nothing rewritten).** The smallest compatible view is a read-only slice of the existing 12³ F and P grids at the sphere's z (or z = 0): the (x, y) components, 12×12×2 numbers each, with the sphere projected to (x, y). Limits: the z force is ignored and the z±1 Laplacian coupling is lost if the slice is evolved on its own, so the slice is for observing and predicting, not a separate physics.
+
+**Not verified:** a real keyboard, a camera, and whether the predicted path is intelligible live. The stand-in is not the Cairn model; paths here are short because the scripted sphere is near the cue.
 
 ## Acceptance (from the issue)
 

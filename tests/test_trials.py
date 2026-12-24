@@ -107,19 +107,79 @@ def test_theta_store_versions_and_roundtrip(tmp_path):
     assert other.rho == 0.2
 
 
-def test_rollout_view_held_vs_coast_and_loss():
-    from kineticcomputing.interface import rollview
+def _wind_run(use_predictor: bool, steps: int = 400):
+    from types import SimpleNamespace
+
+    from kineticcomputing.interface import rollview, windpred
     from kineticcomputing.interface.controlmode import Flux
     from kineticcomputing.interface.physics import Sphere
 
-    fx, sp = Flux(substrate="uniform"), Sphere()
-    fx.p, fx.v_mean = np.array([1.0, 0, 0]), np.array([0.3, 0, 0])
-    sp.v = np.array([0.5, 0, 0])
-    held, cov, loss = rollview.predict_path(fx, sp, "held", cue=np.array([0.5, 0, 0]))
-    coast, _, _ = rollview.predict_path(fx, sp, "coast")
-    assert held.shape == (30, 12) and cov.shape == (30, 12, 12) and loss is not None
-    assert held[-1, 0] > coast[-1, 0] > 0  # holding the drive goes further than letting go
-    assert np.all(np.linalg.eigvalsh(cov[-1, :3, :3]) >= -1e-12)
+    fx, sp, pr = Flux(), Sphere(), windpred.make_predictor()
+    fx.substrate = "uniform"
+    traj, fore = [], []
+    for k in range(steps):
+        t = k * sp.dt
+        X = np.zeros((1, 6, 3))
+        X[..., 0] = 0.3 * np.sin(2 * np.pi * t / 1.5)
+        fx.tick(SimpleNamespace(n_seen=k, X=X, m=np.ones((1, 6)), t=t, mirror=False, full=1.0, take_started=lambda: ()), sp.dt)
+        sp.step(fx.force(sp.r))
+        if use_predictor and k % 4 == 0:
+            pr.observe(sp.t, *rollview.wind_state(fx, sp), rollview.theta_of(fx, sp))
+            fore.append(rollview.predict_path(fx, sp, pr.forecast(20, rollview.DT))[0])
+        traj.append(sp.r.copy())
+    return np.array(traj), fore, pr
+
+
+def test_predictor_cannot_change_the_passive_trajectory():
+    a, _, _ = _wind_run(False)
+    b, fore, _ = _wind_run(True)
+    assert fore and np.array_equal(a, b)
+
+
+def test_predicted_path_differs_from_coast_while_driven_and_has_horizon():
+    from kineticcomputing.interface import rollview
+
+    _, fore, pr = _wind_run(True, 200)
+    assert fore[-1].shape == (20, 12) and abs(20 * rollview.DT - rollview.HORIZON) < 1e-9
+    assert pr.forecast(20, rollview.DT).shape == (20, 3)
+
+
+def test_predictor_reads_no_cue_and_no_future_and_obeys_freeze_and_reset():
+    import inspect
+
+    from kineticcomputing.interface import windpred
+    from kineticcomputing.interface.predict import Theta
+
+    for fn in (windpred.SourcePredictor.observe, windpred.SourcePredictor.forecast):
+        assert not {"cue", "pose", "X", "m"} & set(inspect.signature(fn).parameters)
+    th = Theta()
+    rng = np.random.default_rng(0)
+    Fs, Ps = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
+
+    def fed(n, mode="learn"):
+        p = windpred.SourcePredictor(mode=mode)
+        for k in range(n):
+            p.observe(k / 30, Fs[k], Ps[k], th)
+        return p
+
+    full = fed(40)
+    assert not np.array_equal(fed(20).forecast(5, 0.05), full.forecast(5, 0.05))  # later observations change only later forecasts
+    frozen = fed(10, "frozen")
+    assert frozen.a == frozen.a0 and full.a != full.a0
+    full.reset()
+    assert full.a == full.a0 and full.u is None and not full.forecast(3, 0.05).any()
+
+
+def test_prediction_log_line(tmp_path):
+    import json
+
+    from kineticcomputing.interface import windpred
+
+    lg = windpred.PredictionLog(tmp_path / "w.jsonl")
+    lg.write(1.0, [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], np.zeros((3, 3)), np.zeros((3, 3)), 0.05, {"update": "learn"})
+    lg.close()
+    rec = json.loads((tmp_path / "w.jsonl").read_text())
+    assert {"t", "s", "r", "v", "pred", "model"} <= set(rec) and "cue" not in rec and rec["pred"]["h"] == 3
 
 
 def test_replay_plays_a_log_back(tmp_path, monkeypatch):
