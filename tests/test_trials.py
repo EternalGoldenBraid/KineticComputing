@@ -87,7 +87,7 @@ def test_coarsened_pointer_run_logs_pointers_and_level(tmp_path, monkeypatch):
     main(["--headless", "--preset", "avatar", "--trials", "1", "--seconds", "8", "--coarsen", "top", "--shots", "--out", str(tmp_path / "o"), "--trial-name", "g"])
     (f,) = (tmp_path / "data/trials").glob("*-g.jsonl")
     recs = list(TR.frames(f))
-    assert all(r["reach"] == 0.4 and r["pointer"]["level"] == "top" for r in recs[5:])
+    assert all(r["reach"] == 0.4 and r["pointer"]["level"] == "top" and r["pointer"]["method"] == "anat" for r in recs[5:])
     assert all(np.shape(r["pointer"]["p"]) == (1, 2) and np.shape(r["pointer"]["u"]) == (1, 2) for r in recs[5:])  # the top level is one pointer
 
 
@@ -200,3 +200,14 @@ def test_replay_plays_a_log_back(tmp_path, monkeypatch):
     main(["--headless", "--replay-trials", str(tmp_path / "r.jsonl"), "--seconds", "30", "--shots", "0.5", "--out", str(out)])
     res = json.loads((out / "trials.json").read_text())["cue_trials"]
     assert [r["outcome"] for r in res] == ["acquired"]
+
+
+def test_pointer_labels_use_the_anatomical_levels_for_the_body_and_edge_matching_when_forced():
+    from kineticcomputing.interface.app import parse_coarsen, pointer_labels
+
+    assert parse_coarsen("off") is None and parse_coarsen("anat:2") == ("anat", 2) and parse_coarsen("top") == ("auto", 99)
+    assert [pointer_labels(str(k), 33, 1, None)[1] for k in range(6)] == [33, 24, 10, 6, 3, 1]
+    assert pointer_labels("2", 33, 2, None)[1] == 20  # two slots: clusters are not shared
+    lab, k, method = pointer_labels("edge:1", 33, 1, None)
+    assert method == "edge" and k < 33
+    assert pointer_labels("1", 468, 1, None) is None  # no known skeleton: the global flux stays
