@@ -18,12 +18,16 @@ Issue [#26](https://github.com/EternalGoldenBraid/KineticComputing/issues/26). P
 ## Proposal
 
 ```text
-gust      G(r) = Σ_n  m_n · K(|r − r_n|) · u_n        r_n, u_n: node position and velocity in the plane
-kernel    K(d) = exp(−d² / 2ℓ²)                        reach ℓ is the parameter (ℓ → ∞ recovers the global wind)
+pointer   p = Σ_n w_n r_n / Σ_n w_n        weighted mean of the selected node positions (weights w_n = selection weights)
+          u = velocity of p
+gust      G(r) = K(|r − p|) · u · gain      the pointer is the source of the force
+kernel    K(d) = exp(−d² / 2ℓ²)              one scalar knob: the size ℓ (ℓ → ∞ recovers a global wind)
 sphere    m r'' = G(r) − ∇U(r) − γ r'
 ```
 
-Nodes come from the existing `Selection` (a fingertip or wrist is the natural pointer). Body and sphere must share the plane coordinates, so the user can see where to move.
+One pointer, one knob. A later variant makes the pointer a sink: the force points toward p instead of along u (not in scope now).
+
+The nodes and weights come from the existing `Selection` (a hand, a fingertip or the whole body all work). Body and sphere must share the plane coordinates, so the user can see where to move.
 
 ## Model
 
@@ -59,3 +63,9 @@ Reproduce: `uv run pytest tests/test_gust.py`.
 - **Cairn:** the gust model with reach ℓ, built on the planar substrate, with ℓ → ∞ matching the current wind; tests.
 - **Moss:** a pointer mode in the app (`:reach ℓ`, show the reach as a soft disc around the pointer node and the sphere), same logs plus ℓ.
 - **Vernier:** the synthetic user steers with a hand that must approach the sphere; compare acquisition at several ℓ against the current global wind.
+
+## App (pointer mode, view only)
+
+Implemented by Moss, 2026-12-24, ahead of the gust model. `uv run kinetic --preset avatar --reach 0.4` (or `:reach 0.4`, the `reach` panel row, `:reach off`) shows the pointer nodes the substrate is driven at (`Flux.nodes`, already restricted by the selection), a soft amber disc of radius ℓ around the two nearest the sphere, and a line to the sphere labelled with the distance (dim and "move closer" outside ℓ). Pointer nodes and sphere use the same cube coordinates and mirror handling as the force, so the hand is drawn where it acts. ℓ is logged as `reach` in the trial log (null = global flux). The default stays the global flux; the physics ignores ℓ until the gust model is wired. Synthetic screenshot: `docs/public/ui/plane-pointer.png`.
+
+![Pointer mode, synthetic avatar](/ui/plane-pointer.png)
