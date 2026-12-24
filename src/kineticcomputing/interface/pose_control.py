@@ -174,6 +174,8 @@ class AvatarInput:
         self.pg, self.map, self.fps = pygame, mapper or PoseToForce(), fps
         self.base = synthetic_log(seconds=1, fps=fps, seed=0)[0].lm.copy()
         self.base[R_WRIST] = [-0.3, -0.45, -0.05]  # rest: hand at shoulder height
+        if script is not None and hasattr(script, "analog"):
+            self.base[R_WRIST, 0] = 0.0  # a synthetic user starts with the hand over the plane centre, so its deflection range covers the plane
         self.f, self._t, self._lt, self.offset = np.zeros(3), -1.0, None, np.zeros(3)
         self.lm = self.base.copy()  # last world landmarks (the multi-person demo reads them)
         self.graph = (None, None)

@@ -191,15 +191,23 @@ def load(path):
 
 
 class ReachScript:
-    """Synthetic user for the camera-free loop: swipes the virtual hand toward the cue, fast out and slow back.
+    """Synthetic user for the camera-free loop: gets the virtual hand behind the sphere, then pushes it toward the cue.
 
-    The flux is driven by velocity, so a symmetric out-and-back cancels; a fast stroke and a slow return leaves a net
-    push (the same ratchet a person uses). The push is felt near the hand only, so how well it steers is limited. Same interface as devpanel.Script plus `analog(t)`. Not a model of a human.
+    The push is local (felt near the hand) and driven by velocity, so the hand moves at about the saturation speed and
+    stops pushing when the sphere is closing on the cue (the hand cannot brake it). Same interface as devpanel.Script plus
+    `analog(t)`; `where()` returns the hand position in plane coordinates (None if unknown). The deflection is a position
+    command integrated here from the measured hand position, so the gauge between command and plane does not matter.
+    AvatarInput centres the hand for such a script. Not a model of a human.
     """
 
-    def __init__(self, loop: TrialLoop, sphere, period: float = 0.8, out: float = 0.15, lead: float = 1.0):
-        self.loop, self.sphere, self.period, self.out, self.lead = loop, sphere, period, out, lead
+    PUSH, REPOSITION = 0.6, 1.5  # deflection rate (1/s): the push toward the cue (about the saturation speed), and getting behind the sphere
+    COAST_DIST = 0.1  # stop pushing this close to the cue (plus 2 s of the closing speed)
+    BEHIND = 0.12  # plane units the hand waits behind the sphere, opposite the cue
+
+    def __init__(self, loop: TrialLoop, sphere, where=None):
+        self.loop, self.sphere, self.where = loop, sphere, where
         self.holds, self.taps = [], []
+        self.d, self._t, self.pushing = np.zeros(3), None, False
 
     def held(self, t: float) -> set:
         return set()
@@ -208,12 +216,28 @@ class ReachScript:
         return []
 
     def analog(self, t: float) -> np.ndarray:
-        if not self.loop.cue_visible:
-            return np.zeros(3)
-        e = self.loop.cue - self.sphere.r - self.lead * self.sphere.v
+        dt = 0.0 if self._t is None else min(t - self._t, 0.1)
+        self._t = t
+        hand = None if self.where is None else self.where()
+        if not self.loop.cue_visible or hand is None:
+            return self.d.copy()
+        r, e = self.sphere.r[:2], self.loop.cue[:2] - self.sphere.r[:2]
         n = float(np.linalg.norm(e))
         if n < 1e-6:
-            return np.zeros(3)
-        ph = (t - self.loop._t_state) % self.period
-        saw = ph / self.out if ph < self.out else 1.0 - (ph - self.out) / (self.period - self.out)
-        return e / n * min(1.0, n / 0.5) * saw
+            return self.d.copy()
+        u = e / n
+        behind = float((r - hand) @ u)  # > 0: the hand is on the far side of the sphere from the cue
+        side = float(np.linalg.norm((hand - r) - ((hand - r) @ u) * u))
+        if not self.pushing and behind > 0.05 and side < 0.1:
+            self.pushing = True
+        elif self.pushing and (behind < -0.15 or side > 0.25):  # the hand got ahead of the sphere or left it: start over
+            self.pushing = False
+        if self.pushing:
+            closing = float(self.sphere.v[:2] @ u)  # coast once the sphere is on its way (the hand cannot brake it)
+            target, rate = (hand, 0.0) if n < self.COAST_DIST + 2.0 * closing else (hand + u, self.PUSH)
+        else:
+            target, rate = r - self.BEHIND * u, self.REPOSITION
+        gap = target - hand
+        step = gap / max(float(np.linalg.norm(gap)), 1e-9) * rate * dt
+        self.d[:2] = np.clip(self.d[:2] + step, -1.0, 1.0)
+        return self.d.copy()

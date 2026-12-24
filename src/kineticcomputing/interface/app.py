@@ -298,7 +298,12 @@ def run(args):
     loop.cells = cells
     reach = None
     if args.trials and args.pose_avatar and not args.avatar_script and args.headless:
-        reach = ReachScript(loop, sphere)  # the synthetic user reaches for each cue, so the loop runs without a camera
+        from .pose import R_WRIST
+
+        def hand():
+            return None if fx.nodes is None or not bool(fx.nodes_ok.reshape(len(fx.nodes), -1)[0, R_WRIST]) else fx.nodes[0, R_WRIST, :2].copy()
+
+        reach = ReachScript(loop, sphere, hand)  # the synthetic user reaches for each cue, so the loop runs without a camera
     inp, name = _make_input(args, pg, reach)
     view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"), has_slots=hasattr(inp, "set_capacity"), slots=args.slots)
     fx = Flux()
