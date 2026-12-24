@@ -108,47 +108,87 @@ def _adjacency(graph, nodes=None) -> np.ndarray:
     return A if nodes is None else A[np.ix_(nodes, nodes)]
 
 
-def _match(clusters: list[list[int]], A: np.ndarray) -> tuple[list[list[int]], bool]:
-    """One round of heavy-edge matching: each cluster, in order of its lowest node, merges with the unmatched neighbouring
-    cluster sharing the most edges (ties: the lowest). Returns the new clusters and whether any pair merged."""
+def mirror_of(skeleton) -> np.ndarray:
+    """Node permutation swapping left_X and right_X (other nodes fixed) of a Skeleton by name."""
+    names = list(skeleton.names)
+    out = np.arange(len(names))
+    for i, n in enumerate(names):
+        for a, b in (("left_", "right_"), ("right_", "left_")):
+            if n.startswith(a) and b + n[len(a):] in names:
+                out[i] = names.index(b + n[len(a):])
+    return out
+
+
+def _match(clusters: list[list[int]], A: np.ndarray, sigma=None) -> tuple[list[list[int]], bool]:
+    """One round of heavy-edge matching: each cluster, in canonical order, merges with the unmatched neighbouring cluster
+    sharing the most edges (ties: the canonical order). Returns the new clusters and whether any pair merged.
+
+    `sigma` (a node permutation, an involution) makes the result mirror symmetric: a merge c + d is applied together with
+    its image sigma(c) + sigma(d); a cluster that is not its own image merges into a mirror-invariant one together with its
+    image (c + sigma(c) + d). The canonical order uses min(i, sigma(i)), so left and right do not differ."""
+    sg = np.arange(len(A)) if sigma is None else np.asarray(sigma)
+    key = lambda c: (min(min(i, sg[i]) for i in clusters[c]), min(clusters[c]))
     B = np.zeros((len(clusters), len(A)))
     for c, nodes in enumerate(clusters):
         B[c, nodes] = 1.0
     W = B @ A @ B.T
     np.fill_diagonal(W, 0.0)
+    where = {frozenset(c): j for j, c in enumerate(clusters)}
+    mir = [where[frozenset(int(sg[i]) for i in c)] for c in clusters]
     done, out, merged = np.zeros(len(clusters), bool), [], False
-    for c in range(len(clusters)):
+    for c in sorted(range(len(clusters)), key=key):
         if done[c]:
             continue
         done[c] = True
-        cand = np.flatnonzero((W[c] > 0) & ~done)
-        if len(cand):
-            j = cand[np.argmax(W[c, cand])]
-            done[j] = True
-            out.append(sorted(clusters[c] + clusters[j]))
+        inv = mir[c] == c
+        cand = [d for d in range(len(clusters)) if not done[d] and W[c, d] > 0 and d != c]
+        if cand:
+            d = max(cand, key=lambda d: (W[c, d], tuple(-x for x in key(d))))
+            if not inv and mir[c] == d:
+                groups = [[c, d]]
+            elif inv and mir[d] == d:
+                groups = [[c, d]]
+            elif inv:
+                groups = [[c, d, mir[d]]]
+            elif mir[d] == d:
+                groups = [[c, mir[c], d]]
+            else:
+                groups = [[c, d], [mir[c], mir[d]]]
+            for g in groups:
+                done[g] = True
+                out.append(sorted(sum((clusters[x] for x in g), [])))
             merged = True
         else:
             out.append(clusters[c])
+            if not inv:
+                done[mir[c]] = True
+                out.append(clusters[mir[c]])
     return sorted(out, key=lambda x: x[0]), merged
 
 
-def _clusters(graph, level: int, nodes=None, rounds: int = 1) -> list[list[int]]:
+def _clusters(graph, level: int, nodes=None, rounds: int = 1, mirror="auto") -> list[list[int]]:
     ids = list(range(len(_adjacency(graph)))) if nodes is None else sorted(int(n) for n in nodes)
     A = _adjacency(graph, ids if nodes is not None else None)
+    sigma = None
+    if isinstance(mirror, str) and mirror == "auto":
+        mirror = mirror_of(graph) if hasattr(graph, "edges") else None
+    if mirror is not None:
+        pos = {n: k for k, n in enumerate(ids)}
+        sigma = np.array([pos.get(int(mirror[n]), k) for k, n in enumerate(ids)])  # a node whose mirror is not selected is its own
     clusters = [[i] for i in range(len(ids))]
     for _ in range(max(level, 0)):
         if len(clusters) <= 1:
             break
         any_merge = False
         for _ in range(rounds):
-            clusters, merged = _match(clusters, A)
+            clusters, merged = _match(clusters, A, sigma)
             any_merge |= merged
         if not any_merge:
             clusters = [sorted(sum(clusters, []))]
     return [[ids[i] for i in c] for c in clusters]
 
 
-def coarsen(graph, level: int = 0, nodes=None, rounds: int = 1):
+def coarsen(graph, level: int = 0, nodes=None, rounds: int = 1, mirror="auto"):
     """Coarsen the graph to `level`: returns (labels, n_clusters), labels an int array over all graph nodes (cluster index
     by lowest node id, -1 for nodes not selected).
 
@@ -160,19 +200,22 @@ def coarsen(graph, level: int = 0, nodes=None, rounds: int = 1):
     always a single pointer. Levels beyond the top stay at the top. `graph` is a Skeleton or a symmetric adjacency matrix
     (graph.block_adjacency for several slots); `nodes` restricts to the induced subgraph of a Selection.
 
-    Matching follows node order, so the clusters of a symmetric body are not mirror images of each other."""
+    Mirror symmetry: for a Skeleton, `mirror=\"auto\"` pairs left_X with right_X (a permutation can be given instead, None
+    turns it off) and the matching merges a pair of clusters together with its mirror image, so the clusters of a
+    symmetric body are mirror images and symmetric motion gives zero net drive at the midline. A node whose mirror is not
+    selected counts as its own mirror."""
     n_all = graph.n if hasattr(graph, "edges") else len(graph)
     labels = np.full(n_all, -1, int)
-    cl = _clusters(graph, level, nodes, rounds)
+    cl = _clusters(graph, level, nodes, rounds, mirror)
     for j, c in enumerate(cl):
         labels[list(c)] = j
     return labels, len(cl)
 
 
-def top_level(graph, nodes=None, rounds: int = 1) -> int:
+def top_level(graph, nodes=None, rounds: int = 1, mirror="auto") -> int:
     """The smallest level at which `coarsen` gives a single pointer."""
     lv = 0
-    while len(_clusters(graph, lv, nodes, rounds)) > 1:
+    while len(_clusters(graph, lv, nodes, rounds, mirror)) > 1:
         lv += 1
     return lv
 
@@ -197,10 +240,13 @@ def pointers(nodes_pos, weights, ok, labels):
 class MultiPointerTracker:
     """Pointers and velocities of the clusters from successive frames: p_j = weighted mean of the cluster's nodes, u_j the
     weighted mean of their finite-difference velocities over nodes seen in both frames (so a node dropping out does not
-    jerk the pointer), exponentially smoothed by `smooth` in [0, 1). Returns (P (J, 2), U (J, 2)) for the clusters with
+    jerk the pointer), exponentially smoothed by `smooth` in [0, 1); `hold` (seconds, default 0 = off) keeps a pointer that
+    has just lost all its nodes at its last position and velocity. Returns (P (J, 2), U (J, 2)) for the clusters with
     weight; `.ids` are their cluster indices. A pointer's u is 0 on its first frame."""
 
-    def __init__(self, labels, smooth: float = 0.0):
+    def __init__(self, labels, smooth: float = 0.0, hold: float = 0.0):
+        self.hold = hold
+        self._last = {}
         self.labels = np.asarray(labels)
         self.clusters = [np.flatnonzero(self.labels == j) for j in range(int(self.labels.max()) + 1)]
         self.smooth = smooth
@@ -229,4 +275,14 @@ class MultiPointerTracker:
         self.u = np.where(first[:, None], 0.0, self.smooth * self.u + (1 - self.smooth) * U)
         self.u[~active] = 0.0
         self.seen, self.prev, self.prev_ok, self.t, self.ids = active, pos.copy(), ok.copy(), t, ids
-        return P, self.u[ids].copy()
+        Uo = self.u[ids].copy()
+        if self.hold > 0:  # a pointer lost for less than `hold` seconds keeps its last position and velocity
+            for k, j in enumerate(ids):
+                self._last[int(j)] = (P[k], Uo[k], t)
+            keep = [j for j, (_, _, t0) in self._last.items() if j not in set(ids.tolist()) and t - t0 <= self.hold]
+            self._last = {j: v for j, v in self._last.items() if t - v[2] <= self.hold}
+            if keep:
+                P = np.vstack([P] + [self._last[j][0] for j in keep])
+                Uo = np.vstack([Uo] + [self._last[j][1] for j in keep])
+                self.ids = np.concatenate([ids, keep]).astype(int)
+        return P, Uo

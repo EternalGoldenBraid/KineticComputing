@@ -171,3 +171,42 @@ def test_multi_tracker_two_hands_and_dropout():
     f = Flux()
     set_flux_drive(f, P, U, 0.3)
     assert not f.drive.any()
+
+
+def test_coarsen_of_the_body_is_mirror_symmetric():
+    from kineticcomputing.interface.gust import mirror_of
+
+    sg = mirror_of(MP_POSE33)
+    assert MP_POSE33.names[sg[MP_POSE33.names.index("left_wrist")]] == "right_wrist"
+    assert np.array_equal(sg[sg], np.arange(33))
+    for nodes in (None, list(MP_POSE33.idx("left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist",
+                                           "right_wrist", "left_hip", "right_hip", "left_pinky", "right_pinky"))):
+        for lv in range(top_level(MP_POSE33, nodes) + 1):
+            lab, n = coarsen(MP_POSE33, lv, nodes)
+            assert all(len({lab[sg[i]] for i in np.flatnonzero(lab == j) if sg[i] in (nodes or range(33))}) <= 1 for j in range(n))
+            assert (n == 1) == (lv == top_level(MP_POSE33, nodes) or n == 1)
+
+
+def test_opposite_symmetric_hands_give_no_net_force_at_the_centre():
+    from kineticcomputing.interface.gust_symmetry import Setup, net, run
+
+    S = Setup()
+    ts, Xs = S.frames(T=2.0)
+    ms = S.present(len(ts))
+    for lv in [None] + list(range(top_level(MP_POSE33, S.sel))):
+        Fc, peak = run(ts, Xs, ms, lv, sel=S.sel)
+        assert peak > 0.5 and net(Fc, peak) < 1e-12, lv
+    ts, Xs = S.frames(T=2.0, amp_right=0.09)  # 40 % smaller right amplitude: a real net force
+    assert net(*run(ts, Xs, ms, 1, sel=S.sel)) > 0.05
+
+
+def test_hold_bridges_a_dropped_pointer():
+    lab = np.array([0, 0, 1])
+    pos = np.array([[0.0, 0], [0.1, 0], [1.0, 0]])
+    tr = MultiPointerTracker(lab, hold=0.15)
+    tr(pos, None, np.ones(3, bool), 0.0)
+    tr(pos + [0.03, 0], None, np.ones(3, bool), 0.1)
+    P, U = tr(pos + [0.06, 0], None, np.array([True, True, False]), 0.2)
+    assert len(P) == 2 and list(tr.ids) == [0, 1] and np.allclose(U[1], [0.3, 0])  # held u of the lost pointer
+    P, U = tr(pos + [0.09, 0], None, np.array([True, True, False]), 0.4)
+    assert len(P) == 1
