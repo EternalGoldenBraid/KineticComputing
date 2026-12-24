@@ -336,7 +336,7 @@ def test_fluxview_draws_the_plane_slice():
 
     pg.init()
     surf = pg.Surface((400, 300))
-    draw_slice(pg, surf, PlaneCamera((400, 300)), lambda p: np.array([0.0, 1.0, 0.0]), 2, 0.0, 1.0, 12, pg.font.Font(None, 16))
+    draw_slice(pg, surf, PlaneCamera((400, 300)), lambda p: np.broadcast_to([0.0, 1.0, 0.0], np.shape(p)), 2, 0.0, 1.0, 12, pg.font.Font(None, 16))
 
 
 def _face(t, dy=0.0, dx=0.0, mouth=0.0, present=True):

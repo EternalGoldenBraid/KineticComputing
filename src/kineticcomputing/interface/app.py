@@ -23,6 +23,7 @@ from .planeview import PlaneCamera, draw_cells, draw_pointer, legend as cell_leg
 from .physics import Field, Sphere, Trial, UniformField, WellField
 
 from . import theme as T
+from .profile import Profiler
 from .theme import BG, DIM, TEXT as FG
 
 C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.BERRY, T.GOLD, T.SAGE, T.LILAC
@@ -209,6 +210,7 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     cell_legend(pg, surf, font, mode, p_coast, p_pred, cells, None if cue_cell is None else cells.lat.label(cue_cell), people)
 
 
+PREDICT_EVERY = 6  # frames between predictor rollouts (display and p(cell) refresh, 10 Hz at 60 fps); a rollout pair costs ~30 ms
 POINTER_ELL = 0.4  # dev constant: the size of the gust around each pointer (cube half-sides)
 COARSEN_CHOICES = ("off", "0", "1", "2", "3", "4", "5", "top")
 LEVEL_NAMES = {"mp_pose33": ("nodes", "parts", "hands/feet", "limbs", "sides", "one"), "hand21": ("nodes", "finger halves", "fingers", "thumb|rest", "one")}
@@ -548,7 +550,9 @@ def run(args):
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict"}
     if args.trials:
         trials_on(True)
+    prof = Profiler(keep_all=args.profile)
     while running:
+        t_ev = time.perf_counter()
         for e in pg.event.get():
             if disp.handle(e):
                 screen = disp.canvas
@@ -568,8 +572,10 @@ def run(args):
         if args.headless:
             n_steps = round(1 / 60 / sphere.dt)
         else:
-            acc += clock.tick(60) / 1000.0
+            with prof("wait"):
+                acc += clock.tick(60) / 1000.0
             n_steps, acc = int(acc / sphere.dt), acc % sphere.dt
+        prof.add("input", time.perf_counter() - t_ev - prof.cur.get("wait", 0.0))
         has_map = hasattr(inp, "map")
         if rep is not None and not paused:  # play a trial log back: the logged sphere, cue and nodes replace the simulation
             rec = next(rep, None)
@@ -599,7 +605,9 @@ def run(args):
                 if view["pointer"]:  # local gust: one pointer per cluster of the coarsened graph drives the carrier instead of the node injection
                     if st_now.n_seen != fx._seen:
                         fx._seen = st_now.n_seen
-                        fx.observe(st_now.X, st_now.m, st_now.t, st_now.mirror, full=st_now.full, started=st_now.take_started())
+                        with prof("flux"):
+                            fx.observe(st_now.X, st_now.m, st_now.t, st_now.mirror, full=st_now.full, started=st_now.take_started())
+                        t_g = time.perf_counter()
                         if fx.nodes is not None:
                             S, N = fx.nodes.shape[:2]
                             key = (view["coarsen"], S, N, None if not view["has_select"] or sel.sel is None else tuple(sel.sel.mask()))
@@ -613,10 +621,13 @@ def run(args):
                         else:
                             gstate["p"] = None
                             GU.set_flux_drive(fx, None, gstate["u"], POINTER_ELL)
-                    fx.step(sphere.dt)
+                        prof.add("gust", time.perf_counter() - t_g)
+                    with prof("flux"):
+                        fx.step(sphere.dt)
                 else:
                     gstate["p"] = None
-                    fx.tick(st_now, sphere.dt)
+                    with prof("flux"):
+                        fx.tick(st_now, sphere.dt)
                 if calib.active and (done := calib.feed(sphere.t, slots_of(inp, sel.sel), fx)) is not None:
                     fb.say("toast", done.summary(), sphere.t, C_OK, dur=10.0)
                     if not args.headless:
@@ -624,7 +635,8 @@ def run(args):
                 elif calib.phase == "failed" and calib.error:
                     fb.say("toast", "calibration failed: " + calib.error, sphere.t, C_BAD, dur=6.0)
                     calib.error = ""
-                fx.felt = fx.force(sphere.r)
+                with prof("flux"):
+                    fx.felt = fx.force(sphere.r)
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
             f = u + field.force(sphere.r, sphere.t)
             f = f + cells.force(sphere.r)  # the sphere lives on the plane z = 0: no z force, cell wells in x, y (zero at depth 0)
@@ -642,6 +654,7 @@ def run(args):
                        C_OK if ev == "acquired" else C_BAD, dur=1.5)
             if loop.done:
                 fb.say("toast", f"trials done: {loop.hud()}", sphere.t, C_OK, dur=6.0)
+            t_l = time.perf_counter()
             if tlog is not None and (loop.enabled or ev):
                 X = m = None
                 if has_map:
@@ -652,6 +665,7 @@ def run(args):
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
                                         {"select": sel.name, "tracking": "lost" if state == "lost" else "ok", "detected": raw != "lost", "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
                                         cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"], view["coarsen"], None if gstate["labels"] is None else gstate["labels"][2]))))
+            prof.add("log", time.perf_counter() - t_l)
         if not paused:
             trail.append(sphere.r.copy())
             trail = trail[-180:]
@@ -671,17 +685,18 @@ def run(args):
         mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
         backdrop = None
         if use_ov:
-            backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else backdrop_cache.setdefault(
-                rect.size, synthetic_backdrop(pg, rect.size))
+            backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else (backdrop_cache.get(rect.size) or backdrop_cache.setdefault(
+                rect.size, synthetic_backdrop(pg, rect.size)))
         extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None, gstate["labels"][0] if view["pointer"] and gstate["labels"] else None), draw_flux(pg, scene, inp, fx, font))) \
             if view["graph"] and use_ov and hasattr(inp, "map") else None
         if nodes is not None:
             dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
             extra = dots
+        t_p = time.perf_counter()
         if has_map and not paused and view["learn"] != "off":
             predictor.observe_flux(sphere.t, fx, sphere)
         want_cells = view["cells"] != "off"
-        if has_map and (view["predict"] != "off" or wlog is not None or want_cells) and (frame_no % 3 == 0 or pred is None):
+        if has_map and (view["predict"] != "off" or wlog is not None or want_cells) and (frame_no % PREDICT_EVERY == 0 or pred is None):
             coast, live = predictor.paths(fx, sphere)
             if view["learn"] == "off":
                 live = None
@@ -694,6 +709,7 @@ def run(args):
                 wlog.write(sphere.t, *rollview.wind_state(fx, sphere), sphere.r, sphere.v, None if live is None else live[0][:, 0:3],
                            coast[0][:, 0:3], predictor.m.dt if predictor.kind == "tpc" else rollview.DT, predictor.status() if view["learn"] != "off" else {"update": "off"},
                            extra=cell_fields(cells, cellp, loop, sphere))
+        prof.add("predict", time.perf_counter() - t_p)
         if has_map and view["predict"] != "off" and pred is not None:
             (cm, cc), live = pred
             lab = f"{rollview.HORIZON:.1f} s"
@@ -714,8 +730,9 @@ def run(args):
             viz = (fx.force, sp)
         status = (f"pointers {0 if gstate['p'] is None else len(gstate['p'])} (coarsen {coarsen_label(view['coarsen'], gstate['sk'])})   " if view["pointer"] else "") + (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
         pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"], None if gstate["tracker"] is None else gstate["tracker"].ids) if has_map and view["pointer"] else None)
-        draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
-             title_font, extra, viz, loop, pl, inp)
+        with prof("draw"):
+            draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
+                 title_font, extra, viz, loop, pl, inp)
         if calib.active:
             rem = calib.remaining(sphere.t)
             if calib.phase == "countdown":
@@ -736,10 +753,12 @@ def run(args):
             screen.blit(font.render(toast[0], True, toast[1]), (12, size[1] - LEGEND_H - 24))
         panel.draw_cmdline(pg, screen, font, 12, size[1] - LEGEND_H - 24)
         if dev:
-            draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font)
+            draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font, prof.stats())
         if panel.help:
             draw_help(pg, screen, fonts, screen.get_rect(), panel.params, panel.page)
-        disp.present()
+        with prof("flip"):
+            disp.present()
+        prof.frame()
         if args.headless:
             for ts in args.shots:
                 if ts not in shots and sphere.t >= ts:
@@ -750,6 +769,9 @@ def run(args):
     if not args.headless:
         launcher.save({**saved, **launcher.collect(getattr(inp, "map", None), fx), "selection": sel.save()})
     (out / "trials.json").write_text(json.dumps({"seed": args.seed, "field": args.field, "trials": log, "cue_trials": loop.results}, indent=1))
+    if args.profile:
+        print(prof.table())
+        prof.write(out / "profile.json")
     if tlog is not None:
         tlog.close()
     if wlog is not None:
@@ -773,6 +795,7 @@ def main(argv=None):
                     "pose inputs only; the panel toggles node groups")
     ap.add_argument("--graph", action="store_true", help="start with the graph view on")
     ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--profile", action="store_true", help="print a per-stage frame-time table and write profile.json to --out")
     ap.add_argument("--field", choices=["uniform", "well"], default="uniform")
     ap.add_argument("--pose-live", action="store_true", help="drive the force from the webcam (needs --group camera)")
     ap.add_argument("--face-live", action="store_true", help="drive the flux from your face on the webcam (needs --group camera and data/models/face_landmarker.task)")

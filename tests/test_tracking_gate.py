@@ -36,3 +36,25 @@ def test_a_real_dropout_shows_the_banner_after_lost_after_and_clears_after_found
     back = next(k for k in range(60, 90) if not out[k][1])
     assert 0.1 < (back - 60) / FPS < 0.25
     assert out[59][0] < 1e-9  # past lost_after the drive is dropped as before
+
+
+def test_profiler_reports_stage_means_and_the_batched_sampler_matches_the_scalar_one():
+    import numpy as np
+
+    from kineticcomputing.interface.controlmode import Flux
+    from kineticcomputing.interface.profile import Profiler
+
+    p = Profiler(keep_all=True)
+    for _ in range(4):
+        with p("draw"):
+            pass
+        p.add("flux", 0.002)
+        p.frame()
+    s = p.stats()
+    assert abs(s["flux"]["mean_ms"] - 2.0) < 1e-6 and "frame" in s and "draw" in p.table()
+
+    fx = Flux()
+    fx.grid = np.random.default_rng(0).normal(size=fx.grid.shape)
+    pts = np.random.default_rng(1).uniform(-1.2, 1.2, (5, 4, 3))
+    assert np.allclose(fx.sample(pts), [[fx.sample(q) for q in row] for row in pts])
+    assert np.allclose(fx.energy_at(pts), [[fx.energy_at(q) for q in row] for row in pts])

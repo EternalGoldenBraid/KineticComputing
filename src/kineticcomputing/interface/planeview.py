@@ -24,15 +24,44 @@ class PlaneCamera:
 
 def corners(cells, i, scale=1.0):
     """The six corners of cell i (pointy top), shrunk toward the centre by `scale`."""
-    c = cells.lat.centres[i]
+    c = np.asarray(cells.lat.centres)[i]
     ang = np.radians(30 + 60 * np.arange(6))
     rad = cells.lat.a / np.sqrt(3.0) * scale
-    return c + rad * np.stack([np.cos(ang), np.sin(ang)], axis=1)
+    return c[..., None, :] + rad * np.stack([np.cos(ang), np.sin(ang)], axis=1)
+
+
+_GEO = {}  # (lattice, camera) -> (lattice, {scale: (n, 6, 2) screen corners}, label centres); static per lattice and window size
+_LABELS = {}  # (label, colour) -> rendered text; fonts are stable within a run
+
+
+def _geometry(cam, cells):
+    key = (id(cells.lat), cam.w, cam.h, cam.unit)
+    g = _GEO.get(key)
+    if g is None or g[0] is not cells.lat:
+        if len(_GEO) > 8:
+            _GEO.clear()
+        cen = np.asarray(cells.lat.centres, float)
+        g = _GEO[key] = (cells.lat, {}, np.stack([cam.w / 2 + cam.unit * cen[:, 0], cam.h / 2 - cam.unit * cen[:, 1]], axis=1))
+    return g
+
+
+def _label(font, text, colour):
+    img = _LABELS.get((id(font), text, colour))
+    if img is None:
+        img = _LABELS[(id(font), text, colour)] = font.render(text, True, colour)
+    return img
 
 
 def draw_cells(pg, surf, cam, cells, font, mode="both", p_coast=None, p_pred=None, cue_cell=None, sphere_cell=None):
     """Lattice outlines and labels, then the p(cell) layers selected by `mode` (off | coast | predict | both)."""
-    pts = lambda i, s=1.0: [cam.project(np.append(v, 0.0))[0] for v in corners(cells, i, s)]
+    lat, scaled, centres = _geometry(cam, cells)
+
+    def pts(i, s=1.0):
+        if s not in scaled:
+            c = corners(cells, slice(None), s)  # (n, 6, 2) in plane coordinates
+            scaled[s] = np.stack([cam.w / 2 + cam.unit * c[..., 0], cam.h / 2 - cam.unit * c[..., 1]], axis=-1)
+        return scaled[s][i]
+
     layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
     n = len(cells.lat.centres)
     for i in range(n):
@@ -60,9 +89,9 @@ def draw_cells(pg, surf, cam, cells, font, mode="both", p_coast=None, p_pred=Non
         lab = cells.lat.label(i)
         if lab:
             hot = i == cue_cell
-            img = font.render(lab, True, T.BERRY if hot else T.DIM)
-            c = cam.project(np.append(cells.lat.centres[i], 0.0))[0]
-            surf.blit(img, (c[0] - img.get_width() / 2, c[1] - img.get_height() / 2 + (0 if hot else 0)))
+            img = _label(font, lab, T.BERRY if hot else T.DIM)
+            c = centres[i]
+            surf.blit(img, (c[0] - img.get_width() / 2, c[1] - img.get_height() / 2))
 
 
 def legend(pg, surf, font, mode, p_coast, p_pred, cells, cue=None, people=()):
@@ -100,13 +129,13 @@ def draw_pointer(pg, surf, cam, p, ell, sphere_r, font, ids=None, mode="source")
     ids = np.arange(len(P)) if ids is None or len(ids) != len(P) else ids
     sp = cam.project(sphere_r)[0]
     cols = [T.CLUSTERS[int(i) % len(T.CLUSTERS)] for i in ids]
-    for q, col in zip(P, cols):
-        c, unit, _ = cam.project([q[0], q[1], 0.0])
-        if ell:
-            layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
+    if ell:
+        layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
+        for q, col in zip(P, cols):
+            c, unit, _ = cam.project([q[0], q[1], 0.0])
             for k in range(6, 0, -1):  # soft edge: stacked translucent discs
                 pg.draw.circle(layer, (*col, 22), c, max(2, int(ell * unit * k / 6)))
-            surf.blit(layer, (0, 0))
+        surf.blit(layer, (0, 0))
     ds = np.linalg.norm(P - np.asarray(sphere_r, float)[:2], axis=1)
     j = int(np.argmin(ds))
     d, inside = float(ds[j]), (not ell or float(ds[j]) <= ell)

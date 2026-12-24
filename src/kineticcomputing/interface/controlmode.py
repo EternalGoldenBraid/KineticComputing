@@ -136,23 +136,30 @@ class Flux:
         return 0.5 * self.inertia * float(np.mean(np.sum(self.mom**2, -1))), 0.5 * self.restoring_pull * float(np.mean(np.sum(self.grid**2, -1)))
 
     def sample(self, r, grid=None) -> np.ndarray:
-        """Trilinear sample of the spatial field (or of `grid`) at cube position r (clamped to the cube)."""
+        """Trilinear sample of the spatial field (or of `grid`) at cube position r (clamped to the cube); r may be (..., 3)."""
         grid = self.grid if grid is None else grid
         u = (np.clip(np.asarray(r, float), -1.0, 1.0) + 1.0) * 0.5 * (self.n - 1)
         i0 = np.minimum(u.astype(int), self.n - 2)
         f = u - i0
-        out = np.zeros(3)
+        if f.ndim == 1:  # one point: weigh the 2x2x2 block directly
+            a, b, c = i0
+            w = np.stack([1 - f, f])
+            return np.einsum("i,j,k,ijkc->c", w[:, 0], w[:, 1], w[:, 2], grid[a:a + 2, b:b + 2, c:c + 2])
+        out = 0.0
         for dx in (0, 1):
+            wx = f[..., 0] if dx else 1 - f[..., 0]
             for dy in (0, 1):
+                wxy = wx * (f[..., 1] if dy else 1 - f[..., 1])
                 for dz in (0, 1):
-                    w = (f[0] if dx else 1 - f[0]) * (f[1] if dy else 1 - f[1]) * (f[2] if dz else 1 - f[2])
-                    out += w * grid[i0[0] + dx, i0[1] + dy, i0[2] + dz]
+                    w = wxy * (f[..., 2] if dz else 1 - f[..., 2])
+                    out = out + w[..., None] * grid[i0[..., 0] + dx, i0[..., 1] + dy, i0[..., 2] + dz]
         return out
 
-    def energy_at(self, r) -> float:
-        """Energy density at r: 0.5 inertia |P|^2 + 0.5 restoring_pull |F|^2."""
-        F = self.sample(r)
-        return 0.5 * self.inertia * float(np.sum(self.sample(r, self.mom) ** 2)) + 0.5 * self.restoring_pull * float(F @ F)
+    def energy_at(self, r):
+        """Energy density at r: 0.5 inertia |P|^2 + 0.5 restoring_pull |F|^2 (a float for one point, an array for (..., 3))."""
+        F, P = self.sample(r), self.sample(r, self.mom)
+        e = 0.5 * self.inertia * np.sum(P * P, -1) + 0.5 * self.restoring_pull * np.sum(F * F, -1)
+        return float(e) if e.ndim == 0 else e
 
     def force(self, r) -> np.ndarray:
         return self.sample(r)

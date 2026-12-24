@@ -42,7 +42,7 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
 
 
 
-def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, title_font=None):
+def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, title_font=None, timing=None):
     m = inp.map
     x0 = surf.get_width() - W
     pg.draw.rect(surf, BG, (x0, 0, W, surf.get_height()))
@@ -65,7 +65,14 @@ def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, 
     miss = 100.0 * m.n_missing / max(m.n_seen, 1)
     surf.blit(font.render(f"{fps:.0f} fps   estimator {getattr(inp, 'latency_ms', 0):.0f} ms", True, DIM), (x0 + 8, y))
     surf.blit(font.render(f"missing {miss:.0f} %", True, C_BAD if miss > 20 else DIM), (x0 + W - 12 - font.size(f"missing {miss:.0f} %")[0], y))
-    y += lh + 8
+    y += lh
+    if timing and "frame" in timing:  # rolling mean (p95) ms per stage, the three costliest
+        top3 = sorted(((v["mean_ms"], k, v["p95_ms"]) for k, v in timing.items() if k not in ("frame", "wait")), reverse=True)[:3]
+        fr = timing["frame"]
+        for line in (f"frame {fr['mean_ms']:.0f} ms (p95 {fr['p95_ms']:.0f}) in ms:", "  ".join(f"{k} {mean:.1f}" for mean, k, _ in top3)):
+            surf.blit(font.render(line, True, DIM), (x0 + 8, y))
+            y += lh
+    y += 8
     if panel is not None:
         panel.draw(pg, surf, font, x0 + 8, y, W, surf.get_height() - 4)
 
