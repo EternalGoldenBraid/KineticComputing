@@ -55,7 +55,49 @@ Reproduce: `uv run pytest tests/test_wind_tpc.py`.
 
 ## Synthetic evaluation
 
-*To be written by Vernier:* deterministic traces (swipes, reversals, stillness, two sources), causal tPC against coast at matched horizons on chronological held-out segments, leakage tests, learning on vs frozen, and the limitations found.
+**Label: synthetic only.** Nothing here says anything about a person, who would respond to the display. One substrate setting (the Flux defaults), scripted hands, five seeds. Values are mean ± SD over n = 5 seeds (each seed: one 120 s trace per scenario, trained on the first 60 %, scored on the last 40 %; forecasts every frame, h = 30 frames = 1 s).
+
+**Traces** (`interface/trace_gen.py`, generator `trace-gen-1`). Scripted minimum-jerk hand strokes drive the real second-order `Flux` from five-node clusters; the passive `Sphere` is pushed by the field. The recorded observation is the planar wind state s = (F, P) (z = 0 plane, 12 × 12 × 2 each) plus the sphere (r, v) at 30 Hz, in `<name>.npz`. The scripted events (swipe start/end, reversal, rest), seed, Flux parameters and a SHA-256 of the observations are in a separate `<name>.labels.json`, read only by the scorer. Scenarios: `swipes`, `reversals` (every swipe is interrupted and turned back), `stillness` (no motion), `two` (two simultaneous sources), `mixed` (swipes with 40 % reversals). Same seed gives the same hash (tested).
+
+**Protocol.** `interface/wind_eval.py`. A predictor sees only `observe(t, s)` and `forecast(s, h)`. The driver commits a forecast after every frame; scoring happens afterwards against later observations only. Sphere path = the unchanged `Sphere` pushed by the forecast field from the observed sphere state (picture only). Metrics: mean displacement and endpoint error of the predicted sphere path against the actual one, RMS error of the forecast F (mean over leads 1, 5, 10, 20, 30 frames), timing, stability, rest drift. Windows: *change* = a scripted swipe start, end or reversal falls inside the forecast horizon (83 % of forecasts in `mixed`, so the *steady* windows are few); *reversal* = a reversal falls inside it. Predictors: `coast` (known transition, no drive); `tPC` ([Cairn's `WindTPC`](#model), learning on or frozen at the split); an AR stub (one-parameter drive decay, learning on or frozen) kept as a second, simpler reference.
+
+<iframe src="/wind/bars.html" style="width:100%;height:520px;border:0;background:#111418" title="Wind and endpoint error by scenario"></iframe>
+
+| scenario, change windows | coast | tPC learning | tPC frozen | AR stub learning |
+|---|---|---|---|---|
+| swipes, wind RMS | 0.0420 ± 0.0010 | 0.0504 ± 0.0020 | 0.0500 ± 0.0028 | 0.0535 ± 0.0020 |
+| reversals, wind RMS | 0.0428 ± 0.0026 | 0.0477 ± 0.0026 | 0.0498 ± 0.0049 | 0.0641 ± 0.0039 |
+| two sources, wind RMS | 0.0624 ± 0.0027 | 0.0730 ± 0.0028 | 0.0874 ± 0.0126 | 0.0823 ± 0.0035 |
+| mixed, wind RMS | 0.0444 ± 0.0023 | 0.0512 ± 0.0041 | 0.0607 ± 0.0217 | 0.0597 ± 0.0024 |
+| mixed, endpoint (half-sides) | 0.0034 ± 0.0024 | 0.0052 ± 0.0033 | 0.0114 ± 0.0167 | 0.0037 ± 0.0028 |
+
+Reversal windows are the same picture (mixed: coast 0.0436 ± 0.0064, tPC 0.0535 ± 0.0096).
+
+**Findings (synthetic).**
+
+- **Confirmed: tPC does not beat coast here.** The forecast wind error is 12 to 20 % *higher* than coast in every scenario with motion, in change and reversal windows alike. The SD across seeds is small, so the ordering is not noise. At rest the three are equal (stillness wind RMS 0.0004), apart from the frozen tPC (0.0008).
+- **Confirmed: sphere-path errors do not separate the models.** The sphere moves little in 1 s (path length about 0.08 half-sides) and all path errors are of order 10⁻³, within the seed SD. The wind error is the informative metric, and a sphere-path comparison needs stronger or longer motion.
+- **Learning on vs frozen.** Learning is better than frozen in `mixed` and `two` (and frozen has a seed with large error, SD 0.0217 and 0.0126); equal in `swipes` and `reversals`. Hypothesis: with frozen weights the forecast fits the training segment's source mix and degrades when it changes; one seed, one scenario family.
+- **Stability.** All forecasts stayed finite. The peak forecast |F| reached 5.1 in one two-source seed (the field itself is of order 1), so the forecast can overshoot at changes; see the timeline, where the learning tPC spikes at reversals. The spectral radius of A stayed below its 0.995 cap (0.91 at the end of a 30 s trial run).
+- **Timing.** The forecast plus sphere rollout took about 4 ms per frame (tPC) in an unloaded 30 s run; the full run was CPU-shared with other jobs and per-frame times there (80 to 115 ms) are not representative.
+- **Hypothesis (why).** Coast is good because the transition f is exact on this substrate and the drive after a change is short-lived; any learned source persistence adds error at the moment the source stops or reverses. The tPC latent has no information about a reversal until the transition after it has arrived, which is the same lag the display would show a user.
+
+<iframe src="/wind/timeline.html" style="width:100%;height:440px;border:0;background:#111418" title="Held-out forecast timeline"></iframe>
+
+**Leakage and input tests** (`tests/test_wind_eval.py`): the observation file holds only t, F, P, r, v (no cue, pose, identities or labels); a forecast committed at frame i is bit-identical when every later frame is replaced by noise; freeze stops learning and reset restores the initial state; same seed and generator version gives the same hash. That enabling the predictor cannot change the passive trajectory is structural in these traces (the sphere is advanced before and independently of any predictor) and is tested in the app, not here.
+
+**Prediction log** (`docs/public/wind/predlog-mixed-s0.jsonl`, format `wind-pred-log-v1`, every fifth forecast of the held-out segment, 282 rows). One header line (generator version, scenario, seed, observation hash), then per forecast: `t`, `frame`; `s` = {`F`, `P`} the observed wind at the sphere; `r`, `v`; `pred` = {`h`, `dt`, `r` predicted path, `coast`}; `model` = {`version`, `update` learn|frozen, state fields}; and `eval` = {`actual_r` (the trajectory that followed, filled after the horizon), `disp`, `end`, `wind`, `window` reversal|change|steady}. The field names follow the app's wind log (`t`, `s`, `r`, `v`, `pred`, `model`); the app log leaves the actual trajectory to a join on `t`, this one adds it in `eval` for convenience.
+
+**Limitations.** One substrate setting and one scripted-hand family (minimum-jerk strokes, no human variability, no sensor dropout). The planar transition is an approximation of the 3D grid (z neighbours taken equal), so even coast has a model error; the sphere stays near the wall region and moves little. The windows are autocorrelated, so the SD over seeds, not over windows, is the honest spread. A reversal cannot be identified as a correction from these traces and none is claimed.
+
+**Reproduce.**
+
+```
+uv run python -m kineticcomputing.interface.trace_gen --out data/wind --seed 0
+uv run python -m kineticcomputing.interface.wind_eval --out docs/public/wind --seeds 5     # about 7 min unloaded
+uv run python -m kineticcomputing.interface.wind_plots docs/public/wind/eval.json docs/public/wind
+uv run pytest tests/test_wind_eval.py
+```
 
 ## App
 

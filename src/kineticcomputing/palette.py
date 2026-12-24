@@ -20,4 +20,9 @@ COLOUR = {  # one hex per condition, identical in every figure
     "subgraph: hand_torso_nohips": "#ffd54f",
     "subgraph: hand21 (hand model)": "#f06292",
     "subgraph: adaptive selector": "#81c784",
+    "wind: coast": "#9e9e9e",
+    "wind: tPC, learning": "#4fc3f7",
+    "wind: tPC, frozen": "#ffb74d",
+    "wind: AR stub, learning": "#ba68c8",
+    "wind: AR stub, frozen": "#8d6e63",
 }
