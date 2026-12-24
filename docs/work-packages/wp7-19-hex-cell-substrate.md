@@ -48,6 +48,20 @@ Status: implemented as a proposal, 2026-12-24 (Cairn). `src/kineticcomputing/int
 
 Reproduce: `uv run pytest tests/test_hexcell.py`.
 
+## App
+
+*Implemented 2026-12-24 (Moss). Synthetic demos only; not tried with a person.*
+
+![Plane mode: hexagonal cells, cue cell (amber outline), coast stop (sage) and predicted stop (amber inner cell), synthetic avatar](/ui/plane-cells.png)
+
+- **2D is the default** (`--plane`); `--volume` keeps the earlier 3D cube and physics. In plane mode the app zeroes the z force and keeps the sphere at z = 0 after every step (`Sphere` itself is unchanged); the views are orthographic with no floor, shadow or size cue, and the field slice is z = 0. Limits, stated before any physics rewrite: the flux grid is still the 3D one (the z-coupling of its Laplacian and the z motion of nodes still act on the slice), the z component of the force is dropped, and the TPC forecast embeds its planar field along z.
+- **Cells**: Cairn's `hexcell.HexLattice`, R = 3 (37 cells), spacing 0.28 cube half-sides; labels A–Z plus `SPC DEL ENT . , ? ! ' - 1 2 3`, or `--cell-labels abc` / `a,b,SPC`. Cue = an amber-outlined cell; the sphere's cell has a bone outline. The trial is acquired when the sphere stays in the cue cell for `hold_time`; `cue_radius` is unused in plane mode.
+- **Stop-point guess**: `:cells on|off|coast|predict|both` (`--cells`, panel row `cells`). Coast p(cell) fills the hexagon sage; the predicted p(cell) fills a smaller inner hexagon amber; the likeliest cell of each is outlined and named in the legend. p(cell) is the Gaussian mass at the end of the 1 s rolled path (the TPC path has no covariance, so a fixed isotropic spread of 0.08 is used; the stub predictor's tube is used when present). It does not use `predict.stop_cell_probabilities` yet, and it does not use the cue.
+- **Wells**: `:wells DEPTH [W]`, `--well-depth`, panel rows `depth` and `w`. Depth 0 (default) is readout only and the trajectory is bit-identical (tested); above 0 `HexLattice.force` is added in x, y. The predicted and coast paths do not include the well force, so with wells on they show the free motion.
+- **Logs** (same schema plus fields): trial log gains `cue_cell`, `sphere_cell`, `p_top3` = {`coast`, `predicted`} lists of [cell, label, p], and `model` (predictor status). Wind log gains `sphere_cell`, `cue_cell` (evaluation only, never a predictor input) and `p_top3`.
+- **Reproduce** (camera-free): `uv run kinetic --headless --preset avatar --trials 3 --predict coast --well-depth 0.5 --seconds 9 --shots 6 --size 1440x900 --out data/demo`; live: `uv run kinetic --preset avatar`, then `:cells both`, `:wells 0.5`. Tests: `uv run pytest tests/test_cells.py`.
+- **Not verified**: a real keyboard or camera, whether the cell labels are the right arrangement for spelling (they follow the axial order), and whether the guess is intelligible live.
+
 ## Out of scope
 
 Language priors over cell sequences (the next step, see [kinetic typing](/work-packages/wp7-4-adaptive-kinetic-typing)), autonomous sphere action, graph-wave substrates ([#23](https://github.com/EternalGoldenBraid/KineticComputing/issues/23)). No cue input to the predictor.

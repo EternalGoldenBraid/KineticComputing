@@ -158,11 +158,11 @@ class PredictionLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._f = self.path.open("w", buffering=1)
 
-    def write(self, t, F, P, r, v, pred_r, coast_r, dt, model: dict):  # F, P: the wind state (any array shape)
+    def write(self, t, F, P, r, v, pred_r, coast_r, dt, model: dict, extra: dict | None = None):  # F, P: the wind state (any array shape)
         rd = lambda a, k=4: np.round(np.asarray(a, float), k).tolist()
         self._f.write(json.dumps({"t": round(float(t), 4), "s": {"F": rd(F), "P": rd(P)}, "r": rd(r), "v": rd(v),
                                   "pred": {"h": len(coast_r), "dt": dt, "r": None if pred_r is None else rd(pred_r, 3), "coast": rd(coast_r, 3)},
-                                  "model": model}) + "\n")
+                                  "model": model, **(extra or {})}) + "\n")
 
     def close(self):
         self._f.close()

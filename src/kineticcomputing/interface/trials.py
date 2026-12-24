@@ -34,6 +34,7 @@ class TrialLoop:
         self.rng = np.random.default_rng(seed)
         self.enabled, self.state, self.index = False, "off", 0
         self.cue, self.results, self._last_r = np.zeros(3), [], np.zeros(3)
+        self.cells, self.cue_cell = None, None  # planar mode: a hexgrid.Cells; the cue is then a cell and 'acquired' means the sphere stays inside it
         self._t_state, self._pending, self._inside, self._lost = 0.0, None, None, None
 
     def start(self, t: float, n: int | None = None) -> None:
@@ -103,8 +104,12 @@ class TrialLoop:
                 self.enabled, self.state = False, "done"
                 return ev
             while True:
-                self.cue = self.rng.uniform(-VOLUME, VOLUME, 3)
-                if np.linalg.norm(self.cue - r) > 0.7:
+                if self.cells is not None:
+                    self.cue_cell = int(self.rng.integers(len(self.cells.lat.centres)))
+                    self.cue = np.append(self.cells.lat.centres[self.cue_cell], 0.0)
+                else:
+                    self.cue = self.rng.uniform(-VOLUME, VOLUME, 3)
+                if np.linalg.norm(self.cue - r) > (0.5 if self.cells is not None else 0.7):
                     break
             self.index += 1
             self.state, self._t_state, self._inside, self._lost, self._pending = "cue_on", t, None, None, "cue_on"
@@ -116,7 +121,7 @@ class TrialLoop:
                 return self._end(t, "lost", d)
         else:
             self._lost = None
-        if d <= self.radius:
+        if (self.cells.cell_of(r) == self.cue_cell) if self.cells is not None else d <= self.radius:
             self._inside = t if self._inside is None else self._inside
             if t - self._inside >= self.hold:
                 return self._end(t, "acquired", d)
@@ -127,11 +132,12 @@ class TrialLoop:
         return ev
 
 
-def frame_record(loop: TrialLoop, t: float, r, v, X, m, theta: dict, event, meta: dict) -> dict:
+def frame_record(loop: TrialLoop, t: float, r, v, X, m, theta: dict, event, meta: dict, extra: dict | None = None) -> dict:
+    """`extra` adds fields after the shared schema (WP7.19: cue_cell, sphere_cell, p_top3 of the stop point, model)."""
     rd = lambda a, k=4: np.round(np.asarray(a, float), k).tolist()
-    return {"trial": loop.index, "t": round(float(t), 4), "cue": rd(loop.cue), "r": rd(r), "v": rd(v),
+    return {**{"trial": loop.index, "t": round(float(t), 4), "cue": rd(loop.cue), "r": rd(r), "v": rd(v),
             "X": [] if X is None else rd(X), "m": [] if m is None else rd(m, 2),
-            "theta": {k: round(float(theta[k]), 4) for k in THETA}, "event": event, "meta": meta}
+            "theta": {k: round(float(theta[k]), 4) for k in THETA}, "event": event, "meta": meta}, **(extra or {})}
 
 
 class TrialLog:

@@ -158,7 +158,7 @@ def test_predictor_reads_no_cue_and_no_future_and_obeys_freeze_and_reset():
     from kineticcomputing.interface.wind_tpc import WindTPC
 
     for fn in (windpred.SourcePredictor.observe, windpred.SourcePredictor.forecast, WindTPC.observe, WindTPC.forecast, windpred.TPCPredictor.observe_flux):
-        assert not {"cue", "pose", "X", "m"} & set(inspect.signature(fn).parameters)
+        assert not {"cue", "cue_cell", "pose", "X", "m"} & set(inspect.signature(fn).parameters)
     th = Theta()
     rng = np.random.default_rng(0)
     Fs, Ps = rng.normal(size=(40, 3)), rng.normal(size=(40, 3))
