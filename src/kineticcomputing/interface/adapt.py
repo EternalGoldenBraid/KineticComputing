@@ -23,6 +23,7 @@ class Adapter:
         self.xs = None
         self.trial, self.loss_start, self.loss_now, self.steps, self.event = -1, None, None, 0, ""
         self._live = False
+        self.trace = []  # per applied step: parameter / baseline for NAMES
         self.history = []  # (trial, loss at the first window, loss at the last window)
 
     def theta_of(self, fx, sphere):
@@ -50,7 +51,7 @@ class Adapter:
         elif what == "reset":
             if self.theta0 is not None:
                 self.apply(fx, self.theta0)
-            self.theta, self.xs, self.loss_start, self.loss_now, self.steps = None, None, None, None, 0
+            self.theta, self.xs, self.loss_start, self.loss_now, self.steps, self.trace = None, None, None, None, 0, []
             return "parameters restored to the baseline"
         else:
             return "usage: adapt on|off|freeze|reset|baseline"
@@ -99,6 +100,7 @@ class Adapter:
         edge = [n for n in NAMES if abs(getattr(new, n) / getattr(self.theta0, n) - 1) >= TRUST - 1e-6]
         self.apply(fx, new)
         self.theta, self.loss_now, self.steps = new, loss, self.steps + 1
+        self.trace = (self.trace + [tuple(getattr(new, n) / getattr(self.theta0, n) for n in NAMES)])[-300:]
         if self.loss_start is None:
             self.loss_start = loss
         if edge:

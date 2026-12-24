@@ -22,7 +22,8 @@ HELP = [
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help kappa", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
-                      (":rollout held|coast|off", "predicted path (key O)"), (":adapt on|off|freeze|reset|baseline", "online parameter adaptation"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
+                      (":rollout held|coast|off", "predicted path (key O)"), (":adapt on|off|freeze|reset|baseline", "online parameter adaptation"), (":ghost on|off  :diff on|off", "baseline sphere; field difference (F)"),
+                      ("adaptation card", "theta is scalar: adaptation changes the scale of the response, not its direction; the anisotropy readout is a placeholder"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
 
@@ -55,6 +56,8 @@ PARAM_DOC = {
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "rollout": ("choice", "view only: predicted sphere path with a 2-sigma covariance tube; held = your present motion continues, coast = where it stops if you let go"),
     "adapt": ("choice", "online adaptation of kappa, rho, gamma_s, k_s toward the cue while you reach (WP7.4); frozen keeps the present values; the HUD shows the drift from the baseline"),
+    "ghost": ("switch", "view only: a faint sage sphere driven by the same input under the baseline theta0; its distance from the real sphere is what adaptation changes"),
+    "diff": ("switch", "view only: field difference F_adapted - F_baseline on the slice (amber stronger, moss weaker; nothing drawn = no difference); key F"),
     "overlay": ("switch", "view only: camera image behind the cube"),
     "graph": ("switch", "view only: draw the skeleton and the nodes that count"),
 }
@@ -154,6 +157,8 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
               Param("hold_time", lambda: loop.hold, lambda v: setattr(loop, "hold", max(v, 0.05)), 0.1, 0.05, 3.0)]
     P.append(Param("rollout", lambda: state.get("rollout", "off"), lambda v: on_view("rollout", v), choices=("off", "held", "coast"), when=lambda: mapper is not None))
     P.append(Param("adapt", lambda: state.get("adapt", "off"), lambda v: on_view("adapt", v), choices=("off", "on", "frozen"), when=lambda: mapper is not None))
+    P.append(Param("ghost", lambda: state.get("ghost", False), lambda v: on_view("ghost", bool(v)), when=lambda: mapper is not None))
+    P.append(Param("diff", lambda: state.get("diff", False), lambda v: on_view("diff", bool(v)), when=lambda: mapper is not None))
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:
         P.append(Param("graph", lambda: state["graph"], lambda v: on_view("graph", bool(v))))

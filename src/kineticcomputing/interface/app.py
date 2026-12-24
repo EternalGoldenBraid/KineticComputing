@@ -17,7 +17,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .fluxview import draw_slice
+from types import SimpleNamespace
+
+from .adaptview import draw_card
+from .fluxview import draw_diff_slice, draw_slice
 from .physics import Field, Sphere, Trial, UniformField, WellField
 
 from . import theme as T
@@ -216,7 +219,9 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=Non
                 pg.draw.line(surf, C_FIELD, a, b, 2)
     if viz is not None:  # the force field: dense slice with heatmap (spatial) or a 5x5 arrow slice (uniform)
         fn, spatial = viz
-        if spatial is None:
+        if spatial is not None and "diff" in spatial:
+            draw_diff_slice(pg, surf, cam, fn, spatial["diff"][0], spatial["axis"], sphere.r[spatial["axis"]], spatial["diff"][1], spatial["n"], spatial["font"])
+        elif spatial is None:
             for gx in np.linspace(-0.8, 0.8, 5):
                 for gy in np.linspace(-0.8, 0.8, 5):
                     p = np.array([gx, gy, sphere.r[2]])
@@ -253,6 +258,14 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=Non
         tip, _, _ = cam.project(sphere.r + 0.15 * force)
         pg.draw.line(surf, C_FORCE, sp, tip, 3)
         pg.draw.circle(surf, C_FORCE, tip, 4)
+
+
+def draw_ghost(pg, surf, cam, shadow):
+    """The baseline sphere: a cool sage ring, so its distance from the real sphere is the effect of adaptation."""
+    p, s, _ = cam.project(shadow.sphere.r)
+    pg.draw.circle(surf, T.SAGE, p, max(3, int(shadow.sphere.radius * s)), 2)
+    q, _, _ = cam.project(shadow.sphere.r + 0.0)
+    pg.draw.circle(surf, T.SAGE, q, 2)
 
 
 def _make_input(args, pg, reach=None):
@@ -315,12 +328,15 @@ def run(args):
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
-            "rollout": args.rollout, "adapt": "on" if args.adapt != "off" else "off"}
+            "rollout": args.rollout, "adapt": "on" if args.adapt != "off" else "off", "ghost": False, "diff": False}
     rng = np.random.default_rng(args.seed)
     sphere = Sphere()
     from .adapt import Adapter
 
     adapter = Adapter(args.adapt)
+    from .shadow import Shadow, anisotropy, field_effect, summary as shadow_summary
+
+    shadow, effect, aniso = Shadow(), 0.0, 1.0
     field: Field = WellField(np.zeros(3)) if args.field == "well" else UniformField()
     from .trials import ReachScript, TrialLoop
 
@@ -393,6 +409,21 @@ def run(args):
             view["adapt"] = {"on": "on", "frozen": "frozen"}.get(adapter.state, "off")
             return
         view[key] = value
+        if key in ("ghost", "diff"):
+            want = value or (view["diff"] if key == "ghost" else False) or (view["ghost"] if key == "diff" else False)
+            if key == "diff" and value:
+                view["ghost"] = True
+            if view["ghost"] and not shadow.on and hasattr(inp, "map"):
+                if adapter.theta0 is None:
+                    adapter.command("baseline", fx, sphere)
+                shadow.enable(fx, sphere)
+            elif not view["ghost"]:
+                shadow.disable()
+                view["diff"] = False
+            if key == "ghost" and not value:
+                view["diff"] = False
+            if not hasattr(inp, "map"):
+                view["ghost"] = view["diff"] = False
         if key == "trials":
             trials_on(value)
         if key == "slots":
@@ -427,6 +458,9 @@ def run(args):
         elif name == "recal" and hasattr(inp, "recalibrate"):
             inp.recalibrate()
             fb.say("toast", "reset: pose normalisation re-anchored", sphere.t, C_NEUTRAL)
+        elif name == "diff":
+            set_view("diff", not view["diff"])
+            fb.say("toast", "field difference " + ("on: adapted - baseline" if view["diff"] else "off"), sphere.t, C_NEUTRAL, dur=1.5)
         elif name == "rollout":
             view["rollout"] = {"off": "held", "held": "coast", "coast": "off"}[view["rollout"]]
             fb.say("toast", f"rollout {view['rollout']}", sphere.t, dur=1.5)
@@ -473,6 +507,13 @@ def run(args):
         view["rollout"] = v
         return f"rollout {v}"
 
+    def cmd_view(key):
+        def run_(a):
+            if a and a[0] in ("on", "off"):
+                set_view(key, a[0] == "on")
+            return f"{key} {'on' if view[key] else 'off'}" + ("" if hasattr(inp, "map") else " (needs a flux input)")
+        return run_
+
     def cmd_adapt(a):
         if a and a[0] in ("on", "off", "freeze", "reset", "baseline"):
             try:
@@ -509,9 +550,12 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, rollout=cmd_rollout, theta=cmd_theta, adapt=cmd_adapt)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, rollout=cmd_rollout, theta=cmd_theta, adapt=cmd_adapt, ghost=cmd_view("ghost"), diff=cmd_view("diff"))
+    for key in ("diff", "ghost"):
+        if getattr(args, key, False):
+            set_view(key, True)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "rollout"}
+    keymap = {pg.K_f: "diff", pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "rollout"}
     if args.trials:
         trials_on(True)
     while running:
@@ -560,7 +604,13 @@ def run(args):
             u = inp.sample(sphere, trial, sphere.t)
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
-                fx.tick(slots_of(inp, sel.sel), sphere.dt)
+                st_ = slots_of(inp, sel.sel)
+                if shadow.on and adapter.theta0 is not None:
+                    started = st_.take_started() if st_.n_seen != fx._seen else ()
+                    fx.tick(SimpleNamespace(n_seen=st_.n_seen, X=st_.X, m=st_.m, t=st_.t, mirror=st_.mirror, full=st_.full, take_started=lambda s=started: s), sphere.dt)
+                    shadow.tick(fx, st_, started, sphere.dt, field, adapter.theta0)
+                else:
+                    fx.tick(st_, sphere.dt)
                 if calib.active and (done := calib.feed(sphere.t, slots_of(inp, sel.sel), fx)) is not None:
                     fb.say("toast", done.summary(), sphere.t, C_OK, dur=10.0)
                     if not args.headless:
@@ -572,11 +622,19 @@ def run(args):
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
             f = u + field.force(sphere.r, sphere.t)
             sphere.step(f)
+            if shadow.on:
+                shadow.track(sphere)
             if not loop.used:
                 trial.update(sphere)
         state = input_state(inp)
         if loop.used and not paused and rep is None:
             ev = loop.step(sphere.t, sphere.r, state != "lost")
+            if shadow.on and ev == "cue_on":
+                shadow.begin(sphere, loop.cue, loop.radius, loop.hold, loop.index)
+            if shadow.on and ev in ("acquired", "timeout", "lost"):
+                row = shadow.finish()
+                if row is not None and ev != "lost":
+                    fb.say("toast", shadow_summary(row), sphere.t, C_NEUTRAL, dur=6.0)
             if has_map and adapter.state != "off":
                 note = adapter.update(fx, sphere, loop, state != "lost", calib.active)
                 view["adapt"] = adapter.state
@@ -635,14 +693,24 @@ def run(args):
         fps = clock.get_fps()
         mode = mode_info(args, inp, fps)
         viz = None
+        if shadow.on and has_map and frame_no % 6 == 0:
+            effect, aniso = field_effect(fx, shadow.fx), anisotropy(fx, sphere.r)
         if has_map:
             sp = None
             if fx.substrate == "spatial":
                 sp = {"axis": AXES.index(fx.slice), "f_ref": max(fx.kappa * fx.tau_s * 0.5, 1e-6), "n": fx.n, "font": font}
                 if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
+            if view["diff"] and shadow.on:
+                sp = sp or {"axis": AXES.index(fx.slice), "f_ref": max(fx.kappa * fx.tau_s * 0.5, 1e-6), "n": fx.n, "font": font}
+                sp["diff"] = (shadow.fx.force, 0.25 * sp["f_ref"])
             viz = (fx.force, sp)
-        status = (adapter.badge(fx) + "   " if has_map and adapter.state != "off" else "") + (f"pred loss {pred_loss:.0f}   " if pred_loss is not None else "") + getattr(inp, "status", "")
+        if has_map and (shadow.on or adapter.state != "off"):
+            prev = extra
+            gh = lambda scene, a=prev: (a(scene) if a else None, draw_ghost(pg, scene, cam, shadow) if shadow.on else None,
+                                        draw_card(pg, scene, font, adapter, fx, shadow if shadow.on else None, effect, aniso))
+            extra = gh
+        status = (f"effect {100 * effect:.0f}%   " if shadow.on else "") + (adapter.badge(fx) + "   " if has_map and adapter.state != "off" else "") + (f"pred loss {pred_loss:.0f}   " if pred_loss is not None else "") + getattr(inp, "status", "")
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop)
         if calib.active:
@@ -725,6 +793,8 @@ def main(argv=None):
     ap.add_argument("--trial-name", default="", help="name part of the trial log file data/trials/<date>-<name>.jsonl (default: the preset)")
     ap.add_argument("--replay-trials", default="", metavar="FILE", help="play a trial log (data/trials/*.jsonl) back in the viewer: logged sphere, cue and nodes")
     ap.add_argument("--adapt", choices=("off", "pc", "bptt"), default="off", help="online adaptation of the substrate parameters during cue approaches (needs torch: uv sync --all-groups)")
+    ap.add_argument("--ghost", action="store_true", help="draw the baseline (theta0) sphere beside the real one")
+    ap.add_argument("--diff", action="store_true", help="start in the field difference view (adapted - baseline; implies --ghost)")
     ap.add_argument("--rollout", choices=("off", "held", "coast"), default="off", help="draw the predicted sphere path with a covariance tube (key O)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)

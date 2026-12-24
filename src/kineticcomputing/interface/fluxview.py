@@ -68,3 +68,49 @@ def draw_slice(pg, surf, cam, fn, axis: int, level: float, f_ref: float, n_cells
         pg.draw.line(surf, ramp(k / 69), (x + k, y + 4), (x + k, y + lh - 4))
     for k, t in enumerate(lines):
         surf.blit(font.render(t, True, theme.TEXT if k == 0 else theme.DIM), (x + (78 if k == 0 else 0), y + k * lh))
+
+
+def draw_diff_slice(pg, surf, cam, fn, base, axis: int, level: float, d_ref: float, n_cells: int, font, arrows: int = 9):
+    """Difference view: dF = F_adapted - F_baseline on the slice. Amber where the adapted field is stronger along the
+    baseline direction, moss where weaker; opacity grows with |dF| / d_ref, so zero difference draws nothing."""
+    half = 1.0 / (n_cells - 1)
+    g = np.linspace(-1.0, 1.0, n_cells)
+    layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
+    centres = slice_points(axis, level, g, g)
+    i, j = [k for k in range(3) if k != axis]
+
+    def sgn_colour(p):
+        F0, dF = base(p), fn(p) - base(p)
+        s = float(dF @ F0)
+        return (theme.ACCENT if s >= 0 else theme.MOSS), dF
+
+    for u in range(n_cells):
+        for v in range(n_cells):
+            col, dF = sgn_colour(centres[u, v])
+            a = min(float(np.linalg.norm(dF)) / d_ref, 1.0)
+            if a < 0.02:
+                continue
+            corners = []
+            for du, dv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                c = centres[u, v].copy()
+                c[i], c[j] = np.clip(c[i] + du * half, -1, 1), np.clip(c[j] + dv * half, -1, 1)
+                corners.append(cam.project(c)[0])
+            pg.draw.polygon(layer, (*col, int(40 + 150 * a)), corners)
+    surf.blit(layer, (0, 0))
+    ga = np.linspace(-0.9, 0.9, arrows)
+    for p in slice_points(axis, level, ga, ga).reshape(-1, 3):
+        col, dF = sgn_colour(p)
+        n = float(np.linalg.norm(dF))
+        if n / d_ref < 0.05:
+            continue
+        a, _, _ = cam.project(p)
+        b, _, _ = cam.project(p + dF / n * min(0.25, 0.25 * n / d_ref + 0.04))
+        pg.draw.line(surf, col, a, b, 2)
+        pg.draw.circle(surf, col, b, 3)
+    lines = ("F_adapted - F_baseline", "amber stronger, moss weaker", f"slice {AXES[axis]} = {level:+.2f} through the sphere")
+    lh = font.get_linesize() + 1
+    w = max(font.size(t)[0] for t in lines) + 12
+    x, y = 8, surf.get_height() - lh * len(lines) - 10
+    theme.backing(pg, surf, pg.Rect(x - 4, y - 4, w, lh * len(lines) + 8))
+    for k, t in enumerate(lines):
+        surf.blit(font.render(t, True, theme.TEXT if k == 0 else theme.DIM), (x, y + k * lh))

@@ -16,6 +16,7 @@ DIM: Colour = (146, 158, 138)      # lichen: descriptions, units, footers
 ACCENT: Colour = (236, 170, 62)    # low sun amber: selection, focus, the one thing to look at
 SAGE: Colour = (133, 170, 124)     # muted fern: secondary data (skeleton, ok)
 MIST: Colour = (140, 188, 190)     # cool counterpoint for the sphere and measured velocity
+MOSS: Colour = (86, 140, 80)       # lower than baseline in the difference view
 BARK: Colour = (104, 80, 58)       # borders
 FAINT: Colour = (52, 66, 55)       # grid and dimmed nodes
 CLAY: Colour = (214, 101, 84)      # errors and TRACKING LOST only

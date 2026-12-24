@@ -194,3 +194,49 @@ def test_adapt_skips_rest_lost_and_moving_away():
     for _ in range(20):
         ad.update(fx, sp, loop, True)  # moving away
     assert ad.steps == 0 and (fx.rho, fx.gamma_s, fx.k_s, fx.kappa) == before
+
+
+def _shadow_run(adapted: bool):
+    from types import SimpleNamespace
+
+    from kineticcomputing.interface.adapt import Adapter
+    from kineticcomputing.interface.controlmode import Flux
+    from kineticcomputing.interface.physics import Sphere, UniformField
+    from kineticcomputing.interface.shadow import Shadow, field_effect
+
+    fx, sp, sh, ad = Flux(), Sphere(), Shadow(), Adapter("off")
+    fx.substrate = "uniform"
+    ad.command("baseline", fx, sp)
+    sh.enable(fx, sp)
+    if adapted:
+        fx.rho, fx.kappa = fx.rho * 1.4, fx.kappa * 1.3
+    field = UniformField()
+    for k in range(240):
+        t = k / 60
+        X = np.zeros((1, 6, 3))
+        X[..., 0] = 0.3 * np.sin(2 * np.pi * t)
+        st = SimpleNamespace(n_seen=k, X=X, m=np.ones((1, 6)), t=t, mirror=False, full=1.0)
+        for _ in range(2):
+            fx.tick(SimpleNamespace(**vars(st), take_started=lambda: ()), sp.dt)
+            sh.tick(fx, st, (), sp.dt, field, ad.theta0)
+            sp.step(fx.force(sp.r))
+    return fx, sp, sh, field_effect(fx, sh.fx)
+
+
+def test_ghost_matches_real_without_adaptation_and_diverges_with_it():
+    _, sp, sh, eff = _shadow_run(False)
+    assert eff == 0.0 and np.allclose(sp.r, sh.sphere.r)
+    _, sp, sh, eff = _shadow_run(True)
+    assert eff > 0.01 and np.linalg.norm(sp.r - sh.sphere.r) > 1e-3
+
+
+def test_shadow_run_metrics_and_anisotropy_placeholder():
+    from kineticcomputing.interface.shadow import Run, anisotropy
+
+    run = Run(0.0, [0, 0, 0], [1, 0, 0], 0.1, 0.2)
+    for k, x in enumerate([0.0, 0.5, 0.95, 1.0, 1.0, 1.05, 1.3]):
+        run.update(k * 0.1, [x, 0, 0])
+    res = run.result()
+    assert res["time"] is not None and abs(res["overshoot"] - 0.3) < 1e-9
+    fx, _, _, _ = _shadow_run(False)
+    assert anisotropy(fx, np.zeros(3)) == 1.0  # the uniform substrate has no spatial gradient
