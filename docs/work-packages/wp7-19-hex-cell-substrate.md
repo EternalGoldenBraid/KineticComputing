@@ -1,0 +1,46 @@
+---
+parent: research/kinetic-interface
+nav: "7.19 Hexagonal cell substrate (2D)"
+status: proposed
+owner: Helm (coordination); Cairn (substrate), Moss (app), Vernier (evaluation)
+issue: 25
+date: 2026-12-24
+---
+
+# WP7.19: Hexagonal cell substrate in 2D
+
+Issue [#25](https://github.com/EternalGoldenBraid/KineticComputing/issues/25). Proposal from Nicklas, 2026-12-24. Nothing here is implemented.
+
+**Idea.** The destination is spelling with body gestures: telling the sphere which cells (tokens) to visit. A cell lattice gives the sphere natural places to stop, so a guess of where it will stop becomes a distribution over tokens. The cue becomes a cell that the user guides the sphere to.
+
+**Constraints for now.** Planar (2D) only: the depth is dropped. The current planar slice (see [7.18](/work-packages/wp7-18-predictive-wind-dialogue)) becomes the working domain. The wind transition is unchanged.
+
+## Proposal
+
+```text
+cells     hexagonal lattice, axial coordinates, radius R (R = 3 gives 37 cells), spacing a
+U(r)      lattice potential, minima at cell centres c_i: U = -depth · Σ_i exp(-|r - c_i|² / 2w²)
+force     sphere:  m r'' = F_wind(r) - ∇U(r) - γ r'
+p(cell)   mass of the stop-point distribution inside each hexagon (Voronoi cell of c_i)
+```
+
+- A "simple 2D density" of wells at the cell centres is part of the substrate. It does not depend on the cue, so it does not pull the sphere to the target. The wind from the body still has to push the sphere over the barrier between cells.
+- Hexagons: six equidistant neighbours and no diagonal bias, so an isotropic wind meets no preferred direction.
+- The stop-point distribution comes from the coast path (and later the predicted path): its mean and covariance are propagated as a Gaussian, so `p(cell)` is the Gaussian mass in each hexagon, without sampling.
+- Depth `depth` and width `w` set the trade-off between freedom and snapping. They are parameters to look at, not to tune against the cue.
+
+## Work split
+
+1. **Substrate (Cairn):** hexagonal geometry (axial coordinates, cell assignment), the lattice potential and force, the Gaussian `p(cell)`, tests. Planar wind as the default in `wind_tpc`.
+2. **App (Moss):** 2D mode by default (the depth is not drawn or simulated); draw the hex grid with cell labels; the cue sits in a cell; draw `p(cell)` as cell shading with the likeliest cell highlighted, using the coast and predicted stop points.
+3. **Evaluation (Vernier):** a synthetic user steering the sphere to a cue cell; stop-cell prediction accuracy and calibration (log loss) of `p(cell)` against coast; the effect of depth on acquisition; a short synthetic spelling sequence.
+
+## Out of scope
+
+Language priors over cell sequences (the next step, see [kinetic typing](/work-packages/wp7-4-adaptive-kinetic-typing)), autonomous sphere action, graph-wave substrates ([#23](https://github.com/EternalGoldenBraid/KineticComputing/issues/23)). No cue input to the predictor.
+
+## Open questions
+
+- Cell count and labels: 37 hexagons for a small alphabet plus controls, or fewer?
+- Wells as a potential (sphere snaps to cells), or as a density only used for reading out the guess (no change to the physics)? The first changes the dynamics; the second is purely a readout. Start with the readout and add the wells as a switch.
+- Commit rule for a visited cell (dwell, or leave through a neighbour).
