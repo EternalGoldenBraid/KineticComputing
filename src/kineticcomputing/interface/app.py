@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from .fluxview import draw_slice
-from .planeview import PlaneCamera, draw_cells, legend as cell_legend
+from .planeview import PlaneCamera, draw_cells, draw_pointers, legend as cell_legend
 from .physics import Field, Sphere, Trial, UniformField, WellField
 
 from . import theme as T
@@ -220,7 +220,7 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
         else:
             draw_slice(pg, surf, cam, fn, 2, 0.0, spatial["f_ref"], spatial["n"], spatial["font"],
                        **{k: spatial[k] for k in ("efn", "e_ref", "kind") if k in spatial})
-    cells, mode, p_coast, p_pred, font = plane
+    cells, mode, p_coast, p_pred, font, gust = plane
     on = loop is not None and loop.used
     cue_cell = loop.cue_cell if on and loop.cue_visible else None
     draw_cells(pg, surf, cam, cells, font, mode, p_coast, p_pred, cue_cell, cells.cell_of(sphere.r))
@@ -230,6 +230,8 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     pts = [cam.project(p)[0] for p in trail]
     if len(pts) > 1:
         pg.draw.lines(surf, T.SAGE, False, pts, 2)
+    if gust is not None:
+        draw_pointers(pg, surf, cam, *gust[:2], gust[2], sphere.r, font)
     sp, ssz, _ = cam.project(sphere.r)
     pg.draw.circle(surf, C_SPHERE, sp, max(3, int(sphere.radius * ssz)))
     if np.linalg.norm(force[:2]) > 1e-6:
@@ -301,11 +303,12 @@ def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=Non
         pg.draw.circle(surf, C_FORCE, tip, 4)
 
 
-def cell_fields(cells, cellp, loop, sphere, model=None) -> dict:
+def cell_fields(cells, cellp, loop, sphere, model=None, reach=None) -> dict:
     """Log fields of the planar mode (WP7.19): the cue and sphere cells, the top-3 stop cells, and the predictor's model block."""
     out = {"sphere_cell": cells.cell_of(sphere.r), "cue_cell": loop.cue_cell if loop.used else None}
     if cellp is not None:
         out["p_top3"] = {"coast": cells.top(cellp[0]), "predicted": None if cellp[1] is None else cells.top(cellp[1])}
+    out["reach"] = reach  # gust reach (None: the global flux)
     if model is not None:
         out["model"] = model
     return out
@@ -371,7 +374,8 @@ def run(args):
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
-            "predict": args.predict, "learn": "on", "cells": args.cells}
+            "predict": args.predict, "learn": "on", "cells": args.cells,
+            "reach": args.reach or 0.0, "pointer": args.reach is not None}
     plane = not args.volume
     from . import hexgrid
 
@@ -450,6 +454,8 @@ def run(args):
 
     def set_view(key, value):
         view[key] = value
+        if key == "reach":
+            view["pointer"] = value > 0
         if key == "trials":
             trials_on(value)
         if key == "slots":
@@ -535,6 +541,18 @@ def run(args):
         view["cells"] = "both" if a[0] == "on" else a[0]
         return f"cells {view['cells']}"
 
+    def cmd_reach(a):
+        try:
+            if a and a[0] in ("off", "global"):
+                view["pointer"], view["reach"] = False, 0.0
+            elif a:
+                view["reach"], view["pointer"] = min(max(float(a[0]), 0.05), 3.0), True
+            else:
+                view["pointer"] = not view["pointer"]
+        except ValueError:
+            return "usage: reach L|off   (L in cube half-sides)"
+        return "reach: global flux (no pointer)" if not view["pointer"] else f"reach {view['reach']:g}" if view["reach"] else "pointer on, reach global"
+
     def cmd_wells(a):
         try:
             if a:
@@ -580,7 +598,7 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, theta=cmd_theta)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, reach=cmd_reach, theta=cmd_theta)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict"}
     if args.trials:
@@ -668,7 +686,7 @@ def run(args):
                 theta = {"rho": fx.rho, "gamma_s": fx.gamma_s, "k_s": fx.k_s, "c": fx.c, "kappa": fx.kappa, "sigma": fx.sigma}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
                                         {"dynamics": fx.dynamics, "select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
-                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None) if plane else None))
+                                        cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None) if plane else None))
         if not paused:
             trail.append(sphere.r.copy())
             trail = trail[-180:]
@@ -732,7 +750,7 @@ def run(args):
                     sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
             viz = (fx.force, sp)
         status = (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
-        pl = (cells, view["cells"], *(cellp or (None, None)), font) if plane else None
+        pl = (cells, view["cells"], *(cellp or (None, None)), font, (fx.nodes, fx.nodes_ok, view["reach"]) if has_map and view["pointer"] else None) if plane else None
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
              title_font, extra, viz, loop, pl, inp)
         if calib.active:
@@ -822,6 +840,7 @@ def main(argv=None):
     ap.add_argument("--volume", action="store_true", help="the earlier 3D cube view and physics instead of the plane")
     ap.add_argument("--cells", choices=("off", "coast", "predict", "both"), default="both", help="shade cells by p(stop cell): coast (sage), predicted (amber); plane mode")
     ap.add_argument("--cell-labels", default="", metavar="TEXT", help="cell labels: one per character ('abc') or comma separated ('a,b,SPC'); default A-Z and 12 controls")
+    ap.add_argument("--reach", type=float, default=None, metavar="L", help="pointer mode (WP7.20): show the gust reach L (cube half-sides) around the pointer nodes; view only until the gust effector lands")
     ap.add_argument("--well-depth", type=float, default=0.0, help="lattice well depth (0 = readout only, the physics is unchanged; try 0.5)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)

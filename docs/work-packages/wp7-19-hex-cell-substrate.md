@@ -52,7 +52,7 @@ Reproduce: `uv run pytest tests/test_hexcell.py`.
 
 *Implemented 2026-12-24 (Moss). Synthetic demos only; not tried with a person.*
 
-![Plane mode: hexagonal cells, cue cell (amber outline), coast stop (sage) and predicted stop (amber inner cell), synthetic avatar](/ui/plane-cells.png)
+![Plane mode: hexagonal cells, cue cell (berry outline), coast stop (sage) and predicted stop (amber inner cell), synthetic avatar](/ui/plane-cells.png)
 
 - **2D is the default** (`--plane`); `--volume` keeps the earlier 3D cube and physics. In plane mode the app zeroes the z force and keeps the sphere at z = 0 after every step (`Sphere` itself is unchanged); the views are orthographic with no floor, shadow or size cue, and the field slice is z = 0. Limits, stated before any physics rewrite: the flux grid is still the 3D one (the z-coupling of its Laplacian and the z motion of nodes still act on the slice), the z component of the force is dropped, and the TPC forecast embeds its planar field along z.
 - **Cells**: Cairn's `hexcell.HexLattice`, R = 3 (37 cells), spacing 0.28 cube half-sides; labels A–Z plus `SPC DEL ENT . , ? ! ' - 1 2 3`, or `--cell-labels abc` / `a,b,SPC`. Cue = an amber-outlined cell; the sphere's cell has a bone outline. The trial is acquired when the sphere stays in the cue cell for `hold_time`; `cue_radius` is unused in plane mode.

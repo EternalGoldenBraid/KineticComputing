@@ -66,7 +66,7 @@ def draw_cells(pg, surf, cam, cells, font, mode="both", p_coast=None, p_pred=Non
 
 
 def legend(pg, surf, font, mode, p_coast, p_pred, cells, cue=None, people=()):
-    """Quiet key bottom-left: the slot entities (people, then the cue marker, each with its own colour) and the two overlays.
+    """Quiet key bottom-right (the field legend owns the bottom-left): the slot entities (people, then the cue marker, each with its own colour) and the two overlays.
 
     The cue is a marker slot of the view only: it never enters the flux or the predictor."""
     items = [(T.SLOTS[int(s) % len(T.SLOTS)], f"person {int(s) + 1}") for s in people]
@@ -80,6 +80,50 @@ def legend(pg, surf, font, mode, p_coast, p_pred, cells, cue=None, people=()):
         items.append((T.ACCENT, f"predicted stop: {cells.lat.label(i)} {p_pred[i]:.0%}"))
     lh = font.get_linesize() + 1
     y = surf.get_height() - lh * len(items) - 10
+    if not items:
+        return
+    w = max(font.size(t)[0] for _, t in items) + 16
+    x = surf.get_width() - w - 14
     for k, (col, text) in enumerate(items):
-        pg.draw.rect(surf, col, (10, y + k * lh + 4, 10, lh - 8))
-        surf.blit(font.render(text, True, T.TEXT), (26, y + k * lh))
+        pg.draw.rect(surf, col, (x, y + k * lh + 4, 10, lh - 8))
+        surf.blit(font.render(text, True, T.TEXT), (x + 16, y + k * lh))
+
+
+def pointers(nodes, ok, sphere_r, limit=4):
+    """Pointer nodes in plane coordinates (the cube positions the substrate is driven at), nearest to the sphere first, at most `limit`."""
+    if nodes is None or ok is None or not np.any(ok):
+        return np.zeros((0, 2))
+    p = np.asarray(nodes, float)[np.asarray(ok, bool)][:, :2]
+    d = np.linalg.norm(p - np.asarray(sphere_r, float)[:2], axis=1)
+    return p[np.argsort(d)[:limit]]
+
+
+def draw_pointers(pg, surf, cam, nodes, ok, ell, sphere_r, font):
+    """Pointer mode (WP7.20): the selected nodes, a soft disc of the reach `ell` around the nearest ones, and a line to the sphere.
+
+    The disc is the region where a gust acts; the line is green-dim when the sphere is outside the reach (move closer) and amber inside.
+    View only until the gust effector lands: the physics is the global flux regardless of `ell`.
+    """
+    pts = pointers(nodes, ok, sphere_r)
+    if not len(pts):
+        return
+    sp = cam.project(sphere_r)[0]
+    layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
+    for p in pts[:2] if ell else ():
+        c, unit, _ = cam.project([p[0], p[1], 0.0])
+        for k in range(6, 0, -1):  # soft edge: stacked translucent discs
+            pg.draw.circle(layer, (*T.ACCENT, 26), c, max(2, int(ell * unit * k / 6)))
+    surf.blit(layer, (0, 0))
+    for i, p in enumerate(pts):
+        c = cam.project([p[0], p[1], 0.0])[0]
+        pg.draw.circle(surf, T.ACCENT if i == 0 else T.DIM, c, 6 if i == 0 else 3, 0 if i == 0 else 1)
+    near = pts[0]
+    d = float(np.linalg.norm(near - np.asarray(sphere_r, float)[:2]))
+    inside = ell is None or not ell or d <= ell
+    c0 = cam.project([near[0], near[1], 0.0])[0]
+    pg.draw.line(surf, T.ACCENT if inside else T.FAINT, c0, sp, 2 if inside else 1)
+    txt = f"pointer to sphere {d:.2f}" + (f" / reach {ell:g}" if ell else "") + ("" if inside else "  move closer")
+    img = font.render(txt, True, T.TEXT if inside else T.DIM)
+    box = img.get_rect(midtop=(sp[0], sp[1] + 22))
+    pg.draw.rect(surf, T.BG, box.inflate(8, 2), border_radius=3)
+    surf.blit(img, box)
