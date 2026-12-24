@@ -135,3 +135,29 @@ def test_default_forecast_does_not_overshoot_the_observed_wind():
         if i % 10 == 0:
             peak_fc = max(peak_fc, float(np.abs(m.forecast(h=30).F).max()))
     assert peak_fc < 1.5 * peak_obs
+
+
+def _reference_step(sub, s, u, dt):
+    """The padded-slice stencil the matmul step replaced."""
+    F, P = np.array(s[..., 0, :, :, :]), np.array(s[..., 1, :, :, :])
+    m = sub.substeps(dt)
+    h = dt / m
+    den = sub.rho + sub.gamma_s * h
+    for _ in range(m):
+        lap = (sub._sum4(F) - 4.0 * F) / sub.dx2
+        P = (sub.rho * P + h * (sub.kappa * u - sub.k_s * F + sub.c**2 * lap)) / den
+        F = F + h * P
+    if sub.diffuse > 0:
+        F = F + min(sub.diffuse * dt, 0.2) * (sub._sum4(F) - 4.0 * F) / 6.0
+    return np.stack([F, P], axis=-4)
+
+
+def test_matmul_substrate_step_matches_the_padded_stencil():
+    from kineticcomputing.interface.wind_tpc import Substrate
+
+    rng = np.random.default_rng(0)
+    for sub in (Substrate(), Substrate(c=1.2, n=8)):  # the second needs substeps
+        s, u = rng.normal(size=(3, 2, sub.n, sub.n, 2)), rng.normal(size=(3, sub.n, sub.n, 2))
+        for dt in (1 / 30, 0.07):
+            assert np.allclose(sub.step(s, u, dt), _reference_step(sub, s, u, dt), atol=1e-12, rtol=0)
+            assert np.allclose(sub.step(s[0], u[0], dt), _reference_step(sub, s[0], u[0], dt), atol=1e-12, rtol=0)

@@ -117,3 +117,16 @@ def test_stop_cell_from_coast_rollout_is_deterministic_and_normalised():
     p2 = stop_cell_probabilities(L, x, P, th, 60, 1 / 30)
     assert np.array_equal(p1, p2) and p1.sum() == pytest.approx(1.0)
     assert L.centre(p1.argmax())[0] > 0.0
+
+
+def test_cell_of_and_probabilities_match_the_direct_distances():
+    from kineticcomputing.interface.hexcell import HexLattice, _whitened_grid, cell_probabilities
+
+    lat = HexLattice()
+    rng = np.random.default_rng(0)
+    r = rng.normal(size=(500, 2)) * 0.6
+    assert (lat.cell_of(r) == np.argmin(((r[:, None, :] - lat.centres) ** 2).sum(-1), -1)).all()
+    m, C = np.array([0.1, -0.2]), np.array([[0.05, 0.01], [0.01, 0.02]])
+    z, w = _whitened_grid(41, 6.0)
+    ref = np.bincount(lat.cell_of(m + z @ np.linalg.cholesky(C + 1e-14 * np.eye(2)).T), weights=w, minlength=lat.n_cells)
+    assert np.allclose(cell_probabilities(lat, m, C, n=41), ref, atol=1e-15)

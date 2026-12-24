@@ -36,7 +36,8 @@ class Theta:
 def step(x, u, theta: Theta, dt: float, lattice=None) -> np.ndarray:
     """One step of the reduced dynamics; u is the drive at the sphere (3,), in the units of Flux.drive.
     `lattice` (hexcell.HexLattice, optional) adds its well force -grad U(r) to the sphere's acceleration."""
-    r, v, F, P = x[0:3], x[3:6], x[6:9], x[9:12]
+    x = np.asarray(x, float)
+    r, v, F, P = x[..., 0:3], x[..., 3:6], x[..., 6:9], x[..., 9:12]
     P = (theta.rho * P + dt * (theta.kappa * u - theta.k_s * F)) / (theta.rho + theta.gamma_s * dt)
     F = F + dt * P
     f = F - theta.gamma * v
@@ -44,17 +45,13 @@ def step(x, u, theta: Theta, dt: float, lattice=None) -> np.ndarray:
         f = f + lattice.force(r)
     v = v + dt * f / theta.mass
     r = r + dt * v
-    return np.concatenate([r, v, F, P])
+    return np.concatenate([r, v, F, P], axis=-1)
 
 
 def jacobian(x, u, theta: Theta, dt: float, eps: float = 1e-6, lattice=None) -> np.ndarray:
-    """df/dx at (x, u) by central differences."""
-    J = np.empty((D, D))
-    for i in range(D):
-        d = np.zeros(D)
-        d[i] = eps
-        J[:, i] = (step(x + d, u, theta, dt, lattice) - step(x - d, u, theta, dt, lattice)) / (2 * eps)
-    return J
+    """df/dx at (x, u) by central differences (all 2 D perturbed states in one batched `step`)."""
+    d = eps * np.eye(D)
+    return ((step(x + d, u, theta, dt, lattice) - step(x - d, u, theta, dt, lattice)) / (2 * eps)).T
 
 
 def output_matrix(theta: Theta) -> np.ndarray:
@@ -82,8 +79,11 @@ def rollout(m0, P0, u, theta: Theta, h: int, dt: float, mode: str = "held", Q=No
     else:
         raise ValueError(f"mode must be 'held' or 'coast', not {mode!r}")
     means, covs = np.empty((h, D)), np.empty((h, D, D))
+    linear = lattice is None or lattice.depth == 0.0  # the step is affine in x: one Jacobian serves every k
+    J = jacobian(m, us[0], theta, dt, lattice=lattice) if linear else None
     for k in range(h):
-        J = jacobian(m, us[k], theta, dt, lattice=lattice)
+        if not linear:
+            J = jacobian(m, us[k], theta, dt, lattice=lattice)
         m = step(m, us[k], theta, dt, lattice)
         P = J @ P @ J.T + Q
         means[k], covs[k] = m, 0.5 * (P + P.T)

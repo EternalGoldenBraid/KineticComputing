@@ -82,3 +82,20 @@ def test_more_damping_lowers_predicted_overshoot_loss():
 def test_bad_mode():
     with pytest.raises(ValueError):
         rollout(np.zeros(D), np.zeros((D, D)), None, Theta(), 3, DT, "free")
+
+
+def test_linear_rollout_matches_per_step_jacobians():
+    from kineticcomputing.interface import predict as PR
+
+    th, rng = PR.Theta(), np.random.default_rng(0)
+    m0 = rng.normal(size=12) * 0.3
+    A = rng.normal(size=(12, 12))
+    P0 = A @ A.T * 0.01
+    means, covs = PR.rollout(m0, P0, rng.normal(size=3), th, 20, 1 / 30)
+    m, P = m0.copy(), P0.copy()
+    u = np.zeros(3)
+    for k in range(20):
+        J = np.stack([(PR.step(m + e, u, th, 1 / 30) - PR.step(m - e, u, th, 1 / 30)) / 2e-6 for e in 1e-6 * np.eye(12)], 1)
+        m = PR.step(m, u, th, 1 / 30)
+        P = J @ P @ J.T
+    assert np.allclose(covs[-1], 0.5 * (P + P.T), atol=1e-8) and np.allclose(PR.jacobian(m0, u, th, 1 / 30), PR.jacobian(m0 + 0.1, u, th, 1 / 30))

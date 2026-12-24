@@ -28,6 +28,8 @@ is absorbed by the latent. Pure numpy; Substrate.step matches Flux._step2 on a f
 
 from dataclasses import dataclass, field
 
+from functools import cached_property
+
 import numpy as np
 
 N = 12  # grid size of controlmode.GRID
@@ -65,20 +67,34 @@ class Substrate:
         q = np.pad(g, [(0, 0)] * (g.ndim - 3) + [(1, 1), (1, 1), (0, 0)], mode="edge")
         return q[..., :-2, 1:-1, :] + q[..., 2:, 1:-1, :] + q[..., 1:-1, :-2, :] + q[..., 1:-1, 2:, :]
 
+    @cached_property
+    def _ops(self):
+        """Dense (2 n^2) x (2 n^2) matrices of `_sum4 - 4 I` and of the wave force, on the flattened
+        field; the edge-replicate stencil is linear, so a matmul replaces the padded slices (same numbers to rounding)."""
+        n = self.n
+        m = 2 * n * n
+        D = np.empty((m, m))
+        for j, e in enumerate(np.eye(m)):
+            D[:, j] = (self._sum4(e.reshape(n, n, 2)) - 4.0 * e.reshape(n, n, 2)).ravel()
+        return D.T.copy(), (self.c**2 * D / self.dx2 - self.k_s * np.eye(m)).T.copy()
+
     def step(self, s, u, dt: float):
         """f(s, u): s (..., 2, n, n, 2), u (..., n, n, 2), the drive in the units of Flux.drive. Same law as Flux._step2."""
-        F, P = np.array(s[..., 0, :, :, :]), np.array(s[..., 1, :, :, :])
+        n = self.n
+        shape = np.shape(s[..., 0, :, :, :])
+        F = np.array(s[..., 0, :, :, :]).reshape(shape[:-3] + (-1,))
+        P = np.array(s[..., 1, :, :, :]).reshape(shape[:-3] + (-1,))
+        ku = self.kappa * np.asarray(u, float).reshape(np.shape(u)[:-3] + (-1,))
+        Dt, Wt = self._ops
         m = self.substeps(dt)
         h = dt / m
         den = self.rho + self.gamma_s * h
         for _ in range(m):
-            lap = (self._sum4(F) - 4.0 * F) / self.dx2
-            force = self.kappa * u - self.k_s * F + self.c**2 * lap
-            P = (self.rho * P + h * force) / den
+            P = (self.rho * P + h * (ku + F @ Wt)) / den
             F = F + h * P
         if self.diffuse > 0:
-            F = F + min(self.diffuse * dt, 0.2) * (self._sum4(F) - 4.0 * F) / 6.0
-        return np.stack([F, P], axis=-4)
+            F = F + min(self.diffuse * dt, 0.2) * (F @ Dt) / 6.0
+        return np.stack([F.reshape(shape), P.reshape(shape)], axis=-4)
 
 
 def slice_state(flux, k: int | None = None) -> np.ndarray:
@@ -140,6 +156,7 @@ class WindTPC:
         self.Phi = Phi
         self.L = 2 * K2
         self._G: dict[int, np.ndarray] = {}
+        self._Gnorm: dict[int, float] = {}
         self.frozen = False
         self.reset()
 
@@ -182,7 +199,12 @@ class WindTPC:
             cols = self.Phi.T.reshape(self.L, n, n, 2)
             base = self.sub.step(zero, np.zeros((n, n, 2)), dt)
             self._G[key] = (self.sub.step(np.broadcast_to(zero, (self.L, 2, n, n, 2)), cols, dt) - base).reshape(self.L, -1).T
+            self._Gnorm[key] = float(np.linalg.norm(self._G[key], 2))
         return self._G[key]
+
+    def _GPhi_norm(self, dt: float) -> float:
+        self._GPhi(dt)
+        return self._Gnorm[int(round(dt * 1e5))]
 
     def _cap(self) -> None:
         r = self.spectral_radius()
@@ -209,7 +231,7 @@ class WindTPC:
             self.C = self.forget * self.C + np.outer(z, self.z) + (1.0 - self.forget) * self.ridge * self.A0
             self.A += self.lr_a * (np.linalg.solve(self.R, self.C.T).T - self.A)
             self._cap()
-            self.B += self.lr_b * np.outer(GP.T @ e_s, z) / ((z @ z + 1e-4) * np.linalg.norm(GP, 2) ** 2)
+            self.B += self.lr_b * np.outer(GP.T @ e_s, z) / ((z @ z + 1e-4) * self._GPhi_norm(dt) ** 2)
             self.updates += 1
         self.z, self.s, self.t, self.dt = z, s, t, dt
         self.u_scale = max(self.u_scale, float(np.sqrt(((self.Phi @ (self.B @ z)) ** 2).mean())))
@@ -232,16 +254,21 @@ class WindTPC:
         n = self.sub.n
         s = np.array(s, float)
         z = self.z.copy()
-        Fs, Ps, us = [], [], []
-        for _ in range(h):
+        Z = np.empty((h, self.L))
+        for k in range(h):
             z = self.decay * (self.A @ z)
-            u = (self.Phi @ (self.B @ z)).reshape(n, n, 2)
+            Z[k] = z
+        U = ((Z @ self.B.T) @ self.Phi.T).reshape(h, n, n, 2)
+        Fs, Ps = [], []
+        for k in range(h):
+            u = U[k]
             if np.isfinite(self.u_max):
                 u = u * min(1.0, self.u_max * self.u_scale / max(float(np.sqrt((u**2).mean())), 1e-12))
+                U[k] = u
             s = self.sub.step(s, u, self.dt)
-            Fs.append(s[0]), Ps.append(s[1]), us.append(u)
+            Fs.append(s[0]), Ps.append(s[1])
         t0 = 0.0 if self.t is None else self.t
-        return Forecast(t0 + self.dt * np.arange(1, h + 1), np.array(Fs), np.array(Ps), np.array(us))
+        return Forecast(t0 + self.dt * np.arange(1, h + 1), np.array(Fs), np.array(Ps), U)
 
     def coast(self, s=None, h: int | None = None) -> Forecast:
         """The reference: the same rollout with no source (u = 0)."""

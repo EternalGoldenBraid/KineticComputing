@@ -149,3 +149,21 @@ uv run kinetic --preset avatar --predict both      # live: O cycles off/on/coast
 3. A prediction log with no future leakage; learning on vs frozen.
 4. A camera-free demo; then an optional short live session with Nicklas to see whether the display is intelligible. Never record camera frames.
 5. Tests: the predictor does not read the cue or pose identity; enabling it cannot change the passive trajectory; no held future observations; reset and freeze work.
+
+## Per-frame cost (2026-12-25, synthetic, one machine)
+
+Micro-benchmark of the modules the app calls each frame (ms per call, mean of 50; 12 x 12 plane, 30 fps, h = 30). Results unchanged to rounding (tests compare with the old code: `Substrate.step` 1e-12, `cell_of` exact, rollout covariance 1e-10, which is the old central-difference error).
+
+| call | before | after |
+| --- | --- | --- |
+| `TPCPredictor.observe_flux` + `Flux.step` | 2.93 | 1.11 |
+| `WindTPC.forecast` (h = 30) | 3.84 | 2.16 |
+| `WindTPC.coast` (h = 30) | 4.54 | 1.38 |
+| `TPCPredictor.paths` (coast + forecast + sphere roll) | 9.80 | 4.92 |
+| `hexcell.cell_probabilities` n = 41 / 161 | 2.84 / 45.0 | 0.30 / 7.0 |
+| `predict.rollout` coast, h = 30 | 9.31 | 0.67 |
+| `MultiPointerTracker` (33 nodes) | 0.53 | 0.11 |
+| `gust.set_flux_drive` (10 pointers) | 0.25 | 0.14 |
+
+Changes: wave step as a matmul on the flattened field instead of padded slices, the norm of the step response cached, forecast sources batched, one Jacobian per rollout (the sphere step is affine), a batched Jacobian for the lattice case, cached hex whitening grid. `Flux.observe` (2.9 ms) and the sphere roll in `windpred` are not mine.
+

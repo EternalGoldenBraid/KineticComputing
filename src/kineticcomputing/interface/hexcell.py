@@ -15,6 +15,7 @@ sphere stops if the user lets go) and returns p(cell) at the end of the horizon.
 """
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -69,7 +70,8 @@ class HexLattice:
     def cell_of(self, r) -> np.ndarray:
         """Index of the cell containing each point of r (..., 2) (the nearest centre); shape r.shape[:-1]."""
         r = np.asarray(r, float)[..., :2]
-        d2 = ((r[..., None, :] - self.centres) ** 2).sum(-1)
+        c = self.centres
+        d2 = (c**2).sum(-1) - 2.0 * (r @ c.T)  # |r|^2 is the same for every centre, so it does not change the argmin
         return np.argmin(d2, axis=-1)
 
     def potential(self, r) -> np.ndarray:
@@ -96,12 +98,15 @@ class HexLattice:
         return float(self.potential(mid) - self.potential(self.centres[i]))
 
 
+@lru_cache(maxsize=8)
 def _whitened_grid(n: int, span: float):
     x = (np.arange(n) + 0.5) / n * 2 * span - span
     gx, gy = np.meshgrid(x, x, indexing="ij")
     pts = np.stack([gx.ravel(), gy.ravel()], axis=1)
     w = np.exp(-0.5 * (pts**2).sum(1))
-    return pts, w / w.sum()
+    w = w / w.sum()
+    pts.flags.writeable = w.flags.writeable = False
+    return pts, w
 
 
 def cell_probabilities(lattice: HexLattice, mean, cov, n: int = 161, span: float = 6.0) -> np.ndarray:

@@ -20,6 +20,8 @@ The predictor's wind state s = (F, P) is the carrier state: causal, cue free, lo
 m r'' = G(r) - grad U - gamma r'). Pure numpy.
 """
 
+from functools import lru_cache
+
 import numpy as np
 
 V_DEAD = 0.03
@@ -61,6 +63,14 @@ def gust_force(r, p, u, ell: float, gain: float = 1.0, mode: str = "source") -> 
     return np.append(gust(np.asarray(r, float)[:2], p, u, ell, gain, mode), 0.0)
 
 
+@lru_cache(maxsize=4)
+def _plane(n: int) -> np.ndarray:
+    g = np.linspace(-1.0, 1.0, n)
+    out = np.stack(np.meshgrid(g, g, indexing="ij"), -1)
+    out.flags.writeable = False
+    return out
+
+
 def set_flux_drive(flux, p, u, ell: float, gain: float = 1.0, mode: str = "source", shaped: bool = True) -> None:
     """Carrier hook: write G on the plane grid of a controlmode.Flux as its drive (call after observe, before step).
 
@@ -69,9 +79,7 @@ def set_flux_drive(flux, p, u, ell: float, gain: float = 1.0, mode: str = "sourc
     flux.drive[:] = 0.0
     if p is None or np.size(p) == 0:
         return
-    g = np.linspace(-1.0, 1.0, flux.n)
-    gx, gy = np.meshgrid(g, g, indexing="ij")
-    flux.drive[..., :2] = gust(np.stack([gx, gy], -1), p, u, ell, gain, mode, shaped)[:, :, None, :]
+    flux.drive[..., :2] = gust(_plane(flux.n), p, u, ell, gain, mode, shaped)[:, :, None, :]
 
 
 class PointerTracker:
@@ -293,13 +301,13 @@ def pointers(nodes_pos, weights, ok, labels):
     w = np.ones(len(pos)) if weights is None else np.asarray(weights, float)
     if ok is not None:
         w = w * np.asarray(ok, float)
-    P, ids = [], []
-    for j in range(int(labels.max()) + 1 if labels.size else 0):
-        c = labels == j
-        if w[c].sum() > 0:
-            P.append((w[c, None] * pos[c]).sum(0) / w[c].sum())
-            ids.append(j)
-    return np.array(P).reshape(-1, 2), np.array(ids, int)
+    J = int(labels.max()) + 1 if labels.size else 0
+    k = labels >= 0
+    lab = labels[k]
+    ws = np.bincount(lab, weights=w[k], minlength=J)
+    ids = np.flatnonzero(ws > 0)
+    S = np.stack([np.bincount(lab, weights=w[k] * pos[k, d], minlength=J) for d in (0, 1)], axis=1)
+    return S[ids] / ws[ids, None], ids
 
 
 class MultiPointerTracker:
@@ -331,9 +339,8 @@ class MultiPointerTracker:
         if self.prev is not None and t > self.t:
             both = ok & self.prev_ok
             vel = np.where(both[:, None], (pos - self.prev) / (t - self.t), 0.0)
-            for j, c in enumerate(self.clusters):
-                wb = (w[c] * both[c]).sum()
-                U[j] = (w[c, None] * both[c, None] * vel[c]).sum(0) / wb if wb > 0 else 0.0
+            P2, ids2 = pointers(vel, w, both, self.labels)  # weighted mean of the velocities over nodes seen in both frames
+            U[ids2] = P2
         active = np.zeros(len(self.clusters), bool)
         active[ids] = True
         first = ~(self.seen & active)
