@@ -116,3 +116,5 @@ Language priors over cell sequences (the next step, see [kinetic typing](/work-p
 - Cell count and labels: 37 hexagons for a small alphabet plus controls, or fewer?
 - Wells as a potential (sphere snaps to cells), or as a density only used for reading out the guess (no change to the physics)? The first changes the dynamics; the second is purely a readout. Start with the readout and add the wells as a switch.
 - Commit rule for a visited cell (dwell, or leave through a neighbour).
+
+**Cue marker (follow-up).** The cue is drawn in a named berry red (`theme.BERRY`, contrast ≥ 4.5:1, distinct from error clay, predicted amber and coast sage) and listed in the scene legend beside the person slots (`cue: <cell>`). It is a marker entity of the view, not a `SlotAssigner` slot: those slots carry tracked body nodes into `X`/`m` and thus Flux, and the cue must never be a predictor input. The horizon label now sits on a ground patch above its tick, so it no longer overlaps cell labels.

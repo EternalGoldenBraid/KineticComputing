@@ -76,7 +76,10 @@ def draw_rollout(pg, surf, cam, means, covs, colour, every: int = 5, label=None,
         d = np.array(pts[-1]) - np.array(pts[-2])
         nrm = np.array([-d[1], d[0]]) / max(float(np.linalg.norm(d)), 1e-9)
         pg.draw.line(surf, colour, np.array(pts[-1]) - 8 * nrm, np.array(pts[-1]) + 8 * nrm, 2)
-        surf.blit(font.render(label, True, colour), (pts[-1][0] + 8, pts[-1][1] - 8))
+        img = font.render(label, True, colour)
+        box = img.get_rect(midbottom=(pts[-1][0], pts[-1][1] - 12))  # above the tick, on a ground patch so it never fights a cell label
+        pg.draw.rect(surf, T.BG, box.inflate(8, 2), border_radius=3)
+        surf.blit(img, box)
 
 
 COAST_COLOUR = T.lerp(T.SAGE, T.BG, 0.45)  # dim: the reference

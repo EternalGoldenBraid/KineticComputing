@@ -18,12 +18,13 @@ SAGE: Colour = (133, 170, 124)     # muted fern: secondary data (skeleton, ok)
 MIST: Colour = (140, 188, 190)     # cool counterpoint for the sphere and measured velocity
 BARK: Colour = (104, 80, 58)       # borders
 FAINT: Colour = (52, 66, 55)       # grid and dimmed nodes
+BERRY: Colour = (222, 98, 128)     # the cue: a cool berry red, apart from CLAY (errors), amber (predicted) and sage (coast)
 CLAY: Colour = (214, 101, 84)      # errors and TRACKING LOST only
 GOLD: Colour = (240, 221, 146)     # force arrow, top of the energy ramp
 LILAC: Colour = (178, 156, 196)    # third slot / full-scale marker
 
 SLOTS: tuple[Colour, ...] = (MIST, ACCENT, LILAC, SAGE)
-TEXT_ROLES = {"TEXT": TEXT, "DIM": DIM, "ACCENT": ACCENT, "SAGE": SAGE, "MIST": MIST, "CLAY": CLAY}
+TEXT_ROLES = {"TEXT": TEXT, "DIM": DIM, "ACCENT": ACCENT, "SAGE": SAGE, "MIST": MIST, "CLAY": CLAY, "BERRY": BERRY}
 
 _STOPS = ((0.0, (24, 32, 26)), (0.35, (62, 88, 52)), (0.7, (128, 172, 96)), (1.0, GOLD))
 

@@ -1,8 +1,8 @@
 """Planar (2D) views for the app (WP7.19): an orthographic camera and the hexagonal cell layer.
 
 The plane is the cube cross-section z = 0, drawn with no perspective, no floor and no shadow, so nothing encodes depth.
-Cell layers: coast p(cell) fills the hexagon in sage, the predicted p(cell) fills a smaller inner hexagon in amber, and the
-likeliest cell of each is outlined. The cue cell has a full amber outline; the sphere's cell has a bone outline.
+Cell layers: the cue is berry; coast p(cell) fills the hexagon in sage, the predicted p(cell) fills a smaller inner hexagon in amber, and the
+likeliest cell of each is outlined. The cue cell has a full berry outline; the sphere's cell has a bone outline.
 """
 
 import numpy as np
@@ -46,7 +46,7 @@ def draw_cells(pg, surf, cam, cells, font, mode="both", p_coast=None, p_pred=Non
         for i in np.flatnonzero(p_pred > 0.01):
             pg.draw.polygon(layer, (*T.ACCENT, int(30 + 190 * p_pred[i])), pts(i, 0.55))
     if cue_cell is not None:
-        pg.draw.polygon(layer, (*T.ACCENT, 46), pts(cue_cell, 0.96))
+        pg.draw.polygon(layer, (*T.BERRY, 56), pts(cue_cell, 0.96))
     surf.blit(layer, (0, 0))
     if mode in ("coast", "both") and top_c is not None:
         pg.draw.polygon(surf, T.SAGE, pts(top_c, 0.94), 3)
@@ -55,19 +55,23 @@ def draw_cells(pg, surf, cam, cells, font, mode="both", p_coast=None, p_pred=Non
     if sphere_cell is not None:
         pg.draw.polygon(surf, T.TEXT, pts(sphere_cell, 0.98), 2)
     if cue_cell is not None:
-        pg.draw.polygon(surf, T.ACCENT, pts(cue_cell, 0.9), 3)
+        pg.draw.polygon(surf, T.BERRY, pts(cue_cell, 0.9), 3)
     for i in range(n):
         lab = cells.lat.label(i)
         if lab:
             hot = i == cue_cell
-            img = font.render(lab, True, T.ACCENT if hot else T.DIM)
+            img = font.render(lab, True, T.BERRY if hot else T.DIM)
             c = cam.project(np.append(cells.lat.centres[i], 0.0))[0]
             surf.blit(img, (c[0] - img.get_width() / 2, c[1] - img.get_height() / 2 + (0 if hot else 0)))
 
 
-def legend(pg, surf, font, mode, p_coast, p_pred, cells):
-    """Quiet key to the two overlays, bottom-left of the scene."""
-    items = []
+def legend(pg, surf, font, mode, p_coast, p_pred, cells, cue=None, people=()):
+    """Quiet key bottom-left: the slot entities (people, then the cue marker, each with its own colour) and the two overlays.
+
+    The cue is a marker slot of the view only: it never enters the flux or the predictor."""
+    items = [(T.SLOTS[int(s) % len(T.SLOTS)], f"person {int(s) + 1}") for s in people]
+    if cue is not None:
+        items.append((T.BERRY, f"cue: {cue}"))
     if mode in ("coast", "both") and p_coast is not None:
         i = int(np.argmax(p_coast))
         items.append((T.SAGE, f"coast stop: {cells.lat.label(i)} {p_coast[i]:.0%}"))

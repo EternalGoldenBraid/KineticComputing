@@ -72,3 +72,11 @@ def test_headless_plane_run_keeps_z_zero_and_logs_cells(tmp_path, monkeypatch):
     assert all({"cue_cell", "sphere_cell"} <= set(rec) for rec in lines) and any("p_top3" in rec for rec in lines)
     wl = [json.loads(x) for x in (tmp_path / "data/wind/w.jsonl").read_text().splitlines()]
     assert wl and "sphere_cell" in wl[-1] and wl[-1]["r"][2] == 0
+
+
+def test_cue_colour_is_a_named_berry_distinct_from_error_amber_and_sage():
+    from kineticcomputing.interface import theme as T
+
+    assert T.contrast(T.BERRY, T.BG) >= 4.5 and T.contrast(T.BERRY, T.PANEL) >= 4.5
+    assert len({T.BERRY, T.CLAY, T.ACCENT, T.SAGE}) == 4
+    assert T.BERRY not in T.SLOTS  # a person slot never takes the cue's colour

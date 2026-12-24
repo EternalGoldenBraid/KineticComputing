@@ -42,3 +42,4 @@ Current control is flux ([decision 0004](/decisions/0004-flux-baseline)); the pu
 - 2026-12-24 Moss: WP7.18: `WindTPC` (Cairn) is the default predictor in the app (`--predictor tpc|stub`); its forecast fields are rolled through the unchanged sphere integrator.
 - 2026-12-24 Moss: WP7.19 app: 2D plane mode by default (`--volume` keeps 3D), hexagonal cell lattice with labels, cue cell, `:cells` p(stop cell) shading, `:wells`, cell fields in the logs. See [7.19](/work-packages/wp7-19-hex-cell-substrate).
 - Evidence: headless PNGs of avatar, scripted replay and overlay inspected by eye; `tests/test_devpanel.py`. Not verified: real keyboard, real camera.
+- 2026-12-24 Moss: cue cell in berry red (`theme.BERRY`), cue and person slots share the scene legend, horizon label no longer overlaps cell labels; `plane-cells.png` regenerated (synthetic).

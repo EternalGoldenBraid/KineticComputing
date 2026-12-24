@@ -24,7 +24,7 @@ from .physics import Field, Sphere, Trial, UniformField, WellField
 from . import theme as T
 from .theme import BG, DIM, TEXT as FG
 
-C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.ACCENT, T.GOLD, T.SAGE, T.LILAC
+C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.BERRY, T.GOLD, T.SAGE, T.LILAC
 GAIN = 6.0  # force magnitude for full key deflection
 
 
@@ -164,14 +164,14 @@ def draw_pill(pg, surf, font, x, y, title, colour):
 
 
 def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mode, status="", backdrop=None,
-         rect=None, title_font=None, extra=None, viz=None, loop=None, plane=None):
+         rect=None, title_font=None, extra=None, viz=None, loop=None, plane=None, inp=None):
     """Scene into `rect` (cam must be sized to it), HUD text above, key legend below. `extra(scene)` draws on top of the scene."""
     rect = rect or surf.get_rect()
     surf.fill(BG)
     scene = surf.subsurface(rect)
     if backdrop is not None:
         scene.blit(backdrop, (0, 0))
-    _scene(pg, scene, cam, sphere, trial, field, force, trail, viz, loop, plane)
+    _scene(pg, scene, cam, sphere, trial, field, force, trail, viz, loop, plane, inp)
     if extra is not None:
         extra(scene)
     draw_pill(pg, surf, title_font or font, 12, 6, mode[0], mode[1])
@@ -200,7 +200,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
     surf.blit(font.render(T.fit(font, LEGEND, rect.width - 24), True, DIM), (12, surf.get_height() - LEGEND_H + 6))
 
 
-def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane):
+def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, inp=None):
     """The 2D scene (WP7.19): the square cross-section z = 0, the field slice, the hexagonal cells, trail, sphere, force. No depth cues."""
     sq = [cam.project([x, y, 0])[0] for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
     pg.draw.polygon(surf, DIM, sq, 1)
@@ -236,12 +236,14 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane):
         tip, _, _ = cam.project(sphere.r + 0.15 * np.append(force[:2], 0.0))
         pg.draw.line(surf, C_FORCE, sp, tip, 3)
         pg.draw.circle(surf, C_FORCE, tip, 4)
-    cell_legend(pg, surf, font, mode, p_coast, p_pred, cells)
+    slots = getattr(inp, "slots", None)
+    people = list(np.flatnonzero(slots.occupied)) if slots is not None else []
+    cell_legend(pg, surf, font, mode, p_coast, p_pred, cells, None if cue_cell is None else cells.lat.label(cue_cell), people)
 
 
-def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=None, plane=None):
+def _scene(pg, surf, cam, sphere, trial, field, force, trail, viz=None, loop=None, plane=None, inp=None):
     if plane is not None:
-        return _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane)
+        return _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, inp)
     c = [np.array([x, y, z]) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
     edges = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.sum(np.abs(c[i] - c[j])) == 2]
     nearest = min(range(8), key=lambda i: cam.project(c[i])[2])
@@ -732,7 +734,7 @@ def run(args):
         status = (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
         pl = (cells, view["cells"], *(cellp or (None, None)), font) if plane else None
         draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
-             title_font, extra, viz, loop, pl)
+             title_font, extra, viz, loop, pl, inp)
         if calib.active:
             rem = calib.remaining(sphere.t)
             if calib.phase == "countdown":
