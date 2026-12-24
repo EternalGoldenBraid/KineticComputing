@@ -82,6 +82,8 @@ class OnlineCal:
         if pts is None:
             return
         pts = np.atleast_2d(np.asarray(pts, float))
+        if np.isnan(pts).all():  # NaN rows are nodes missing in this frame
+            return
         if cam == "rgb":
             self._rgb.append((t, pts))
             while self._rgb and self._rgb[0][0] < t - 2 * self.p.off_win:
@@ -89,7 +91,7 @@ class OnlineCal:
             self._resolve(t)
             self._maybe_offset(t)
         else:
-            self._ir.append((t, pts[:, :]))
+            self._ir.append((t, pts))
             while self._ir and self._ir[0][0] < t - 2 * self.p.off_win:
                 self._ir.popleft()
             self._pend.append((t, pts))
@@ -111,7 +113,9 @@ class OnlineCal:
             t, pts = self._pend.popleft()
             ref = self._rgb_at(t - self.tau)
             if ref is not None and ref.shape == pts.shape:
-                self._update(t, pts, ref)
+                ok = np.isfinite(pts).all(1) & np.isfinite(ref).all(1)
+                if ok.any():
+                    self._update(t, pts[ok], ref[ok])
 
     def _update(self, t, src, dst):
         p = self.p
@@ -153,8 +157,8 @@ class OnlineCal:
         if t - self._last_off < p.off_every:
             return
         self._last_off = t
-        rg = [(a, b.mean(0)) for a, b in self._rgb if a > t - p.off_win]
-        ir = [(a, b.mean(0)) for a, b in self._ir if a > t - p.off_win - p.off_span]
+        rg = [(a, np.nanmean(b, 0)) for a, b in self._rgb if a > t - p.off_win]
+        ir = [(a, np.nanmean(b, 0)) for a, b in self._ir if a > t - p.off_win - p.off_span]
         if len(rg) < 30 or len(ir) < 20:
             return
         t1, x1 = (np.array(v) for v in zip(*rg))
