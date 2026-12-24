@@ -35,6 +35,19 @@ p(cell)   mass of the stop-point distribution inside each hexagon (Voronoi cell 
 2. **App (Moss):** 2D mode by default (the depth is not drawn or simulated); draw the hex grid with cell labels; the cue sits in a cell; draw `p(cell)` as cell shading with the likeliest cell highlighted, using the coast and predicted stop points.
 3. **Evaluation (Vernier):** a synthetic user steering the sphere to a cue cell; stop-cell prediction accuracy and calibration (log loss) of `p(cell)` against coast; the effect of depth on acquisition; a short synthetic spelling sequence.
 
+## Substrate
+
+Status: implemented as a proposal, 2026-12-24 (Cairn). `src/kineticcomputing/interface/hexcell.py`, tests in `tests/test_hexcell.py`. Nothing reads a cue.
+
+- **Geometry.** `HexLattice(R=3, a=0.3, depth=0.0, w=None, labels=None)`: axial `(q, s)` with `max(|q|, |s|, |q+s|) <= R` (37 cells), centres `a (q + s/2, sqrt(3)/2 s)`, `neighbours(i)` (six inside, fewer at the edge), `cell_of(r)` (nearest centre, so points outside belong to the nearest edge cell), `label(i)`. The default `a = 0.3` keeps the outer centres at 0.9 inside the unit cube.
+- **Wells (a switch).** `potential(r)`, `force(r)` = `-grad U` analytic (a 2D or 3D input; the z component stays 0). `depth = 0` is off: `force` is zero and `predict.step` / `predict.rollout(..., lattice=L)` return the identical arrays (tested with `array_equal`). `w` defaults to `a/4`. The wind still has to climb the barrier: `barrier()` is `U(midpoint) - U(centre)` between neighbours, 0.73 `depth` at the defaults and `depth (1 - 2 exp(-a^2/8w^2))` for well-separated wells (tested). A still sphere released near a centre settles at it (tested). Edge cells feel a net inward pull, since they lack outer neighbours.
+- **`cell_probabilities(L, mean, cov)`.** Gaussian mass in each hexagon without sampling: a midpoint grid (161 x 161 nodes over +-6 sigma) of the whitened Gaussian, each node assigned to a cell. Sums to 1, error is of the order of the node spacing, independent of scale. Tested against brute-force grid integration (1500 x 1500) to under 0.01 per cell for three means and covariances, and for the degenerate and far-outside limits.
+- **Stop point.** `stop_cell_probabilities(L, m0, P0, theta, h, dt)` coasts the Gaussian state of `predict.rollout` (zero drive, with the well force when `depth > 0`) and returns `p(cell)` of the position at step `h`. `predict.step`, `jacobian` and `rollout` gained an optional `lattice=` argument; behaviour without it is unchanged.
+- **Planar domain.** `wind_tpc` already works on the planar slice (`(2, n, n, 2)`) by default; nothing changed there. The sphere in `physics.Sphere` is still 3D: the app adds `L.force(r)` (z = 0) to the force it passes to `Sphere.step`.
+- **Not done / open.** The mean and covariance are propagated as a Gaussian, so a stop point near a well is not bimodal in this readout even when the wells are on (the linearisation passes through the force once per step). Whether that matters is a question for the evaluation. Depth and width are parameters to look at, not tuned.
+
+Reproduce: `uv run pytest tests/test_hexcell.py`.
+
 ## Out of scope
 
 Language priors over cell sequences (the next step, see [kinetic typing](/work-packages/wp7-4-adaptive-kinetic-typing)), autonomous sphere action, graph-wave substrates ([#23](https://github.com/EternalGoldenBraid/KineticComputing/issues/23)). No cue input to the predictor.

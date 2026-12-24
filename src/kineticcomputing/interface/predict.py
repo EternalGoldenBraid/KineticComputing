@@ -33,23 +33,27 @@ class Theta:
     gamma: float = 1.5
 
 
-def step(x, u, theta: Theta, dt: float) -> np.ndarray:
-    """One step of the reduced dynamics; u is the drive at the sphere (3,), in the units of Flux.drive."""
+def step(x, u, theta: Theta, dt: float, lattice=None) -> np.ndarray:
+    """One step of the reduced dynamics; u is the drive at the sphere (3,), in the units of Flux.drive.
+    `lattice` (hexcell.HexLattice, optional) adds its well force -grad U(r) to the sphere's acceleration."""
     r, v, F, P = x[0:3], x[3:6], x[6:9], x[9:12]
     P = (theta.rho * P + dt * (theta.kappa * u - theta.k_s * F)) / (theta.rho + theta.gamma_s * dt)
     F = F + dt * P
-    v = v + dt * (F - theta.gamma * v) / theta.mass
+    f = F - theta.gamma * v
+    if lattice is not None and lattice.depth != 0.0:
+        f = f + lattice.force(r)
+    v = v + dt * f / theta.mass
     r = r + dt * v
     return np.concatenate([r, v, F, P])
 
 
-def jacobian(x, u, theta: Theta, dt: float, eps: float = 1e-6) -> np.ndarray:
+def jacobian(x, u, theta: Theta, dt: float, eps: float = 1e-6, lattice=None) -> np.ndarray:
     """df/dx at (x, u) by central differences."""
     J = np.empty((D, D))
     for i in range(D):
         d = np.zeros(D)
         d[i] = eps
-        J[:, i] = (step(x + d, u, theta, dt) - step(x - d, u, theta, dt)) / (2 * eps)
+        J[:, i] = (step(x + d, u, theta, dt, lattice) - step(x - d, u, theta, dt, lattice)) / (2 * eps)
     return J
 
 
@@ -62,11 +66,11 @@ def output_matrix(theta: Theta) -> np.ndarray:
     return H
 
 
-def rollout(m0, P0, u, theta: Theta, h: int, dt: float, mode: str = "held", Q=None):
+def rollout(m0, P0, u, theta: Theta, h: int, dt: float, mode: str = "held", Q=None, lattice=None):
     """Propagate N(m0, P0) for h steps; returns means (h, 12) and covariances (h, 12, 12) for k = 1..h.
 
     mode 'held': the drive u (3,) is held, or (h, 3) is the given sequence. mode 'coast': the drive is zero, so the result
-    is where the sphere stops if the user lets go. Q (12, 12) is the process noise added each step (default 0).
+    is where the sphere stops if the user lets go. `lattice` adds the well force of hexcell.HexLattice. Q (12, 12) is the process noise added each step (default 0).
     """
     m = np.asarray(m0, float).copy()
     P = np.asarray(P0, float).copy()
@@ -79,8 +83,8 @@ def rollout(m0, P0, u, theta: Theta, h: int, dt: float, mode: str = "held", Q=No
         raise ValueError(f"mode must be 'held' or 'coast', not {mode!r}")
     means, covs = np.empty((h, D)), np.empty((h, D, D))
     for k in range(h):
-        J = jacobian(m, us[k], theta, dt)
-        m = step(m, us[k], theta, dt)
+        J = jacobian(m, us[k], theta, dt, lattice=lattice)
+        m = step(m, us[k], theta, dt, lattice)
         P = J @ P @ J.T + Q
         means[k], covs[k] = m, 0.5 * (P + P.T)
     return means, covs
