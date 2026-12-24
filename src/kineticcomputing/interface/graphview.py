@@ -89,21 +89,20 @@ def draw_graph(pg, surf, inp, font, sel=None):
 
 
 def draw_flux(pg, surf, inp, flux, font):
-    """WP7.13: mean node velocity v_mean (blue-grey) and the substrate momentum p (amber) as arrows from the shoulder midpoint."""
+    """WP7.13: mean node velocity v_mean (blue-grey) and the force at the sphere (amber) as arrows from the shoulder midpoint."""
     W, H = surf.get_size()
     geo = Geometry(inp, W, H)
     o = geo.origin if geo.origin is not None else np.array([W / 2, H / 2])
     L = 0.3 * min(W, H)  # arrow length at a saturated drive
     lh, y = font.get_linesize() + 2, 8 + font.get_linesize() + 12
     texts = []
-    for vec, scale, col, name in ((flux.v_mean, flux.v_full, T.MIST, "v_mean"), (flux.felt if flux.substrate == "spatial" else flux.p, flux.kappa * flux.tau_s, T.ACCENT, "F at sphere" if flux.substrate == "spatial" else "p")):
+    for vec, scale, col, name in ((flux.v_mean, flux.v_full, T.MIST, "v_mean"), (flux.felt, flux.push_gain * 0.6, T.ACCENT, "F at sphere")):
         tip = o + np.array([vec[0], -vec[1]]) * (L / max(scale, 1e-9))
         pg.draw.line(surf, col, o, tip, 4)
         pg.draw.circle(surf, col, tip, 6)
         texts.append((name, f"{vec[0]:+.2f} {vec[1]:+.2f} {vec[2]:+.2f}", col))
-    if flux.substrate == "spatial":
-        kin, pot = flux.energy_parts()
-        texts.append(("energy", f"K {kin:.2f}  U {pot:.2f}", T.DIM))
+    kin, pot = flux.energy_parts()
+    texts.append(("energy", f"K {kin:.2f}  U {pot:.2f}", T.DIM))
     vx = 10 + font.size("F at sphere")[0] + 14
     T.backing(pg, surf, pg.Rect(4, y - 4, vx - 4 + max(font.size(v)[0] for _, v, _ in texts) + 10, lh * len(texts) + 6))
     for k, (name, val, col) in enumerate(texts):

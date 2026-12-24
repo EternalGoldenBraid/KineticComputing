@@ -1,12 +1,12 @@
 [
  {
-  "param": "kappa",
+  "param": "push_gain",
   "motion": "pose",
-  "clip": "kappa-pose.mp4",
+  "clip": "push_gain-pose.mp4",
   "rows": [
    {
     "value": 2.0,
-    "label": "kappa = 2",
+    "label": "push_gain = 2",
     "peak_force": 0.426,
     "y_min": 0.0,
     "y_max": 0.24,
@@ -20,7 +20,7 @@
    },
    {
     "value": 8.0,
-    "label": "kappa = 8  (default)",
+    "label": "push_gain = 8  (default)",
     "peak_force": 1.45,
     "y_min": 0.0,
     "y_max": 0.92,
@@ -34,7 +34,7 @@
    },
    {
     "value": 24.0,
-    "label": "kappa = 24",
+    "label": "push_gain = 24",
     "peak_force": 2.933,
     "y_min": 0.0,
     "y_max": 0.92,
@@ -49,111 +49,13 @@
   ]
  },
  {
-  "param": "tau_s",
+  "param": "smoothing",
   "motion": "pose",
-  "clip": "tau_s-pose.mp4",
-  "rows": [
-   {
-    "value": 0.2,
-    "label": "tau_s = 0.2",
-    "peak_force": 1.148,
-    "y_min": 0.0,
-    "y_max": 0.385,
-    "x_min": 0.0,
-    "x_max": 0.0,
-    "path": 0.41,
-    "phase_peaks": [
-     1.07,
-     0.28
-    ]
-   },
-   {
-    "value": 0.6,
-    "label": "tau_s = 0.6  (default)",
-    "peak_force": 1.845,
-    "y_min": 0.0,
-    "y_max": 0.801,
-    "x_min": 0.0,
-    "x_max": 0.0,
-    "path": 0.801,
-    "phase_peaks": [
-     1.7,
-     0.07
-    ]
-   },
-   {
-    "value": 2.0,
-    "label": "tau_s = 2",
-    "peak_force": 2.242,
-    "y_min": 0.0,
-    "y_max": 0.92,
-    "x_min": 0.0,
-    "x_max": 0.0,
-    "path": 0.987,
-    "phase_peaks": [
-     2.06,
-     0.12
-    ]
-   }
-  ]
- },
- {
-  "param": "sigma",
-  "motion": "pose",
-  "clip": "sigma-pose.mp4",
-  "rows": [
-   {
-    "value": 0.1,
-    "label": "sigma = 0.1",
-    "peak_force": 0.228,
-    "y_min": 0.0,
-    "y_max": 0.07,
-    "x_min": 0.0,
-    "x_max": 0.0,
-    "path": 0.089,
-    "phase_peaks": [
-     0.12,
-     0.07
-    ]
-   },
-   {
-    "value": 0.3,
-    "label": "sigma = 0.3  (default)",
-    "peak_force": 1.45,
-    "y_min": 0.0,
-    "y_max": 0.92,
-    "x_min": 0.0,
-    "x_max": 0.0,
-    "path": 0.974,
-    "phase_peaks": [
-     1.01,
-     0.5
-    ]
-   },
-   {
-    "value": 0.8,
-    "label": "sigma = 0.8",
-    "peak_force": 3.419,
-    "y_min": 0.0,
-    "y_max": 0.92,
-    "x_min": 0.0,
-    "x_max": 0.0,
-    "path": 1.463,
-    "phase_peaks": [
-     3.18,
-     2.8
-    ]
-   }
-  ]
- },
- {
-  "param": "diffuse",
-  "motion": "pose",
-  "clip": "diffuse-pose.mp4",
+  "clip": "smoothing-pose.mp4",
   "rows": [
    {
     "value": 0.0,
-    "label": "diffuse = 0",
+    "label": "smoothing = 0",
     "peak_force": 1.457,
     "y_min": 0.0,
     "y_max": 0.92,
@@ -167,7 +69,7 @@
    },
    {
     "value": 0.3,
-    "label": "diffuse = 0.3  (default)",
+    "label": "smoothing = 0.3  (default)",
     "peak_force": 1.45,
     "y_min": 0.0,
     "y_max": 0.92,
@@ -181,7 +83,7 @@
    },
    {
     "value": 1.5,
-    "label": "diffuse = 1.5",
+    "label": "smoothing = 1.5",
     "peak_force": 1.42,
     "y_min": 0.0,
     "y_max": 0.92,
@@ -196,27 +98,27 @@
   ]
  },
  {
-  "param": "substrate",
+  "param": "wave_speed",
   "motion": "pose",
-  "clip": "substrate-pose.mp4",
+  "clip": "wave_speed-pose.mp4",
   "rows": [
    {
-    "value": "uniform",
-    "label": "substrate = uniform",
-    "peak_force": 5.39,
-    "y_min": -0.012,
+    "value": 0.0,
+    "label": "wave_speed = 0",
+    "peak_force": 1.558,
+    "y_min": 0.0,
     "y_max": 0.92,
     "x_min": 0.0,
     "x_max": 0.0,
-    "path": 2.037,
+    "path": 0.948,
     "phase_peaks": [
-     3.7,
-     4.99
+     0.99,
+     0.44
     ]
    },
    {
-    "value": "spatial",
-    "label": "substrate = spatial  (default)",
+    "value": 0.4,
+    "label": "wave_speed = 0.4  (default)",
     "peak_force": 1.45,
     "y_min": 0.0,
     "y_max": 0.92,
@@ -227,17 +129,31 @@
      1.01,
      0.5
     ]
+   },
+   {
+    "value": 1.5,
+    "label": "wave_speed = 1.5",
+    "peak_force": 0.42,
+    "y_min": 0.0,
+    "y_max": 0.38,
+    "x_min": 0.0,
+    "x_max": 0.0,
+    "path": 0.398,
+    "phase_peaks": [
+     0.39,
+     0.34
+    ]
    }
   ]
  },
  {
-  "param": "kappa",
+  "param": "push_gain",
   "motion": "hand",
-  "clip": "kappa-hand.mp4",
+  "clip": "push_gain-hand.mp4",
   "rows": [
    {
     "value": 2.0,
-    "label": "kappa = 2",
+    "label": "push_gain = 2",
     "peak_force": 1.008,
     "y_min": 0.0,
     "y_max": 0.0,
@@ -251,7 +167,7 @@
    },
    {
     "value": 8.0,
-    "label": "kappa = 8  (default)",
+    "label": "push_gain = 8  (default)",
     "peak_force": 4.146,
     "y_min": 0.0,
     "y_max": 0.0,
@@ -265,7 +181,7 @@
    },
    {
     "value": 24.0,
-    "label": "kappa = 24",
+    "label": "push_gain = 24",
     "peak_force": 8.859,
     "y_min": 0.0,
     "y_max": 0.0,
@@ -280,111 +196,13 @@
   ]
  },
  {
-  "param": "tau_s",
+  "param": "wave_speed",
   "motion": "hand",
-  "clip": "tau_s-hand.mp4",
-  "rows": [
-   {
-    "value": 0.2,
-    "label": "tau_s = 0.2",
-    "peak_force": 3.348,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.92,
-    "x_max": 0.0,
-    "path": 1.488,
-    "phase_peaks": [
-     3.26,
-     0.81
-    ]
-   },
-   {
-    "value": 0.6,
-    "label": "tau_s = 0.6  (default)",
-    "peak_force": 5.812,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.92,
-    "x_max": 0.657,
-    "path": 2.575,
-    "phase_peaks": [
-     5.81,
-     1.83
-    ]
-   },
-   {
-    "value": 2.0,
-    "label": "tau_s = 2",
-    "peak_force": 7.143,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.92,
-    "x_max": 0.0,
-    "path": 1.782,
-    "phase_peaks": [
-     7.14,
-     0.6
-    ]
-   }
-  ]
- },
- {
-  "param": "sigma",
-  "motion": "hand",
-  "clip": "sigma-hand.mp4",
-  "rows": [
-   {
-    "value": 0.1,
-    "label": "sigma = 0.1",
-    "peak_force": 0.514,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.173,
-    "x_max": 0.007,
-    "path": 0.353,
-    "phase_peaks": [
-     0.37,
-     0.47
-    ]
-   },
-   {
-    "value": 0.3,
-    "label": "sigma = 0.3  (default)",
-    "peak_force": 4.146,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.92,
-    "x_max": 0.0,
-    "path": 1.718,
-    "phase_peaks": [
-     3.23,
-     0.75
-    ]
-   },
-   {
-    "value": 0.8,
-    "label": "sigma = 0.8",
-    "peak_force": 7.366,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.92,
-    "x_max": 0.92,
-    "path": 3.196,
-    "phase_peaks": [
-     5.1,
-     4.94
-    ]
-   }
-  ]
- },
- {
-  "param": "c",
-  "motion": "hand",
-  "clip": "c-hand.mp4",
+  "clip": "wave_speed-hand.mp4",
   "rows": [
    {
     "value": 0.0,
-    "label": "c = 0",
+    "label": "wave_speed = 0",
     "peak_force": 5.384,
     "y_min": 0.0,
     "y_max": 0.0,
@@ -398,7 +216,7 @@
    },
    {
     "value": 0.4,
-    "label": "c = 0.4  (default)",
+    "label": "wave_speed = 0.4  (default)",
     "peak_force": 4.146,
     "y_min": 0.0,
     "y_max": 0.0,
@@ -412,7 +230,7 @@
    },
    {
     "value": 1.5,
-    "label": "c = 1.5",
+    "label": "wave_speed = 1.5",
     "peak_force": 0.698,
     "y_min": 0.0,
     "y_max": 0.0,
@@ -427,13 +245,13 @@
   ]
  },
  {
-  "param": "kappa",
+  "param": "push_gain",
   "motion": "face",
-  "clip": "kappa-face.mp4",
+  "clip": "push_gain-face.mp4",
   "rows": [
    {
     "value": 2.0,
-    "label": "kappa = 2",
+    "label": "push_gain = 2",
     "peak_force": 0.43,
     "y_min": -0.084,
     "y_max": 0.0,
@@ -447,7 +265,7 @@
    },
    {
     "value": 8.0,
-    "label": "kappa = 8  (default)",
+    "label": "push_gain = 8  (default)",
     "peak_force": 1.738,
     "y_min": -0.36,
     "y_max": 0.0,
@@ -461,7 +279,7 @@
    },
    {
     "value": 24.0,
-    "label": "kappa = 24",
+    "label": "push_gain = 24",
     "peak_force": 4.922,
     "y_min": -0.92,
     "y_max": 0.0,
@@ -471,104 +289,6 @@
     "phase_peaks": [
      4.92,
      0.67
-    ]
-   }
-  ]
- },
- {
-  "param": "tau_s",
-  "motion": "face",
-  "clip": "tau_s-face.mp4",
-  "rows": [
-   {
-    "value": 0.2,
-    "label": "tau_s = 0.2",
-    "peak_force": 2.151,
-    "y_min": -0.232,
-    "y_max": 0.0,
-    "x_min": -0.156,
-    "x_max": 0.0,
-    "path": 0.582,
-    "phase_peaks": [
-     2.15,
-     2.0
-    ]
-   },
-   {
-    "value": 0.6,
-    "label": "tau_s = 0.6  (default)",
-    "peak_force": 3.225,
-    "y_min": -0.538,
-    "y_max": 0.0,
-    "x_min": -0.147,
-    "x_max": 0.0,
-    "path": 0.732,
-    "phase_peaks": [
-     3.23,
-     0.95
-    ]
-   },
-   {
-    "value": 2.0,
-    "label": "tau_s = 2",
-    "peak_force": 3.895,
-    "y_min": -0.92,
-    "y_max": 0.0,
-    "x_min": -0.032,
-    "x_max": 0.0,
-    "path": 1.01,
-    "phase_peaks": [
-     3.9,
-     0.14
-    ]
-   }
-  ]
- },
- {
-  "param": "sigma",
-  "motion": "face",
-  "clip": "sigma-face.mp4",
-  "rows": [
-   {
-    "value": 0.1,
-    "label": "sigma = 0.1",
-    "peak_force": 0.243,
-    "y_min": -0.036,
-    "y_max": 0.001,
-    "x_min": -0.021,
-    "x_max": 0.0,
-    "path": 0.09,
-    "phase_peaks": [
-     0.24,
-     0.09
-    ]
-   },
-   {
-    "value": 0.3,
-    "label": "sigma = 0.3  (default)",
-    "peak_force": 1.738,
-    "y_min": -0.36,
-    "y_max": 0.0,
-    "x_min": -0.17,
-    "x_max": 0.0,
-    "path": 0.684,
-    "phase_peaks": [
-     1.74,
-     0.44
-    ]
-   },
-   {
-    "value": 0.8,
-    "label": "sigma = 0.8",
-    "peak_force": 2.939,
-    "y_min": -0.92,
-    "y_max": 0.0,
-    "x_min": -0.324,
-    "x_max": 0.0,
-    "path": 1.524,
-    "phase_peaks": [
-     2.94,
-     0.8
     ]
    }
   ]
@@ -609,205 +329,166 @@
   ]
  },
  {
-  "param": "dynamics",
+  "param": "inertia",
   "motion": "swipes",
-  "clip": "dynamics-swipes.mp4",
+  "clip": "inertia-swipes.mp4",
   "rows": [
    {
-    "value": "first",
-    "label": "dynamics = first",
-    "peak_force": 3.506,
+    "value": 0.1,
+    "label": "inertia = 0.1",
+    "peak_force": 4.185,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.14,
+    "x_min": -0.156,
     "x_max": 0.92,
-    "path": 1.455,
+    "path": 1.327,
     "phase_peaks": [
-     2.65,
-     3.19,
-     3.3,
-     3.38
-    ]
-   },
-   {
-    "value": "second",
-    "label": "dynamics = second  (default)",
-    "peak_force": 6.319,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.135,
-    "x_max": 0.92,
-    "path": 1.376,
-    "phase_peaks": [
-     0.83,
-     3.22,
-     4.78,
-     5.48
-    ]
-   }
-  ]
- },
- {
-  "param": "rho",
-  "motion": "swipes",
-  "clip": "rho-swipes.mp4",
-  "rows": [
-   {
-    "value": 0.0,
-    "label": "rho = 0",
-    "peak_force": 3.506,
-    "y_min": 0.0,
-    "y_max": 0.0,
-    "x_min": -0.14,
-    "x_max": 0.92,
-    "path": 1.455,
-    "phase_peaks": [
-     2.65,
-     3.19,
-     3.3,
-     3.38
+     4.14,
+     4.18,
+     0.41,
+     0.48
     ]
    },
    {
     "value": 0.5,
-    "label": "rho = 0.5  (default)",
-    "peak_force": 6.319,
+    "label": "inertia = 0.5  (default)",
+    "peak_force": 3.263,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.135,
+    "x_min": -0.138,
     "x_max": 0.92,
-    "path": 1.376,
+    "path": 1.323,
     "phase_peaks": [
-     0.83,
-     3.22,
-     4.78,
-     5.48
+     2.5,
+     3.26,
+     0.57,
+     0.48
     ]
    },
    {
     "value": 2.0,
-    "label": "rho = 2",
-    "peak_force": 5.754,
+    "label": "inertia = 2",
+    "peak_force": 1.387,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.059,
+    "x_min": -0.073,
     "x_max": 0.92,
-    "path": 1.167,
+    "path": 1.135,
     "phase_peaks": [
-     0.29,
-     1.38,
-     3.15,
-     4.79
+     0.41,
+     1.39,
+     1.32,
+     0.43
     ]
    }
   ]
  },
  {
-  "param": "gamma_s",
+  "param": "damping",
   "motion": "swipes",
-  "clip": "gamma_s-swipes.mp4",
+  "clip": "damping-swipes.mp4",
   "rows": [
    {
     "value": 0.5,
-    "label": "gamma_s = 0.5",
-    "peak_force": 7.634,
+    "label": "damping = 0.5",
+    "peak_force": 4.037,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.179,
+    "x_min": -0.168,
     "x_max": 0.92,
-    "path": 1.484,
+    "path": 1.452,
     "phase_peaks": [
-     1.01,
-     4.36,
-     6.71,
-     7.15
+     2.91,
+     4.04,
+     0.76,
+     0.75
     ]
    },
    {
     "value": 1.0,
-    "label": "gamma_s = 1  (default)",
-    "peak_force": 6.319,
+    "label": "damping = 1  (default)",
+    "peak_force": 3.263,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.135,
+    "x_min": -0.138,
     "x_max": 0.92,
-    "path": 1.376,
+    "path": 1.323,
     "phase_peaks": [
-     0.83,
-     3.22,
-     4.78,
-     5.48
+     2.5,
+     3.26,
+     0.57,
+     0.48
     ]
    },
    {
     "value": 3.0,
-    "label": "gamma_s = 3",
-    "peak_force": 3.452,
+    "label": "damping = 3",
+    "peak_force": 1.697,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.066,
+    "x_min": -0.078,
     "x_max": 0.92,
-    "path": 1.156,
+    "path": 1.112,
     "phase_peaks": [
-     0.63,
-     1.6,
-     2.39,
-     3.03
+     1.47,
+     1.7,
+     0.85,
+     0.22
     ]
    }
   ]
  },
  {
-  "param": "k_s",
+  "param": "restoring_pull",
   "motion": "swipes",
-  "clip": "k_s-swipes.mp4",
+  "clip": "restoring_pull-swipes.mp4",
   "rows": [
    {
     "value": 0.0,
-    "label": "k_s = 0",
-    "peak_force": 12.564,
+    "label": "restoring_pull = 0",
+    "peak_force": 3.265,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.148,
+    "x_min": -0.146,
     "x_max": 0.92,
-    "path": 1.405,
+    "path": 1.347,
     "phase_peaks": [
-     0.86,
-     3.55,
-     6.84,
-     10.17
+     2.43,
+     3.27,
+     0.71,
+     1.01
     ]
    },
    {
     "value": 0.6,
-    "label": "k_s = 0.6  (default)",
-    "peak_force": 6.319,
+    "label": "restoring_pull = 0.6  (default)",
+    "peak_force": 3.263,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.135,
+    "x_min": -0.138,
     "x_max": 0.92,
-    "path": 1.376,
+    "path": 1.323,
     "phase_peaks": [
-     0.83,
-     3.22,
-     4.78,
-     5.48
+     2.5,
+     3.26,
+     0.57,
+     0.48
     ]
    },
    {
     "value": 3.0,
-    "label": "k_s = 3",
-    "peak_force": 2.019,
+    "label": "restoring_pull = 3",
+    "peak_force": 3.05,
     "y_min": 0.0,
     "y_max": 0.0,
-    "x_min": -0.101,
+    "x_min": -0.111,
     "x_max": 0.92,
-    "path": 1.249,
+    "path": 1.188,
     "phase_peaks": [
-     1.12,
-     1.72,
-     1.87,
-     1.51
+     2.66,
+     3.05,
+     0.28,
+     0.08
     ]
    }
   ]

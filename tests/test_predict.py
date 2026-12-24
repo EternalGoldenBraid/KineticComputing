@@ -49,13 +49,13 @@ def test_matches_monte_carlo():
 
 
 def test_coast_matches_sphere_and_flux():
-    fx = Flux(substrate="uniform", rho=0.5)
-    fx.p[:], fx.pmom[:] = [0.4, -0.2, 0.1], [0.3, 0.0, -0.1]
+    fx = Flux()
+    fx.grid[:], fx.mom[:] = [0.4, -0.2, 0.1], [0.3, 0.0, -0.1]  # a uniform field stays uniform: the reduced model is exact
     sp = Sphere(dt=DT)
     sp.reset([-0.2, 0.1, 0.0])
     sp.v = np.array([0.5, 0.0, 0.2])
-    th = Theta(rho=fx.rho, gamma_s=fx.gamma_s, k_s=fx.k_s, kappa=fx.kappa, gamma=sp.gamma, mass=sp.mass)
-    m0 = np.concatenate([sp.r, sp.v, fx.p, fx.pmom])
+    th = Theta(rho=fx.inertia, gamma_s=fx.damping, k_s=fx.restoring_pull, kappa=fx.push_gain, gamma=sp.gamma, mass=sp.mass)
+    m0 = np.concatenate([sp.r, sp.v, fx.force(sp.r), fx.sample(sp.r, fx.mom)])
     h = 120
     means, _ = rollout(m0, np.zeros((D, D)), None, th, h, DT, "coast")
     for _ in range(h):

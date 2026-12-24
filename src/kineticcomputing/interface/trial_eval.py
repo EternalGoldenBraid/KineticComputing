@@ -124,7 +124,7 @@ def loss(frames, kind: str = "logged", theta: dict | None = None, s: float = 0.3
     if kind not in ("coast", "held"):
         raise ValueError(f"unknown loss kind {kind!r}")
     th = {**frames[0]["theta"], **(theta or {})}
-    p = Theta(rho=th["rho"], gamma_s=th["gamma_s"], k_s=th["k_s"], kappa=th["kappa"])
+    p = Theta(rho=th["inertia"], gamma_s=th["damping"], k_s=th["restoring_pull"], kappa=th["push_gain"])
     rp = replay if replay is not None else replay_flux(frames)
     Q, vals = 1e-4 * np.eye(12), []  # a little process noise keeps the predicted covariance non-singular
     for i in approach_windows(frames):

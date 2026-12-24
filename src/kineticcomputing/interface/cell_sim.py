@@ -155,7 +155,7 @@ def run_session(kind: str, lat: Lattice, seed: int, n_cues: int = 40, user: User
     obs = {kk: np.array(v) for kk, v in rows.items()}
     digest = hashlib.sha256(b"".join(obs[kk].tobytes() for kk in ("t", "F", "P", "r", "v"))).hexdigest()
     labels = {"generator_version": GENERATOR_VERSION, "kind": kind, "seed": seed, "depth": lat.depth, "R": lat.R, "a": lat.a,
-              "w_frac": lat.w_frac, "frame_hz": FRAME_HZ, "flux": {kk: getattr(fx, kk) for kk in ("rho", "gamma_s", "k_s", "c", "kappa", "sigma")},
+              "w_frac": lat.w_frac, "frame_hz": FRAME_HZ, "flux": {kk: getattr(fx, kk) for kk in ("inertia", "damping", "restoring_pull", "wave_speed", "push_gain")},
               "obs_sha256": digest, "events": events, "results": results}
     return obs, labels
 

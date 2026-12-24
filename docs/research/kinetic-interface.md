@@ -21,11 +21,11 @@ Pose comes from an existing estimator (MediaPipe pose or hand); we do not build 
 
 ### Control: whole-body flux ([7.13](/work-packages/wp7-13-body-flux-force))
 
-Each visible node `i` has a normalised position (shoulder-width units, origin at the shoulder midpoint, y up) and a One-Euro-filtered velocity `v_i`. A 12³ vector grid over the cube, the substrate `p`, takes momentum from each node at its position along `v_i` through a Gaussian kernel (`sigma`), decays with time constant `tau_s` and diffuses slightly. After a dead zone and saturation, the sphere obeys
+Each visible node `i` has a normalised position (shoulder-width units, origin at the shoulder midpoint, y up) and a One-Euro-filtered velocity `v_i`. A 12³ vector grid over the cube, the force field `F`, takes momentum from each node at its position along `v_i` through a fixed Gaussian kernel and obeys the damped wave law `inertia F″ + damping F′ + restoring_pull F = wave_speed² ∇²F + push_gain · drive`, with a little `smoothing`. After a dead zone (`rest_deadband`) and saturation, the sphere obeys
 
-m r″ = F(r) − γ r′,   F(r) = trilinear sample of p at r,   cube [−1, 1]³.
+m r″ = F(r) − γ r′,   F(r) = trilinear sample of F at r,   cube [−1, 1]³.
 
-A still body gives no force; a fast motion leaves momentum that fades over about `tau_s`. Flux is not curl-free, so there is no potential. `substrate uniform` gives the stage-1 variant: one mean velocity, uniform field. Node weights are equal; `inject` (0.15) and the node-to-cube scale are fixed and unverified.
+A still body gives no force; a fast motion leaves momentum that fades with `damping` and `restoring_pull`. Flux is not curl-free, so there is no potential. Node weights are equal; `inject` (0.15) and the node-to-cube scale are fixed and unverified.
 
 ### Running it
 
@@ -33,7 +33,7 @@ A still body gives no force; a fast motion leaves momentum that fades over about
 - Presets: `--preset hand|pose|avatar|replay`; explicit flags override a preset. `avatar` needs no camera (virtual body; `W`/`S` raise and lower both arms, `X` simulates lost tracking). `replay` plays the built-in scripted motion or a `pose-log-v1` log.
 - Headless with synthetic input: `uv run python -m kineticcomputing.interface.sandbox --headless --pose-replay scripted --seconds 10`; `--avatar-script "lift:1-2,lower:3-4"` scripts the avatar. Tests: `uv run pytest tests/test_sandbox.py tests/test_controls.py tests/test_devpanel.py`.
 - Keys: `Space` reset sphere, `R` new cue, `P` pause, `C` recalibrate, `G` graph view, `V` overlay or free view, `F11` fullscreen.
-- Dev panel (vim-style): `Tab` focus, `j/k` select, `h/l` and `H/L` fine and coarse, `:set <param> <value>`, `?` help. Flux parameters: `kappa`, `tau_s`, `substrate uniform|spatial`, `sigma`, `diffuse`, `slice x|y|z`. Last-used values persist in the gitignored `data/sandbox_settings.json`.
+- Dev panel (vim-style): `Tab` focus, `j/k` select, `h/l` and `H/L` fine and coarse, `:set <param> <value>`, `?` help. Flux parameters: `push_gain`, `inertia`, `damping`, `restoring_pull`, `wave_speed`, `rest_deadband`, `rest_filter_hz`, `filter_opening`, `smoothing`. Last-used values persist in the gitignored `data/sandbox_settings.json`.
 - Views: the cube with the sphere and cue; a dense arrow slice of F at the sphere's depth coloured by |F|; an energy-density heatmap (½|F|²); a graph view of the tracked skeleton in image space, with the node velocities. An input pill names the source (pose, hand, avatar, replay), model, camera, mirror and fps.
 - Privacy: camera frames are shown on screen only. Logs hold landmark coordinates, visibility and latency, never images; `data/` is gitignored.
 - Code: `src/kineticcomputing/interface/` (`physics.py`, `controlmode.py`, `fluxview.py`, `devpanel.py`, `controls.py`, `launcher.py`, `pose.py`, `hand.py`, `graph.py`, `sandbox.py`). The physics does not import the viewer.

@@ -47,7 +47,7 @@ class Substrate:
 
     @classmethod
     def from_flux(cls, flux) -> "Substrate":
-        return cls(flux.rho, flux.gamma_s, flux.k_s, flux.c, flux.diffuse, flux.kappa * flux.gain_mod, flux.n)
+        return cls(flux.inertia, flux.damping, flux.restoring_pull, flux.wave_speed, flux.smoothing, flux.push_gain * flux.gain_mod, flux.n)
 
     @property
     def dx2(self) -> float:

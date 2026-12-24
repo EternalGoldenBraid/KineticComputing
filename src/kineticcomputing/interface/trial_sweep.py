@@ -35,7 +35,7 @@ def _split(frames):
 
 def evaluate(args):
     rho, gs, n, seed = args
-    theta = {**theta_of(Flux()), "rho": rho, "gamma_s": gs}
+    theta = {**theta_of(Flux()), "inertia": rho, "damping": gs}
     trials = _split(run_session(n, theta, seed))
     out = {"rho": rho, "gamma_s": gs, **summarise(trials)}
     for kind in KINDS:
@@ -53,7 +53,7 @@ def offpolicy(n, seed):
         for gs in GAMMA_S:
             row = {"rho": rho, "gamma_s": gs}
             for kind in ("coast", "held"):
-                v = [loss(f, kind, theta={"rho": rho, "gamma_s": gs}, replay=reps[i]) for i, f in trials.items()]
+                v = [loss(f, kind, theta={"inertia": rho, "damping": gs}, replay=reps[i]) for i, f in trials.items()]
                 row[f"loss_{kind}"] = float(np.nanmean(v))
             res.append(row)
     return res

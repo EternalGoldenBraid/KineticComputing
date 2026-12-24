@@ -18,10 +18,9 @@ HELP = [
                 ("R", "new cue (skips the trial in trial mode)"), ("P", "pause"), ("T", "cue trials on / off"), ("N", "skip trial")]),
     ("View", [("V", "camera backdrop on / off"), ("G", "graph view (skeleton)"),
               ("D", "dev panel on / off"), ("F11", "fullscreen (window is resizable)"), ("C", "recalibrate: hold the hand at rest")]),
-    ("Flux", [(":set substrate spatial", "spatial (default) or uniform")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
-    ("Command line", [(":set kappa 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
-                      (":help kappa", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
+    ("Command line", [(":set push_gain 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
+                      (":help push_gain", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
                       (":predict on|off|coast|both", "predicted motion (amber) and coast reference (key O)"), (":cells on|off|coast|predict|both", "shade cells by p(stop cell)"), (":wells DEPTH [W]", "lattice wells; 0 = readout only"), (":reach L|off", "pointer mode: one pointer (mean of the selected nodes) and the gust reach ℓ around it"), (":learn on|off|freeze|reset", "the predictor's online learning"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
@@ -30,25 +29,21 @@ HELP = [
 # Single source of truth for what each parameter means: name -> (unit, one-line effect). Read by the panel hint, `?`
 # help, `:help <param>` and the docs generator (param_clips).
 PARAM_DOC = {
-    "kappa": ("force per s", "how hard a gesture pushes: larger = stronger force from the same motion"),
-    "tau_s": ("s", "first-order law only: how long the field remembers a gesture; larger = longer glide"),
-    "dynamics": ("choice", "first: the field follows the drive and forgets in tau_s; second: a medium with inertia, so repeated gestures build up"),
-    "rho": ("s", "inertia of the medium: larger = slower to start and to stop, repeated swipes accumulate more; 0 is the first-order law"),
-    "gamma_s": ("1/s", "damping of the medium: momentum dies out in rho / gamma_s seconds; a steady drive moves the field at kappa / gamma_s"),
-    "k_s": ("1/s", "restoring pull toward zero: 0 = free momentum, the field may drift on; larger = it relaxes back sooner and builds up less"),
-    "c": ("half-sides/s", "wave speed: how fast a push spreads through the cube as a wave; 0 = no propagation"),
-    "substrate": ("choice", "uniform: one force everywhere from the mean motion; spatial: each node pushes near itself"),
-    "sigma": ("cube half-sides", "how far a node's push spreads: larger = broader, softer field"),
-    "diffuse": ("1/s", "how fast the field smooths out: larger = blurrier field"),
-    "v_dead": ("shoulder widths/s", "deadband: node speeds below this give no force, so a still body keeps the field at rest (set by calibrate)"),
-    "min_cutoff": ("Hz", "velocity filter at rest: lower = calmer idle field but slower to follow a gesture (set by calibrate)"),
-    "beta": ("s", "how quickly the velocity filter opens up when the node accelerates: higher = less lag, more noise passes"),
+    "push_gain": ("force per s", "how hard a gesture pushes: larger = stronger force from the same motion"),
+    "inertia": ("s", "inertia of the medium: larger = slower to start and to stop, repeated swipes accumulate more"),
+    "damping": ("1/s", "damping of the medium: momentum dies out in inertia / damping seconds; a steady drive moves the field at push_gain / damping"),
+    "restoring_pull": ("1/s", "restoring pull toward zero: 0 = free momentum, the field may drift on; larger = it relaxes back sooner and builds up less"),
+    "wave_speed": ("half-sides/s", "wave speed: how fast a push spreads through the cube as a wave; 0 = no propagation"),
+    "smoothing": ("1/s", "how fast the field smooths out: larger = blurrier field"),
+    "rest_deadband": ("shoulder widths/s", "deadband: node speeds below this give no force, so a still body keeps the field at rest (set by calibrate)"),
+    "rest_filter_hz": ("Hz", "velocity filter at rest: lower = calmer idle field but slower to follow a gesture (set by calibrate)"),
+    "filter_opening": ("s", "how quickly the velocity filter opens up when the node accelerates: higher = less lag, more noise passes"),
     "mirror": ("switch", "flip left/right so the sphere moves like your reflection (recalibrates)"),
     "slots": ("count", "how many people or hands are tracked at once (each gets its own slot; all push the one shared field); changing it restarts tracking"),
     "select": ("choice", "which pose nodes count: all, a preset (hands+feet, face-min, ...) or custom; the others are dimmed in the graph and add no momentum"),
     "group": ("choice", "the node group the next row acts on (face.min, hand, foot, arm, ...)"),
     "use_group": ("switch", "add or remove the chosen group from the selection (makes it custom; the origin is then the centroid of the visible selected nodes)"),
-    "mouth": ("switch", "face only: an open mouth multiplies kappa by 1 to 3"),
+    "mouth": ("switch", "face only: an open mouth multiplies push_gain by 1 to 3"),
     "trials": ("switch", "cue trials: a translucent target appears, steer the sphere onto it and hold; each trial is logged to data/trials/ (node positions only); the cue exerts no force"),
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "cells": ("choice", "view only: shade each hexagon by the probability that the sphere stops there; coast = if you let go (sage), predict = the predictor's guess (amber inner cell); outlines mark the likeliest cell"),
@@ -121,21 +116,15 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
         m = mapper
         if flux is not None:
             fx = flux
-            spatial = lambda: fx.substrate == "spatial"
-            second = lambda: fx.dynamics == "second" and fx.rho > 0
-            P += [Param("kappa", lambda: fx.kappa, lambda v: setattr(fx, "kappa", v), 0.5, 0.0, 50.0),
-                  Param("tau_s", lambda: fx.tau_s, lambda v: setattr(fx, "tau_s", max(v, 0.05)), 0.1, 0.05, 5.0, when=lambda: not second()),
-                  Param("dynamics", lambda: fx.dynamics, lambda v: setattr(fx, "dynamics", v), choices=("first", "second")),
-                  Param("rho", lambda: fx.rho, lambda v: setattr(fx, "rho", max(v, 0.0)), 0.1, 0.0, 5.0, when=second),
-                  Param("gamma_s", lambda: fx.gamma_s, lambda v: setattr(fx, "gamma_s", max(v, 0.05)), 0.1, 0.05, 10.0, when=second),
-                  Param("k_s", lambda: fx.k_s, lambda v: setattr(fx, "k_s", max(v, 0.0)), 0.1, 0.0, 10.0, when=second),
-                  Param("c", lambda: fx.c, lambda v: setattr(fx, "c", max(v, 0.0)), 0.1, 0.0, 3.0, when=lambda: second() and spatial()),
-                  Param("substrate", lambda: fx.substrate, lambda v: setattr(fx, "substrate", v), choices=("uniform", "spatial")),
-                  Param("v_dead", lambda: fx.v_dead, lambda v: setattr(fx, "v_dead", min(max(v, 0.0), 0.8 * fx.v_full)), 0.005, 0.0, 0.3),
-                  Param("min_cutoff", lambda: fx.node_filter.min_cutoff, lambda v: [setattr(f, "min_cutoff", max(v, 0.2)) for f in (fx.vel_filter, fx.node_filter)], 0.25, 0.2, 10.0),
-                  Param("beta", lambda: fx.node_filter.beta, lambda v: [setattr(f, "beta", max(v, 0.0)) for f in (fx.vel_filter, fx.node_filter)], 0.05, 0.0, 5.0),
-                  Param("sigma", lambda: fx.sigma, lambda v: setattr(fx, "sigma", max(v, 0.05)), 0.05, 0.05, 1.0, when=spatial),
-                  Param("diffuse", lambda: fx.diffuse, lambda v: setattr(fx, "diffuse", v), 0.1, 0.0, 2.0, when=spatial)]
+            P += [Param("push_gain", lambda: fx.push_gain, lambda v: setattr(fx, "push_gain", v), 0.5, 0.0, 50.0),
+                  Param("inertia", lambda: fx.inertia, lambda v: setattr(fx, "inertia", max(v, 0.05)), 0.1, 0.05, 5.0),
+                  Param("damping", lambda: fx.damping, lambda v: setattr(fx, "damping", max(v, 0.05)), 0.1, 0.05, 10.0),
+                  Param("restoring_pull", lambda: fx.restoring_pull, lambda v: setattr(fx, "restoring_pull", max(v, 0.0)), 0.1, 0.0, 10.0),
+                  Param("wave_speed", lambda: fx.wave_speed, lambda v: setattr(fx, "wave_speed", max(v, 0.0)), 0.1, 0.0, 3.0),
+                  Param("rest_deadband", lambda: fx.rest_deadband, lambda v: setattr(fx, "rest_deadband", min(max(v, 0.0), 0.8 * fx.v_full)), 0.005, 0.0, 0.3),
+                  Param("rest_filter_hz", lambda: fx.node_filter.min_cutoff, lambda v: [setattr(f, "min_cutoff", max(v, 0.2)) for f in (fx.vel_filter, fx.node_filter)], 0.25, 0.2, 10.0),
+                  Param("filter_opening", lambda: fx.node_filter.beta, lambda v: [setattr(f, "beta", max(v, 0.0)) for f in (fx.vel_filter, fx.node_filter)], 0.05, 0.0, 5.0),
+                  Param("smoothing", lambda: fx.smoothing, lambda v: setattr(fx, "smoothing", v), 0.1, 0.0, 2.0)]
 
         def set_mirror(v):
             m.mirror = bool(v)
@@ -143,7 +132,7 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
 
         P.append(Param("mirror", lambda: m.mirror, set_mirror))
         P.append(Param("slots", lambda: state.get("slots", 1), lambda v: on_view("slots", int(round(v))), 1, 1, 4, when=lambda: state.get("has_slots", False)))
-        P.append(Param("mouth", lambda: state.get("mouth", False), lambda v: on_view("mouth", bool(v)), when=lambda: state.get("has_mouth", False)))  # mouth_open scales kappa (face input)
+        P.append(Param("mouth", lambda: state.get("mouth", False), lambda v: on_view("mouth", bool(v)), when=lambda: state.get("has_mouth", False)))  # mouth_open scales push_gain (face input)
     if (sel := state.get("select")) is not None:
         has = lambda: state.get("has_select", False)
         P += [Param("select", lambda: sel.name, sel.choose, choices=tuple(sel.names), when=has),

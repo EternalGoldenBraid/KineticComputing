@@ -11,7 +11,7 @@ date: 2026-12-22
 
 Issue [#18](https://github.com/EternalGoldenBraid/KineticComputing/issues/18). Proposed by Nicklas 2026-12-22; made the baseline of the kinetic interface by Nicklas on 2026-12-23 ([decision 0004](/decisions/0004-flux-baseline)).
 
-**Status: active (baseline).** Stage 1 and stage 2 are implemented (`--control flux`, spatial substrate by default). Hypothesis-level: not verified with a real camera or a person; node weights and scale are unverified. Stage 3 (second-order substrate with inertia) is implemented as the default; feel and defaults are unverified live.
+**Status: active (baseline). Pruned 2026-12-24:** the app keeps only the spatial substrate with the damped-wave law (no first-order law, no uniform substrate, no `sigma` knob, no 3D volume); parameters have descriptive names (`push_gain`, `inertia`, `damping`, `restoring_pull`, `wave_speed`, `smoothing`, `rest_deadband`, `rest_filter_hz`, `filter_opening`, see [Flux parameters](/work-packages/wp7-13-flux-parameters)). The stage 1 and stage 2 notes below describe the history, in the old names. Stage 1 and stage 2 are implemented (`--control flux`, spatial substrate by default). Hypothesis-level: not verified with a real camera or a person; node weights and scale are unverified. Stage 3 (second-order substrate with inertia) is implemented as the default; feel and defaults are unverified live.
 
 **Problem.** Whole-body movement carries intent (a lift, a sweep) that no single node shows, so the control reads every tracked node.
 

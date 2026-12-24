@@ -35,7 +35,7 @@ def _drive(tr, fx, spec, t_end, dt=1 / 30):
                 dets.append(Det(lm, np.full(33, 0.95), xy))
         tr.update(t, dets)
         fx.tick(slots_of(type("I", (), {"slots": tr.state})()), dt)
-        out.append(float(np.linalg.norm(fx.p)))
+        out.append(float(np.linalg.norm(fx.grid, axis=-1).max()))
         t += dt
     return out
 
@@ -50,16 +50,13 @@ def test_normalise_slots_matches_pose_normalise():
 
 def test_second_person_adds_then_fades_with_tau():
     ramp = lambda t0: (lambda t: float(np.clip((t - t0) / 1.0, 0, 1)))
-    tr, fx = MultiTracker("pose", 2, mirror=False), Flux(dynamics="first")
-    fx.substrate = "uniform"
+    tr, fx = MultiTracker("pose", 2, mirror=False), Flux(restoring_pull=3.0)
     one = _drive(tr, fx, [(0.0, 9.0, ramp(1.0), 0.3)], 3.0)
-    tr2, fx2 = MultiTracker("pose", 2, mirror=False), Flux(dynamics="first")
-    fx2.substrate = "uniform"
+    tr2, fx2 = MultiTracker("pose", 2, mirror=False), Flux(restoring_pull=3.0)
     two = _drive(tr2, fx2, [(0.0, 9.0, ramp(1.0), 0.3), (0.0, 9.0, ramp(1.0), 0.7)], 3.0)
     assert tr2.state.count == "2/2" and max(two) > 0 and max(two) >= max(one) - 1e-9
-    # exit: the second person leaves, their share fades; with everyone gone the force decays with tau_s
-    tr3, fx3 = MultiTracker("pose", 2, mirror=False), Flux(dynamics="first")
-    fx3.substrate = "uniform"
+    # exit: the second person leaves, their share fades; with everyone gone the force decays
+    tr3, fx3 = MultiTracker("pose", 2, mirror=False), Flux(restoring_pull=3.0)
     f = _drive(tr3, fx3, [(0.0, 2.2, ramp(1.0), 0.5)], 4.0)
     peak = max(f)
     assert peak > 0 and f[-1] < 0.05 * peak and tr3.state.count == "0/2"
@@ -86,7 +83,7 @@ def test_entering_person_does_not_spike_and_crossing_keeps_slots():
 
 
 def test_entering_person_is_not_a_velocity_spike():
-    tr, fx = MultiTracker("pose", 2, mirror=False), Flux(dynamics="first")
+    tr, fx = MultiTracker("pose", 2, mirror=False), Flux()
     av = _avatar()
     tr.update(0.0, [_det(av, 0.3)])
     fx.tick(slots_of(type("I", (), {"slots": tr.state})()), 1 / 30)

@@ -35,18 +35,18 @@ def test_gust_is_a_gaussian_bump_along_u():
         gust(p, p, u, 0.2, mode="sink")
 
 
-def test_infinite_reach_through_flux_equals_uniform_substrate():
+def test_infinite_reach_through_flux_is_the_uniform_wind():
     u = np.array([0.5, 0.1])
-    ref = Flux(substrate="uniform")
-    ref.v_mean = np.append(u, 0.0)
+    ref = Flux()  # private reference: the same drive written directly as one uniform vector on every cell
+    ref.drive[..., :2] = shape(u)
     f = Flux()
     set_flux_drive(f, np.array([0.3, 0.3]), u, 1e9)
     for _ in range(120):
         ref.step(1 / 60)
         f.step(1 / 60)
-    assert np.abs(ref.p[:2]).max() > 0.3
-    assert np.allclose(f.grid[..., :2], ref.p[:2], atol=1e-9)
-    assert np.allclose(f.sample(np.array([0.3, -0.4, 0.2])), ref.force(0), atol=1e-9)
+    assert np.abs(ref.grid[..., :2]).max() > 0.3
+    assert np.allclose(f.grid[..., :2], ref.grid[..., :2], atol=1e-9)
+    assert np.allclose(f.sample(np.array([0.3, -0.4, 0.2])), ref.sample(np.array([0.3, -0.4, 0.2])), atol=1e-9)
 
 
 def test_flux_field_is_local_and_planar():

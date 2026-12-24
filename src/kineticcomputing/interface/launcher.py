@@ -1,6 +1,6 @@
 """One short command for a sensible Kinetic session: presets, a start menu, and remembered panel values.
 
-Presets set argparse defaults, so any explicit flag still wins. The last-used flux values (kappa, tau_s, sigma, diffuse, substrate) and mirror
+Presets set argparse defaults, so any explicit flag still wins. The last-used flux values (push_gain, smoothing, inertia, ...) and mirror
 are stored in a gitignored JSON file and reloaded on the next run, unless the matching flag is given explicitly.
 """
 
@@ -14,7 +14,7 @@ from . import theme as T
 
 SETTINGS = Path("data/kinetic_settings.json")
 OLD_SETTINGS = Path("data/sandbox_settings.json")  # read once if the new file does not exist yet
-SAVED = ("kappa", "tau_s", "sigma", "diffuse", "substrate", "mirror", "selection", "v_dead", "min_cutoff", "beta", "dynamics", "rho", "gamma_s", "k_s", "c")
+SAVED = ("push_gain", "smoothing", "mirror", "selection", "rest_deadband", "rest_filter_hz", "filter_opening", "inertia", "damping", "restoring_pull", "wave_speed")
 
 PRESETS = {
     "hand": ({"hand_live": True, "overlay": True, "graph": True},
@@ -58,30 +58,27 @@ def apply_saved(saved: dict, mapper, flux, explicit=()) -> None:
     """Reload remembered values; names in `explicit` (flags the user typed) are left alone. Unknown or old keys are ignored."""
     if mapper is not None and "mirror" in saved and "mirror" not in explicit:
         mapper.mirror = bool(saved["mirror"])
-    for k in ("kappa", "tau_s", "sigma", "diffuse"):
+    for k in ("push_gain", "smoothing"):
         if isinstance(saved.get(k), (int, float)):
             setattr(flux, k, float(saved[k]))
-    for k, lo, hi in (("v_dead", 0.0, 0.3), ("min_cutoff", 0.2, 10.0), ("beta", 0.0, 5.0)):
+    for k, lo, hi in (("rest_deadband", 0.0, 0.3), ("rest_filter_hz", 0.2, 10.0), ("filter_opening", 0.0, 5.0)):
         v = saved.get(k)
         if isinstance(v, (int, float)) and lo <= v <= hi:
-            if k == "v_dead":
-                flux.v_dead = float(v)
+            if k == "rest_deadband":
+                flux.rest_deadband = float(v)
             else:
-                setattr(flux.vel_filter, k, float(v))
-                setattr(flux.node_filter, k, float(v))
-    if saved.get("dynamics") in ("first", "second"):
-        flux.dynamics = saved["dynamics"]
-    for k, lo, hi in (("rho", 0.0, 5.0), ("gamma_s", 0.05, 10.0), ("k_s", 0.0, 10.0), ("c", 0.0, 3.0)):
+                name = "min_cutoff" if k == "rest_filter_hz" else "beta"
+                setattr(flux.vel_filter, name, float(v))
+                setattr(flux.node_filter, name, float(v))
+    for k, lo, hi in (("inertia", 0.05, 5.0), ("damping", 0.05, 10.0), ("restoring_pull", 0.0, 10.0), ("wave_speed", 0.0, 3.0)):
         v = saved.get(k)
         if isinstance(v, (int, float)) and lo <= v <= hi:
             setattr(flux, k, float(v))
-    if saved.get("substrate") in ("uniform", "spatial"):
-        flux.substrate = saved["substrate"]
 
 
 def collect(mapper, flux) -> dict:
-    d = {k: getattr(flux, k) for k in ("kappa", "tau_s", "sigma", "diffuse", "substrate", "v_dead", "dynamics", "rho", "gamma_s", "k_s", "c")}
-    d.update(min_cutoff=flux.node_filter.min_cutoff, beta=flux.node_filter.beta)
+    d = {k: getattr(flux, k) for k in ("push_gain", "smoothing", "rest_deadband", "inertia", "damping", "restoring_pull", "wave_speed")}
+    d.update(rest_filter_hz=flux.node_filter.min_cutoff, filter_opening=flux.node_filter.beta)
     if mapper is not None:
         d["mirror"] = mapper.mirror
     return d

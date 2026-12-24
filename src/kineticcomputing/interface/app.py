@@ -308,10 +308,6 @@ def run(args):
     explicit = getattr(args, "explicit", ())
     saved = {} if args.headless else launcher.load()
     launcher.apply_saved(saved, getattr(inp, "map", None), fx, explicit)
-    if args.dynamics:
-        fx.dynamics = args.dynamics
-    if reach is not None:
-        fx.substrate = "uniform"
     sel = SelectState()
     if (d := saved.get("selection")) and not args.select:
         sel.load(d)
@@ -327,7 +323,7 @@ def run(args):
     trial = new_trial(rng, sphere, cells)
     trial.begin(sphere)
     trail, log, shots = [], [], []
-    from .trials import TrialLoop, TrialLog, frame_record, log_path
+    from .trials import THETA as TRIAL_THETA, TrialLoop, TrialLog, frame_record, log_path
 
     tlog = None
     clock, acc, t_wall, running, paused = pg.time.Clock(), 0.0, time.perf_counter(), True, False
@@ -482,18 +478,6 @@ def run(args):
             return f"usage: learn on|off|freeze|reset   ({view['learn']}, a = {predictor.a:.3f})"
         return f"learn {view['learn']}, a = {predictor.a:.3f}"
 
-    def cmd_theta(a):
-        from . import thetastore
-
-        if a and a[0] == "list":
-            return "saved: " + (", ".join(thetastore.names()) or "none")
-        if len(a) != 2 or a[0] not in ("save", "load"):
-            return "usage: theta save NAME | load NAME[@version] | list"
-        if a[0] == "save":
-            return f"saved {thetastore.save(a[1], launcher.collect(getattr(inp, 'map', None), fx))}"
-        launcher.apply_saved(thetastore.load(a[1]), getattr(inp, "map", None), fx)
-        return f"loaded {a[1]}"
-
     def cmd_trial(a):
         what = a[0] if a else ""
         if what == "start":
@@ -506,7 +490,7 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, reach=cmd_reach, theta=cmd_theta)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, reach=cmd_reach)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict"}
     if args.trials:
@@ -560,7 +544,6 @@ def run(args):
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 st_now = slots_of(inp, sel.sel)
                 if view["pointer"] and view["reach"] > 0:  # local gust: the one pointer drives the carrier instead of the node injection
-                    fx.substrate = "spatial"  # the gust is a local drive: it needs the spatial carrier
                     if st_now.n_seen != fx._seen:
                         fx._seen = st_now.n_seen
                         fx.observe(st_now.X, st_now.m, st_now.t, st_now.mirror, full=st_now.full, started=st_now.take_started())
@@ -601,9 +584,9 @@ def run(args):
                     st = slots_of(inp, sel.sel)
                     k = st.first or 0
                     X, m = (st.X[k], st.m[k]) if st.X.size else (None, None)
-                theta = {"rho": fx.rho, "gamma_s": fx.gamma_s, "k_s": fx.k_s, "c": fx.c, "kappa": fx.kappa, "sigma": fx.sigma}
+                theta = {k: getattr(fx, k) for k in TRIAL_THETA}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
-                                        {"dynamics": fx.dynamics, "select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
+                                        {"select": sel.name, "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
                                         cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"]))))
         if not paused:
             trail.append(sphere.r.copy())
@@ -661,11 +644,9 @@ def run(args):
         mode = mode_info(args, inp, fps)
         viz = None
         if has_map:
-            sp = None
-            if fx.substrate == "spatial":
-                sp = {"f_ref": max(fx.kappa * fx.tau_s * 0.5, 1e-6), "n": fx.n, "font": font}
-                if fx.dynamics == "second" and fx.rho > 0:  # kinetic + restoring energy of the medium
-                    sp.update(efn=fx.energy_at, e_ref=0.5 * fx.k_s * sp["f_ref"] ** 2, kind="1/2 rho|P|^2 + 1/2 k|F|^2")
+            f_ref = max(fx.push_gain * 0.3, 1e-6)
+            sp = {"f_ref": f_ref, "n": fx.n, "font": font, "efn": fx.energy_at, "e_ref": 0.5 * fx.restoring_pull * f_ref**2,
+                  "kind": "1/2 inertia|P|^2 + 1/2 pull|F|^2"}
             viz = (fx.force, sp)
         status = (f"learn {view["learn"]} {predictor.kind} ρ(A)={predictor.a:.2f}   " if has_map and view["predict"] != "off" else "") + getattr(inp, "status", "")
         pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"]) if has_map and view["pointer"] else None)
@@ -737,7 +718,6 @@ def main(argv=None):
                     "holds: right left up down away toward lost; taps: reset recal cue)")
     ap.add_argument("--slots", type=int, default=2, choices=range(1, 5), metavar="S", help="people (--pose-live) or hands (--hand-live) tracked at once, 1 to 4; "
                     "all feed the one shared field (1 keeps the single-person input)")
-    ap.add_argument("--dynamics", choices=("first", "second"), default=None, help="substrate law: first = decaying field, second = medium with inertia (default, remembered)")
     ap.add_argument("--jitter", type=float, default=0.0, help="--people-demo: Gaussian detector noise in metres on every node (0.002 is a steady webcam); for calibration demos")
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")

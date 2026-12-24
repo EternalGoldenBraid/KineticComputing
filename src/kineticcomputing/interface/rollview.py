@@ -2,8 +2,7 @@
 
 `coast` sets the source to zero (where the sphere stops if the wind is not driven further); the predicted path rolls the
 predictor's source forecast through the same reduced wind and sphere dynamics. A visual aid only: nothing here ever applies
-force to the live sphere. The reduced model is exact for the uniform substrate and local for the spatial one, and ignores
-walls and the speed cap.
+force to the live sphere. The reduced model is local (the wind at the sphere only) and ignores walls and the speed cap.
 """
 
 import numpy as np
@@ -16,17 +15,13 @@ P0_SD = (0.01, 0.03, 0.05, 0.2)  # initial std of r, v, F, dF/dt
 
 
 def theta_of(fx, sphere) -> PR.Theta:
-    if fx.dynamics == "second" and fx.rho > 0:
-        return PR.Theta(fx.rho, fx.gamma_s, fx.k_s, fx.kappa * fx.gain_mod, sphere.mass, sphere.gamma)
-    return PR.Theta(0.0, 1.0, 1.0 / fx.tau_s, fx.kappa * fx.gain_mod, sphere.mass, sphere.gamma)  # first order: F' = kappa u - F / tau_s
+    return PR.Theta(fx.inertia, fx.damping, fx.restoring_pull, fx.push_gain * fx.gain_mod, sphere.mass, sphere.gamma)
 
 
 def wind_state(fx, sphere):
     """The wind state at the sphere, s = (F, P): the force and its rate. This is all the predictor sees of the world."""
     r = sphere.r
-    if fx.substrate == "spatial":
-        return fx.force(r), (fx.sample(r, fx.mom) if fx.dynamics == "second" and fx.rho > 0 else np.zeros(3))
-    return fx.force(r), (fx.pmom.copy() if fx.dynamics == "second" and fx.rho > 0 else np.zeros(3))
+    return fx.force(r), fx.sample(r, fx.mom)
 
 
 def predict_path(fx, sphere, us=None, horizon: float = HORIZON, dt: float = DT):

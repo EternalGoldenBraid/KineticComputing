@@ -41,7 +41,7 @@ def test_sim_schema_determinism_and_replay():
     assert a == b
     f0 = a[0]
     assert set(f0) == {"trial", "t", "cue", "r", "v", "X", "m", "theta", "event", "meta"} and f0["event"] == "start"
-    assert set(f0["theta"]) == {"rho", "gamma_s", "k_s", "c", "kappa", "sigma"}
+    assert set(f0["theta"]) == {"inertia", "damping", "restoring_pull", "wave_speed", "push_gain"}
     tr0 = [f for f in a if f["trial"] == 0]
     assert tr0[-1]["event"] in ("acquired", "timeout") and any(f["event"] == "cue_on" for f in tr0)
     # the reduced state replayed from the log matches the force that moved the sphere: one-frame velocity update
@@ -53,8 +53,8 @@ def test_sim_schema_determinism_and_replay():
 
 def test_substrate_theta_changes_outcome_for_same_user():
     cue = np.array([0.6, 0.3, -0.2])
-    fast = run_trial(0, cue, {**theta_of(Flux()), "gamma_s": 1.0}, seed=1)
-    weak = run_trial(0, cue, {**theta_of(Flux()), "kappa": 1.0}, seed=1)
+    fast = run_trial(0, cue, {**theta_of(Flux()), "damping": 1.0}, seed=1)
+    weak = run_trial(0, cue, {**theta_of(Flux()), "push_gain": 1.0}, seed=1)
     assert fast[-1]["event"] == "acquired" and weak[-1]["t"] > fast[-1]["t"]
 
 

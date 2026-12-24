@@ -10,8 +10,8 @@ asks what the substrate does for one fixed user, not what a learning person woul
     uv run python -m kineticcomputing.interface.trial_sim --out data/trials/sim.jsonl --trials 20
 
 Log: JSONL, one line per logged frame (30 Hz), the shared trial schema:
-{"trial", "t", "cue"[3], "r"[3], "v"[3], "X"[N,3] node positions normalised, "m"[N], "theta"{rho, gamma_s, k_s, c,
- kappa, sigma}, "event" start|cue_on|acquired|timeout|lost|rest|null, "meta"{dynamics, select, slots}}.
+{"trial", "t", "cue"[3], "r"[3], "v"[3], "X"[N,3] node positions normalised, "m"[N], "theta"{inertia, damping, restoring_pull, wave_speed,
+ push_gain}, "event" start|cue_on|acquired|timeout|lost|rest|null, "meta"{select, slots}}.
 `t` is seconds from the start of the trial; the cue appears `cue_delay` s after `start` (event `cue_on`).
 """
 
@@ -26,7 +26,7 @@ import numpy as np
 from .controlmode import Flux
 from .physics import Sphere
 
-THETA_KEYS = ("rho", "gamma_s", "k_s", "c", "kappa", "sigma")
+THETA_KEYS = ("inertia", "damping", "restoring_pull", "wave_speed", "push_gain")
 FRAME_HZ = 30.0
 NODE_OFFSETS = np.array([[0, 0, 0], [0.08, 0, 0], [-0.08, 0, 0], [0, 0.08, 0], [0, -0.08, 0]], float)
 
@@ -133,7 +133,7 @@ def run_trial(trial: int, cue, theta: dict, user_params: UserParams | None = Non
     user = SyntheticUser(user_params or UserParams(), np.random.default_rng(seed))
     sphere.reset()
     user.reset(sphere.r)
-    meta = {"dynamics": fx.dynamics, "select": "synthetic", "slots": 1}
+    meta = {"select": "synthetic", "slots": 1}
     mask, th = [1.0] * len(NODE_OFFSETS), theta_of(fx)
     frames, inside_since, event = [], None, "start"
     every, k = round(1.0 / FRAME_HZ / sim_dt), 0
@@ -195,7 +195,7 @@ def main():
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--trials", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
-    for k in ("rho", "gamma_s", "k_s", "c", "kappa", "sigma"):
+    for k in THETA_KEYS:
         ap.add_argument(f"--{k}", type=float, default=getattr(Flux(), k))
     a = ap.parse_args()
     write_jsonl(run_session(a.trials, {k: getattr(a, k) for k in THETA_KEYS}, a.seed), a.out)

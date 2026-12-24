@@ -4,8 +4,8 @@ The cue is for the training and evaluation loop only: it exerts no force and is 
 lines, one per frame, in a schema shared with the synthetic-user generator:
 
     {"trial": int, "t": s, "cue": [3], "r": [3], "v": [3], "X": [N, 3] normalised node positions, "m": [N] presence,
-     "theta": {"rho", "gamma_s", "k_s", "c", "kappa", "sigma"}, "event": "start|cue_on|acquired|timeout|lost|rest" | null,
-     "meta": {"dynamics", "select", "slots"}}
+     "theta": {"inertia", "damping", "restoring_pull", "wave_speed", "push_gain"}, "event": "start|cue_on|acquired|timeout|lost|rest" | null,
+     "meta": {"select", "slots"}}
 
 Only node positions and numbers are written, never camera frames. Frames between the first rest and the first cue carry
 trial 0 and cue [0, 0, 0]; during a rest the cue is the one just finished. A skipped trial ends with event "rest".
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-THETA = ("rho", "gamma_s", "k_s", "c", "kappa", "sigma")
+THETA = ("inertia", "damping", "restoring_pull", "wave_speed", "push_gain")
 KEYS = ("trial", "t", "cue", "r", "v", "X", "m", "theta", "event", "meta")
 EVENTS = ("start", "cue_on", "acquired", "timeout", "lost", "rest")
 VOLUME = 0.7  # cue positions are drawn from [-VOLUME, VOLUME]^3, inside the cube of half-side 1
@@ -194,8 +194,7 @@ class ReachScript:
     """Synthetic user for the camera-free loop: swipes the virtual hand toward the cue, fast out and slow back.
 
     The flux is driven by velocity, so a symmetric out-and-back cancels; a fast stroke and a slow return leaves a net
-    push (the same ratchet a person uses). It needs the uniform substrate (the app switches to it): with the spatial one
-    the push is felt only near the hand, which this crude policy does not steer. Same interface as devpanel.Script plus `analog(t)`. Not a model of a human.
+    push (the same ratchet a person uses). The push is felt near the hand only, so how well it steers is limited. Same interface as devpanel.Script plus `analog(t)`. Not a model of a human.
     """
 
     def __init__(self, loop: TrialLoop, sphere, period: float = 0.8, out: float = 0.15, lead: float = 1.0):

@@ -24,7 +24,7 @@ def test_recovers_known_velocity_noise_and_quiets_the_field():
     assert np.nanmedian(sig) == pytest.approx(math.sqrt(2) * sx / DT, rel=0.1)
     f = cal.fit(frames, Flux())
     assert f.energy_before > 0 and f.energy_after < 0.7 * f.energy_before
-    assert 0.005 <= f.v_dead <= 0.5 * Flux().v_full and cal.FC_RANGE[0] <= f.min_cutoff <= cal.FC_RANGE[1]
+    assert 0.005 <= f.rest_deadband <= 0.5 * Flux().v_full and cal.FC_RANGE[0] <= f.rest_filter_hz <= cal.FC_RANGE[1]
 
 
 def test_refinement_never_makes_the_replayed_field_louder_than_the_closed_form():
@@ -35,7 +35,7 @@ def test_refinement_never_makes_the_replayed_field_louder_than_the_closed_form()
 
 def test_noisier_data_gives_larger_closed_form_deadband():
     lo, hi = cal.fit(_still(0.002), Flux(), refine_=False), cal.fit(_still(0.008), Flux(), refine_=False)
-    assert hi.min_cutoff <= lo.min_cutoff and hi.v_dead >= lo.v_dead
+    assert hi.rest_filter_hz <= lo.rest_filter_hz and hi.rest_deadband >= lo.rest_deadband
 
 
 def test_unselected_nodes_and_extra_slots_do_not_change_the_fit():
@@ -72,7 +72,7 @@ def test_calibration_runs_countdown_records_in_memory_and_applies():
             assert not c.frames  # nothing recorded during the countdown
         t += DT
     assert {"countdown", "record", "done"} <= phases and c.frames == [] and done is c.result
-    assert fx.v_dead == done.v_dead and fx.node_filter.min_cutoff == done.min_cutoff
+    assert fx.rest_deadband == done.rest_deadband and fx.node_filter.min_cutoff == done.rest_filter_hz
 
 
 def test_calibration_reports_failure_when_nobody_is_tracked():
@@ -88,11 +88,11 @@ def test_saved_calibration_roundtrips_and_bad_values_are_ignored():
     from kineticcomputing.interface import launcher
 
     f = Flux()
-    f.v_dead, f.node_filter.min_cutoff, f.node_filter.beta = 0.07, 1.3, 0.05
+    f.rest_deadband, f.node_filter.min_cutoff, f.node_filter.beta = 0.07, 1.3, 0.05
     saved = launcher.collect(None, f)
     g = Flux()
     launcher.apply_saved(saved, None, g)
-    assert (g.v_dead, g.vel_filter.min_cutoff, g.node_filter.beta) == (0.07, 1.3, 0.05)
+    assert (g.rest_deadband, g.vel_filter.min_cutoff, g.node_filter.beta) == (0.07, 1.3, 0.05)
     h = Flux()
-    launcher.apply_saved({"v_dead": 99, "min_cutoff": "x", "beta": -1}, None, h)
-    assert h.v_dead == 0.03 and h.vel_filter.min_cutoff == 2.0
+    launcher.apply_saved({"rest_deadband": 99, "rest_filter_hz": "x", "filter_opening": -1}, None, h)
+    assert h.rest_deadband == 0.03 and h.vel_filter.min_cutoff == 2.0

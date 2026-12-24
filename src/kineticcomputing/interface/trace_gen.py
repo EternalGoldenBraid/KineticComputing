@@ -28,7 +28,7 @@ from .trial_sim import NODE_OFFSETS
 GENERATOR_VERSION = "trace-gen-1"
 FRAME_HZ = 30.0
 SUB = 4  # 120 Hz physics steps per observed frame
-KEYS = ("rho", "gamma_s", "k_s", "c", "kappa", "sigma")  # Flux parameters recorded as provenance
+KEYS = ("inertia", "damping", "restoring_pull", "wave_speed", "push_gain")  # Flux parameters recorded as provenance
 
 
 @dataclass(frozen=True)

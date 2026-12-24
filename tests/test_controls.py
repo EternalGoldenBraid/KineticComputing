@@ -36,7 +36,7 @@ def setup():
 
 def test_hjkl_only_act_when_focused_and_arrows_are_never_consumed(setup):
     _, _, _, p = setup
-    gain = lambda: p.params[0].get()  # kappa, the first parameter
+    gain = lambda: p.params[0].get()  # push_gain, the first parameter
     assert not p.handle(pg, key(pg.K_l, "l")) and gain() == 8.0
     assert not p.handle(pg, key(pg.K_RIGHT))
     assert p.handle(pg, key(pg.K_TAB)) and p.focus
@@ -55,12 +55,12 @@ def test_hjkl_only_act_when_focused_and_arrows_are_never_consumed(setup):
 def test_command_line_set_and_errors_and_swallows_keys(setup):
     m, state, calls, p = setup
     assert p.handle(pg, key(pg.K_SEMICOLON, ":")) and p.cmd == ""
-    typed(p, "set kappa 3")
+    typed(p, "set push_gain 3")
     assert p.handle(pg, key(pg.K_r, "r"))  # typed r is swallowed, not a new-cue key
-    p.cmd = "set kappa 3"
+    p.cmd = "set push_gain 3"
     p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert p.params[0].get() == 3.0 and p.cmd is None and p.msg == "kappa = 3.00"
-    for text, frag in (("set kappa x", "bad value"), ("set nope 1", "usage"), ("bogus", "unknown"), ("mode", "AVATAR")):
+    assert p.params[0].get() == 3.0 and p.cmd is None and p.msg == "push_gain = 3.00"
+    for text, frag in (("set push_gain x", "bad value"), ("set nope 1", "usage"), ("bogus", "unknown"), ("mode", "AVATAR")):
         p.cmd = text
         p.handle(pg, key(pg.K_RETURN, "\r"))
         assert frag in p.msg
@@ -109,16 +109,16 @@ def test_presets_override_and_saved_values_round_trip(tmp_path, monkeypatch):
     assert seen["pose_avatar"] and not seen["hand_live"] and not seen["explicit"]
 
     path = tmp_path / "s.json"
-    m, f = PoseToForce(), Flux(kappa=11.0, substrate="uniform")
+    m, f = PoseToForce(), Flux(push_gain=11.0)
     m.mirror = True
     launcher.save(launcher.collect(m, f), path)
     m2, f2 = PoseToForce(), Flux()
     launcher.apply_saved(launcher.load(path), m2, f2, explicit={"mirror"})
-    assert (f2.kappa, f2.substrate, m2.mirror) == (11.0, "uniform", False)  # explicit mirror is kept
-    path.write_text('{"mode": "attract", "k": 4, "gain": 6, "kappa": 5, "substrate": "bogus"}')  # old file: ignored keys
+    assert (f2.push_gain, m2.mirror) == (11.0, False)  # explicit mirror is kept
+    path.write_text('{"mode": "attract", "k": 4, "gain": 6, "push_gain": 5, "inertia": "bogus"}')  # old keys and bad values are ignored
     f3 = Flux()
     launcher.apply_saved(launcher.load(path), PoseToForce(), f3)
-    assert (f3.kappa, f3.substrate) == (5.0, "spatial")
+    assert (f3.push_gain, f3.inertia) == (5.0, 0.5)
     assert launcher.load(tmp_path / "missing.json") == {}
 
 
@@ -236,17 +236,23 @@ def test_app_renders_at_window_sizes(tmp_path, size):
     assert img.get_size() == tuple(int(v) for v in size.split("x"))
 
 
-def _flux_run(script, seconds, substrate="uniform"):
+def _peak_cell(c):
+    """The field vector of the strongest cell: a global readout of the spatial field."""
+    flat = c.grid.reshape(-1, 3)
+    return flat[np.linalg.norm(flat, axis=-1).argmax()]
+
+
+def _flux_run(script, seconds):
     from kineticcomputing.interface.devpanel import Script
 
     pg.init()
     inp = AvatarInput(pg, mirror_default(), script=Script(script))
-    c = Flux(substrate=substrate, dynamics="first")
+    c = Flux()
     dt, t, out = 1 / 120, 0.0, []
     while t < seconds:
         u = inp.sample(None, None, t)
         c.tick(slots_of(inp), dt)
-        out.append((t, c.force(np.zeros(3))))
+        out.append((t, _peak_cell(c)))
         t += dt
     return out, c
 
@@ -259,8 +265,8 @@ def test_flux_lift_gives_upward_momentum_that_decays_after_the_motion():
     out, c = _flux_run("lift:1.0-2.0", 7.0)
     peak = max(p[1] for t, p in out if t < 3.0)
     assert peak > 1.0 and all(abs(p[0]) < 1e-6 and abs(p[2]) < 1e-6 for _, p in out)
-    assert min(p[1] for t, p in out) > -0.1  # never pushes down while raising
-    assert out[-1][1][1] < 0.02 * peak  # decayed with tau_s once the hands stop
+    assert min(p[1] for t, p in out if t < 2.0) > -0.1  # never pushes down while raising
+    assert abs(out[-1][1][1]) < 0.2 * peak  # decayed once the hands stop
 
 
 def test_flux_opposite_motions_cancel_and_stillness_gives_nothing():
@@ -288,24 +294,18 @@ def test_flux_cancels_opposite_node_velocities_and_ignores_hidden_nodes():
     assert np.allclose(g.v_mean, 0)
 
 
-def test_flux_params_follow_the_substrate(setup):
+def test_flux_params_are_the_descriptive_names(setup):
     m, state, _, _ = setup
     c = Flux()
     p = ControlPanel(build_params(m, state, lambda: None, lambda k, v: None, flux=c), {})
     names = lambda: [x.name for x in p.shown]
-    assert {"kappa", "dynamics", "rho", "gamma_s", "k_s", "c", "substrate", "sigma", "diffuse"} <= set(names())
-    assert "tau_s" not in names()
-    p.cmd = "set dynamics first"
-    p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert "tau_s" in names() and "rho" not in names()
+    assert {"push_gain", "inertia", "damping", "restoring_pull", "wave_speed", "rest_deadband", "rest_filter_hz", "filter_opening", "smoothing"} <= set(names())
+    assert not {"kappa", "rho", "gamma_s", "k_s", "c", "tau_s", "dynamics", "substrate", "sigma", "diffuse", "v_dead", "min_cutoff", "beta"} & set(names())
     assert not {"gain", "dead", "full", "tau", "mode", "k"} & set(names())
-    p.cmd = "set substrate uniform"
-    p.handle(pg, key(pg.K_RETURN, "\r"))
-    assert c.substrate == "uniform" and "sigma" not in names()
 
 
 def test_spatial_flux_injects_near_the_moving_node_and_decays():
-    out, c = _flux_run("lift:1.0-2.0", 1.8, substrate="spatial")
+    out, c = _flux_run("lift:1.0-2.0", 1.8)
     fx = c
     mag = np.linalg.norm(fx.grid, axis=-1)
     g = np.linspace(-1, 1, fx.n)
@@ -314,22 +314,20 @@ def test_spatial_flux_injects_near_the_moving_node_and_decays():
     far = np.array([0.0, -1.0, -1.0])  # far from every node
     assert mag[tuple(ix)] > 3 * np.linalg.norm(fx.sample(far))
     peak = mag.max()
-    for _ in range(int(3.0 / (1 / 120))):  # motion stopped: no frames, the field fades
+    for _ in range(int(8.0 / (1 / 120))):  # motion stopped: no frames, the field fades
         fx.drive[:] = 0.0
         fx.step(1 / 120)
     assert np.linalg.norm(fx.grid, axis=-1).max() < 0.05 * peak
 
 
-def test_sphere_force_is_the_trilinearly_sampled_field_and_uniform_is_unchanged():
-    out, c = _flux_run("lift:1.0-2.0", 1.6, substrate="spatial")
+def test_sphere_force_is_the_trilinearly_sampled_field_():
+    out, c = _flux_run("lift:1.0-2.0", 1.6)
     fx = c
     r = np.array([0.3, -0.2, 0.1])
     f = fx.force(r)
     assert np.allclose(f, fx.sample(r))
     g = np.linspace(-1, 1, fx.n)
     assert np.allclose(fx.sample([g[3], g[5], g[7]]), fx.grid[3, 5, 7])  # grid nodes are exact
-    fx.substrate = "uniform"
-    assert np.allclose(fx.force(r), fx.p)
 
 
 def test_fluxview_draws_the_plane_slice():
@@ -358,7 +356,7 @@ def _face(t, dy=0.0, dx=0.0, mouth=0.0, present=True):
 def _face_run(motion, seconds=3.0, mirror=False, mouth=False):
     from kineticcomputing.interface.face_input import FaceInput
 
-    inp, fx, dt, t = FaceInput(mirror=mirror), Flux(substrate="uniform", dynamics="first"), 1 / 120, 0.0
+    inp, fx, dt, t = FaceInput(mirror=mirror), Flux(restoring_pull=3.0), 1 / 120, 0.0
     peak, next_frame = np.zeros(3), 0.0
     while t < seconds:
         if t >= next_frame:
@@ -366,8 +364,9 @@ def _face_run(motion, seconds=3.0, mirror=False, mouth=False):
             next_frame += 1 / 30
         fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if mouth else 1.0
         fx.tick(slots_of(inp), dt)
-        if abs(fx.p[1]) > abs(peak[1]):
-            peak = fx.p.copy()
+        cell = _peak_cell(fx)
+        if abs(cell[1]) > abs(peak[1]):
+            peak = cell.copy()
         t += dt
     return inp, fx, peak
 
@@ -380,14 +379,14 @@ def test_face_nod_makes_a_vertical_field_and_a_still_face_gives_none():
     _, fx2, peak2 = _face_run(lambda t: (0.0, 0.0))
     assert np.allclose(peak2, 0) and np.allclose(fx2.grid, 0)
     _, fx3, _ = _face_run(nod, 5.0)
-    assert np.linalg.norm(fx3.p) < 0.1  # the head stopped: the field fades
+    assert np.linalg.norm(_peak_cell(fx3)) < 0.1  # the head stopped: the field fades
 
 
 def test_face_mouth_modulator_and_lost_face_and_reanchor():
     nod = lambda t: (0.04 * min(max(t - 1.0, 0.0), 0.3) / 0.3, 0.0)
     _, _, plain = _face_run(nod, 1.8)
     _, _, wide = _face_run(nod, 1.8, mouth=True)
-    assert wide[1] < 1.5 * plain[1]  # an open mouth (0.5) triples kappa; saturation keeps it from a full 3x
+    assert wide[1] < 1.5 * plain[1]  # an open mouth (0.5) triples push_gain; saturation keeps it from a full 3x
     from kineticcomputing.interface.face_input import FaceInput
 
     inp = FaceInput()
@@ -422,8 +421,8 @@ def test_every_panel_param_is_documented_and_help_command_prints_it(setup):
     face = build_params(PoseToForce(), {"overlay": False, "graph": False, "has_mouth": True}, lambda: None, lambda k, v: None, Flux())
     for p in face:
         assert p.name in PARAM_DOC and p.doc.startswith(p.name)
-    msg = panel.run("help tau_s")
-    assert "tau_s" in msg and "(s;" in msg and "0.05 to 5" in msg
+    msg = panel.run("help damping")
+    assert "damping" in msg and "(1/s;" in msg and "0.05 to 10" in msg
     assert "no parameter" in panel.run("help nope")
     panel.run("help")
     assert panel.help
@@ -439,8 +438,8 @@ def test_param_clip_numbers_follow_the_parameter_and_clip_encodes(tmp_path):
     from kineticcomputing.interface.param_clips import make_clip
 
     pg.init()
-    res = make_clip(pg, "pose", "kappa", tmp_path if shutil.which("ffmpeg") else None)
+    res = make_clip(pg, "pose", "push_gain", tmp_path if shutil.which("ffmpeg") else None)
     peaks = [r["peak_force"] for r in res["rows"]]
-    assert peaks == sorted(peaks) and peaks[0] < peaks[-1]  # same motion, stronger kappa, stronger force
+    assert peaks == sorted(peaks) and peaks[0] < peaks[-1]  # same motion, stronger push_gain, stronger force
     if shutil.which("ffmpeg"):
         assert 0 < (tmp_path / res["clip"]).stat().st_size < 500_000

@@ -32,8 +32,8 @@ class PlanarWind:
     """The wind transition on the z = 0 slice: one 120 Hz substep of Flux._step2 (2D Laplacian and diffusion), exact for a
     uniform drive and an approximation for the real 3D grid (the z neighbours of the slice are taken equal to it)."""
 
-    def __init__(self, rho=0.5, gamma_s=1.0, k_s=0.6, c=0.4, kappa=8.0, n=12, diffuse=0.3, **_):
-        self.rho, self.gs, self.ks, self.c2, self.kappa, self.n, self.diffuse = rho, gamma_s, k_s, c**2, kappa, n, diffuse
+    def __init__(self, inertia=0.5, damping=1.0, restoring_pull=0.6, wave_speed=0.4, push_gain=8.0, n=12, smoothing=0.3, **_):
+        self.rho, self.gs, self.ks, self.c2, self.kappa, self.n, self.diffuse = inertia, damping, restoring_pull, wave_speed**2, push_gain, n, smoothing
         self.h = 1.0 / (FRAME_HZ * SUB)
         self.dx2 = (2.0 / (n - 1)) ** 2
         g = self.frame(np.zeros((2, n, n, 2)), np.ones((n, n, 2)))
@@ -155,7 +155,7 @@ class TPCAdapter:
     def __init__(self, flux: dict):
         from .wind_tpc import Substrate, WindTPC
 
-        self.m = WindTPC(sub=Substrate(**{k: flux[k] for k in ("rho", "gamma_s", "k_s", "c", "kappa")}))
+        self.m = WindTPC(sub=Substrate(**{k: flux[v] for k, v in (("rho", "inertia"), ("gamma_s", "damping"), ("k_s", "restoring_pull"), ("c", "wave_speed"), ("kappa", "push_gain"))}))
         self.version = self.m.version
 
     def observe(self, t, s): self.m.observe(t, s)

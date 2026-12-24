@@ -34,9 +34,7 @@ class SourcePredictor:
             self.t, self.F = t, F
             return
         dt = t - self.t
-        if theta.rho <= 0:  # first order: P is not a state, the rate comes from the observed force
-            P = (F - self.F) / dt
-        u_hat = (theta.rho * ((P - self._P) / dt if theta.rho > 0 and self.u is not None else 0.0) + theta.gamma_s * P + theta.k_s * F) / max(theta.kappa, 1e-6)
+        u_hat = (theta.rho * ((P - self._P) / dt if self.u is not None else 0.0) + theta.gamma_s * P + theta.k_s * F) / max(theta.kappa, 1e-6)
         if self.u is not None:
             e = u_hat - self.a ** (dt / DT0) * self.u
             self.err = 0.9 * self.err + 0.1 * float(np.linalg.norm(e))

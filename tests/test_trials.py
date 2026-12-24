@@ -53,11 +53,11 @@ def test_log_schema_roundtrip_and_no_image_data(tmp_path):
     path = tmp_path / "t.jsonl"
     log = TR.TrialLog(path)
     X, m = np.zeros((33, 3)), np.ones(33)
-    theta = dict(rho=0.5, gamma_s=1.0, k_s=0.6, c=0.4, kappa=8.0, sigma=0.3)
+    theta = dict(inertia=0.5, damping=1.0, restoring_pull=0.6, wave_speed=0.4, push_gain=8.0)
     t = 0.0
     while loop.enabled and t < 20:
         ev = loop.step(t, loop.cue, True)
-        log.write(TR.frame_record(loop, t, loop.cue, np.zeros(3), X, m, theta, ev, {"dynamics": "second", "select": "all", "slots": 1}))
+        log.write(TR.frame_record(loop, t, loop.cue, np.zeros(3), X, m, theta, ev, {"select": "all", "slots": 1}))
         t += 1 / 30
     log.close()
     recs = list(TR.frames(path))
@@ -76,7 +76,7 @@ def test_cue_trial_run_without_camera(tmp_path, monkeypatch):
     main(["--headless", "--preset", "avatar", "--trials", "1", "--seconds", "12", "--shots", "--out", str(tmp_path / "o"), "--trial-name", "ut"])
     (f,) = (tmp_path / "data/trials").glob("*-ut.jsonl")
     recs = list(TR.frames(f))
-    assert {r["event"] for r in recs} >= {"start", "cue_on"} and recs[0]["meta"]["dynamics"] == "second"
+    assert {r["event"] for r in recs} >= {"start", "cue_on"} and recs[0]["meta"]["select"] == "all"
     assert len(recs[10]["X"]) == 33
 
 
@@ -98,23 +98,6 @@ def test_panel_rows_drive_the_loop():
     P["trials"].adjust(1)
     P["hold_time"].parse("1")
     assert seen == {"trials": True} and "cue_radius" not in P and loop.hold == 1.0
-
-
-def test_theta_store_versions_and_roundtrip(tmp_path):
-    from kineticcomputing.interface import launcher, thetastore
-    from kineticcomputing.interface.controlmode import Flux
-
-    fx = Flux()
-    fx.rho = 1.5
-    p1 = thetastore.save("mine", launcher.collect(None, fx), tmp_path)
-    fx.rho = 0.2
-    p2 = thetastore.save("mine", launcher.collect(None, fx), tmp_path)
-    assert (p1.name, p2.name) == ("mine.v1.json", "mine.v2.json") and thetastore.names(tmp_path) == ["mine"]
-    other = Flux()
-    launcher.apply_saved(thetastore.load("mine@1", tmp_path), None, other)
-    assert other.rho == 1.5
-    launcher.apply_saved(thetastore.load("mine", tmp_path), None, other)
-    assert other.rho == 0.2
 
 
 def _wind_run(use_predictor: bool, steps: int = 400, kind: str = "tpc"):
@@ -205,11 +188,11 @@ def test_replay_plays_a_log_back(tmp_path, monkeypatch):
     loop = TrialLoop(n=1, rest=0.2, hold=0.1, timeout=1)
     loop.start(0.0)
     log = TR.TrialLog(tmp_path / "r.jsonl")
-    theta = dict(rho=0.5, gamma_s=1.0, k_s=0.6, c=0.4, kappa=8.0, sigma=0.3)
+    theta = dict(inertia=0.5, damping=1.0, restoring_pull=0.6, wave_speed=0.4, push_gain=8.0)
     t = 0.0
     while loop.enabled and t < 10:
         ev = loop.step(t, loop.cue, True)
-        log.write(TR.frame_record(loop, t, loop.cue, np.zeros(3), np.zeros((5, 3)), np.ones(5), theta, ev, {"dynamics": "second", "select": "all", "slots": 1}))
+        log.write(TR.frame_record(loop, t, loop.cue, np.zeros(3), np.zeros((5, 3)), np.ones(5), theta, ev, {"select": "all", "slots": 1}))
         t += 1 / 30
     log.close()
     out = tmp_path / "o"

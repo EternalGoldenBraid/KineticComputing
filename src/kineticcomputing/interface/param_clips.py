@@ -31,22 +31,17 @@ from .pose_control import AvatarInput, PoseToForce
 T_END, FPS, PANEL, HEAD, FOOT = 5.0, 15, 240, 30, 34
 F_REF = 2.5  # |F| of the top colour, fixed so brightness is comparable across panels
 
-SWEEPS = {  # parameter -> values (low, default, high); a bool or a choice has its own list
-    "kappa": [2.0, 8.0, 24.0],
-    "tau_s": [0.2, 0.6, 2.0],
-    "sigma": [0.1, 0.3, 0.8],
-    "diffuse": [0.0, 0.3, 1.5],
-    "substrate": ["uniform", "spatial"],
-    "rho": [0.0, 0.5, 2.0],
-    "gamma_s": [0.5, 1.0, 3.0],
-    "k_s": [0.0, 0.6, 3.0],
-    "c": [0.0, 0.4, 1.5],
-    "dynamics": ["first", "second"],
+SWEEPS = {  # parameter -> values (low, default, high); a bool has its own list
+    "push_gain": [2.0, 8.0, 24.0],
+    "smoothing": [0.0, 0.3, 1.5],
+    "inertia": [0.1, 0.5, 2.0],
+    "damping": [0.5, 1.0, 3.0],
+    "restoring_pull": [0.0, 0.6, 3.0],
+    "wave_speed": [0.0, 0.4, 1.5],
     "mouth": [False, True],
 }
-PARAMS_OF = {"pose": ["kappa", "tau_s", "sigma", "diffuse", "substrate"], "hand": ["kappa", "tau_s", "sigma", "c"],
-             "face": ["kappa", "tau_s", "sigma", "mouth"],
-             "swipes": ["dynamics", "rho", "gamma_s", "k_s"]}
+PARAMS_OF = {"pose": ["push_gain", "smoothing", "wave_speed"], "hand": ["push_gain", "wave_speed"], "face": ["push_gain", "mouth"],
+             "swipes": ["inertia", "damping", "restoring_pull"]}
 
 
 def smooth(t, t0, t1):
@@ -124,13 +119,9 @@ def simulate(motion: str, param: str, value) -> dict:
     m = MOTIONS[motion]()
     fx, sphere = Flux(), Sphere()
     use_mouth = False
-    if motion == "swipes":
-        fx.substrate = "uniform"  # one force everywhere, so the sphere stays in the field however far it is pushed
     if param == "mouth":
         use_mouth = bool(value)
     else:
-        if param == "tau_s":
-            fx.dynamics = "first"  # tau_s is the first-order law's memory
         setattr(fx, param, value)
     snaps, trail, forces, ys, xs, path, prev = [], [], [], [], [], 0.0, sphere.r.copy()
     steps, frame_every = round(T_END / sphere.dt), round(1 / FPS / sphere.dt)
@@ -158,7 +149,7 @@ def simulate(motion: str, param: str, value) -> dict:
 
 
 def label(param, value) -> str:
-    default = {"substrate": "spatial", "mouth": False, "dynamics": "second"}.get(param, getattr(Flux(), param, None))
+    default = {"mouth": False}.get(param, getattr(Flux(), param, None))
     shown = ("on" if value else "off") if isinstance(value, bool) else f"{value:g}" if not isinstance(value, str) else value
     return f"{param} = {shown}" + ("  (default)" if value == default else "")
 
@@ -184,8 +175,7 @@ def render_frame(pg, runs, labels, i, motion: Motion, fonts):
         cam = PlaneCamera((PANEL, PANEL), unit=0.4)
         pg.draw.rect(view, (90, 96, 106), pg.Rect(cam.project((-1, 1, 0))[0], (2 * cam.unit, 2 * cam.unit)), 1)
         fx = s["flux"]
-        if fx.substrate == "spatial" or fx.substrate == "uniform":
-            draw_slice(pg, view, cam, fx.force, 2, s["r"][2], F_REF, fx.n, tiny, arrows=7, legend=False)
+        draw_slice(pg, view, cam, fx.force, 2, s["r"][2], F_REF, fx.n, tiny, arrows=7, legend=False)
         if fx.nodes is not None:
             for nd in fx.nodes[fx.nodes_ok]:
                 pg.draw.circle(view, (170, 175, 185), cam.project(nd)[0], 2)
@@ -229,17 +219,13 @@ def make_clip(pg, motion: str, param: str, out: Path | None) -> dict:
 
 
 NOTES = {  # what the numbers of this run show, written next to them; update if the motions or defaults change
-    "kappa": "Force grows with kappa but less than in proportion once motion saturates and the sphere meets the cube walls.",
-    "sigma": "sigma changes the force scale as well as the spread: a wider kernel makes more nodes overlap and add, so peak force rises (hand: about 1 to 8).",
-    "diffuse": "In these motions the effect is small (peak force and path agree within a few percent): diffusion mostly blurs fine structure of the field.",
-    "substrate": "Uniform applies the mean motion everywhere, so the sphere feels the gesture wherever it is; spatial only where the nodes are, so a sphere far from the body feels less.",
-    "mouth": "An open mouth (jawOpen 0.8 during the nod) raises kappa to 2.6 times; the clip shows the larger force.",
-    "dynamics": "First order tracks the gesture and is flat from swipe to swipe (about 2.7 to 3.4 in the table); second order starts slower and builds up (0.8 to 5.5): repeated swipes accumulate.",
-    "rho": "More inertia delays the response and lets repeated swipes keep adding (rho 2: 0.3 to 4.8); rho 0 is exactly the first-order law.",
-    "gamma_s": "Less damping lets momentum survive between swipes, so the build-up is larger (0.5: up to 7.2); more damping flattens it.",
-    "k_s": "Restoring pulls the field back to zero: with k_s 0 momentum is free and keeps growing (up to 12.6 here); with 3 the field relaxes and no build-up is seen. Uniform substrate in these clips.",
-    "c": "Wave speed lets the medium carry the disturbance away from the nodes: a fast medium (1.5) spreads and weakens the push at the sphere; 0 keeps it local. Spatial substrate.",
-    "tau_s": "First-order law only (dynamics set to first for this clip). Longer memory gives a larger and longer push from the same gesture; the opposite motion later has to undo a larger stored momentum.",
+    "push_gain": "Force grows with push_gain but less than in proportion once motion saturates and the sphere meets the cube walls.",
+    "smoothing": "In these motions the effect is small: smoothing mostly blurs fine structure of the field.",
+    "mouth": "An open mouth (jawOpen 0.8 during the nod) raises push_gain to 2.6 times; the clip shows the larger force.",
+    "inertia": "More inertia delays the response and lets repeated swipes keep adding.",
+    "damping": "Less damping lets momentum survive between swipes, so the build-up is larger; more damping flattens it.",
+    "restoring_pull": "Restoring pulls the field back to zero: with 0 momentum is free and keeps growing; with a high value the field relaxes and little build-up is seen.",
+    "wave_speed": "Wave speed lets the medium carry the disturbance away from the nodes: a fast medium spreads and weakens the push at the sphere; 0 keeps it local.",
 }
 
 
@@ -272,7 +258,7 @@ Numbers per row: peak |F| is the largest force on the sphere; y and x are the sp
         by.setdefault(r["param"], []).append(r)
     for param, rs in by.items():
         unit, effect = PARAM_DOC[param]
-        default = {"substrate": "spatial", "mouth": "off", "dynamics": "second"}.get(param) or f"{getattr(d, param):g}"
+        default = {"mouth": "off"}.get(param) or f"{getattr(d, param):g}"
         rng = " / ".join(str(v if not isinstance(v, bool) else ("on" if v else "off")) for v in SWEEPS[param])
         out.append(f"\n## {param}\n\n- Meaning: {effect}.\n- Unit: {unit}. Default: {default}. Values in the clips: {rng}.\n- Reading: {NOTES[param]}\n")
         for r in rs:
