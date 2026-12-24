@@ -70,3 +70,29 @@ Reproduce: `uv run pytest tests/test_gust.py`.
 Implemented by Moss, 2026-12-24. `uv run kinetic --preset avatar --trials 2 --reach 0.4` (or `:reach 0.4`, the `reach` panel row, `:reach off`) switches the app from the global flux to the local gust: `gust.PointerTracker` takes the pointer p (weighted mean of the selected, visible nodes in `Flux.nodes` cube coordinates, so the mirror and the selection apply) and its velocity u once per frame, and `gust.set_flux_drive(flux, p, u, ℓ)` writes the drive between `Flux.observe` and `Flux.step` (the spatial carrier is forced on). One amber marker shows p, one soft disc has radius ℓ, and a line to the sphere is amber inside the reach and dim with "move closer" outside. `:reach off` or `reach 0` restores the global flux (default). The trial log carries `reach` and `pointer: {p, u}` per frame. With the default selection (all 33 nodes) p is the body centroid; pick a hand with `:select hands+feet` or a group to get a fingertip-like pointer. u is in cube units per second (0.9 × shoulder widths), so the dead zone acts slightly differently than in `Flux`. Only mode "source" exists. Synthetic screenshot (all nodes selected, so p sits low): `docs/public/ui/plane-pointer.png`.
 
 ![Local gust, synthetic avatar, p = centroid of all nodes](/ui/plane-pointer.png)
+
+## Synthetic evaluation
+
+*2026-12-24 (Vernier). Synthetic pointer user, 5 seeds × 30 reach cues per condition, no person, no camera. **Finding** = measured here; **hypothesis** = not tested.*
+
+**Setup.** The WP7.19 lattice (37 cells, spacing 0.25) and commit rule (0.4 s in one cell below 0.12 half-sides/s). The user (`cell_user.PointerUser`) moves one pointer p in the plane and sees the sphere with 0.15 s delay and noise. It predicts the sphere's rest point (position plus v/γ), stops when that is within 0.07 of the cue cell centre, otherwise pushes along the line to the cue at a speed proportional to the error, and first approaches to within reach if the pointer is out of it. The gust is `gust.py` (Cairn): `G = K(|r − p|) u gain`, ℓ from 0.08 to 1.0 and global (ℓ = ∞). Two drives: **direct** = `gust_force` (gain 1.5, no carrier); **carrier** = `set_flux_drive` into the unchanged `Flux` (the wave substrate, shaped). The user knows the sphere's drag but not the carrier's memory.
+
+<iframe src="/cells/gust.html" style="width:100%;height:660px;border:0;background:#111418" title="Gust reach sweep"></iframe>
+
+| Reach ℓ | Direct, wells off: right cell | time (s) | Direct, depth 0.1: right cell | time (s) | Carrier, wells off: right cell | Carrier, depth 0.1: right cell |
+|---|---|---|---|---|---|---|
+| 0.08 | 0.09 ± 0.07 | 2.3 ± 1.5 | 0.03 ± 0.02 | 6.0 | 0.13 ± 0.05 | 0.03 ± 0.02 |
+| 0.15 | 0.14 ± 0.07 | 2.8 ± 0.9 | 0.09 ± 0.06 | 3.7 ± 1.4 | 0.09 ± 0.03 | 0.07 ± 0.06 |
+| 0.3 | 0.15 ± 0.06 | 1.95 ± 0.45 | 0.11 ± 0.05 | 2.9 ± 0.6 | 0.01 ± 0.02 | 0.03 ± 0.02 |
+| 0.5 | 0.47 ± 0.19 | 2.2 ± 0.2 | 0.33 ± 0.07 | 2.7 ± 0.3 | 0.07 ± 0.07 | 0.06 ± 0.05 |
+| 1.0 | 1.00 ± 0.00 | 2.1 ± 0.1 | 1.00 ± 0.00 | 2.6 ± 0.1 | 0.04 ± 0.04 | 0.01 ± 0.02 |
+| global | 1.00 ± 0.00 | 2.1 ± 0.1 | 1.00 ± 0.00 | 2.5 ± 0.1 | 0.01 ± 0.02 | 0.01 ± 0.01 |
+
+For reference, the WP7.19 flux user (global wind through the substrate, a different and weaker user) reached the right cell 0.39 ± 0.06 (wells off) and 0.41 ± 0.06 (depth 0.1). Neighbour crossings stay near 0 for the direct drive (the sphere is pushed to one place and stops); they are 7 to 10 per cue for the carrier at ℓ ≥ 1.
+
+- **Finding (direct push).** Acquisition rises steeply with reach: near 0.1 to 0.15 for ℓ ≤ 0.3 (about one cell spacing), 0.47 at 0.5, and 1.00 for ℓ ≥ 1. Short reach fails mostly by timeout: the pointer's push is over before the sphere has travelled to the cue. Depth 0.1 lowers the rate and slows commits at every reach below 1; wells did not help here either.
+- **Finding (carrier).** With this user the wave carrier does not steer at any reach (right cell ≤ 0.13), and a global or ℓ = 1 gust is worst (0.01 to 0.04, about 8 neighbour crossings per cue): the substrate keeps its momentum after the pointer stops and the user, who assumes an instant push, cannot stop it. Local reach reduces the crossings (0.1 to 1.7 for ℓ ≤ 0.5) but does not give acquisition. This reproduces the WP7.19 observation that the global wind can only nudge.
+- **Not shown.** A user that models the carrier (taps, counter-gusts) may do much better; I did not build one, so the carrier result is "this user cannot", not "the carrier cannot". The direct push is an idealised ceiling (exact drag, no wave memory). One cue per session at a time, no hand-on-body constraint on the pointer's range, and the predictor (7.18) was not run on the gust state.
+- **Hypothesis.** Reach of about two cell spacings or more is needed for a pointer to steer; smaller reach needs repeated taps, which this user does not do.
+
+Reproduce (about 3 min): `uv run python -m kineticcomputing.interface.cell_gust_eval --out docs/public/cells --seeds 5`, then `uv run python -m kineticcomputing.interface.cell_plots docs/public/cells/gust.json docs/public/cells`; one session: `uv run python -m kineticcomputing.interface.cell_user --ell 0.5 --depth 0.1 --drive direct`; tests: `uv run pytest tests/test_cell_eval.py`.

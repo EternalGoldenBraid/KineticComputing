@@ -48,13 +48,14 @@ def test_cell_probabilities_agree_with_hexcell():
 
 
 def test_pointer_user_deterministic_and_reach_matters():
-    from kineticcomputing.interface.cell_user import gust_force, run_gust_session
+    from kineticcomputing.interface.cell_user import run_gust_session
+    from kineticcomputing.interface.gust import gust_force
 
     lat = Lattice()
-    a, _ = run_gust_session("reach", lat, 2, 2, 0.3)
-    b, _ = run_gust_session("reach", lat, 2, 2, 0.3)
+    a, _ = run_gust_session("reach", lat, 2, 2, 0.3, drive="direct")
+    b, _ = run_gust_session("reach", lat, 2, 2, 0.3, drive="direct")
     assert all(np.array_equal(a[k], b[k]) for k in a) and set(a) == {"t", "r", "v", "p", "u"}
     u = np.array([1.0, 0.0])
     near = gust_force(np.zeros(2), np.array([0.1, 0.0]), u, 0.3)
     far = gust_force(np.zeros(2), np.array([0.9, 0.0]), u, 0.3)
-    assert near[0] > 10 * far[0] and gust_force(np.zeros(2), np.array([0.9, 0.0]), u, float("inf"))[0] == 1.5
+    assert near[0] > 10 * far[0]

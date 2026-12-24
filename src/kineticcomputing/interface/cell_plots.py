@@ -1,7 +1,8 @@
 """WP7.19 figures from eval.json: dark interactive Plotly, one palette hex per condition. Synthetic traces only.
 
     uv run python -m kineticcomputing.interface.cell_plots docs/public/cells/eval.json docs/public/cells
-Writes acquisition.html (outcomes by well depth) and stopcell.html (top-1, log loss and reliability).
+Writes acquisition.html (outcomes by well depth) and stopcell.html (top-1, log loss and reliability) from eval.json;
+gust.html (acquisition by reach) from gust.json.
 """
 
 import json
@@ -71,10 +72,33 @@ def stopcell(res: dict, out: Path, depth: float = 0.1) -> None:
     fig.write_html(out / "stopcell.html", include_plotlyjs="directory")
 
 
+def gust(res: dict, out: Path) -> None:
+    agg = res["aggregate"]
+    ells = [0.08, 0.15, 0.3, 0.5, 1.0, None]
+    xl = [("global" if e is None else str(e)) for e in ells]
+    fig = make_subplots(rows=2, cols=2, shared_xaxes=True, vertical_spacing=0.12, column_titles=["Right cell committed", "Timed out"],
+                        row_titles=["direct push", "wave carrier"])
+    for row, drive in enumerate(("direct", "carrier"), 1):
+        for d in (0.0, 0.1):
+            lab = DEPTH[d]
+            for col, key in ((1, "success"), (2, "timeout")):
+                a = [agg[f"{drive}/{e}/{d}"][key] for e in ells]
+                fig.add_bar(x=xl, y=[x["mean"] for x in a], name=lab, legendgroup=lab, showlegend=row == 1 and col == 1, marker=dict(color=COLOUR[lab]),
+                            error_y=dict(type="data", array=[x["sd"] for x in a], color=FG), customdata=[[x["n"]] for x in a],
+                            hovertemplate="reach %{x}<br>" + lab + ": %{y:.2f} ± SD, n=%{customdata[0]} seeds<extra>" + drive + "</extra>", row=row, col=col)
+    fig.update_xaxes(title_text="reach ℓ (cube half-sides)", row=2)
+    fig.update_layout(title="Local gust: cell acquisition by reach (synthetic pointer user, mean ± SD over 5 seeds)")
+    _style(fig, 640)
+    fig.write_html(out / "gust.html", include_plotlyjs="directory")
+
+
 def main() -> None:
     src, out = Path(sys.argv[1]), Path(sys.argv[2])
     res = json.loads(src.read_text())
     out.mkdir(parents=True, exist_ok=True)
+    if next(iter(res["aggregate"])).startswith(("direct", "carrier")):
+        gust(res, out)
+        return
     acquisition(res, out)
     stopcell(res, out)
 

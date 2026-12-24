@@ -3,7 +3,7 @@
 The user moves a pointer node p in the plane and sees the sphere (delay, noise). The gust it makes is
     G(r) = m K(|r - p|) u,   K(d) = exp(-d^2 / 2 l^2)   (l = inf: K = 1, the global wind)
 with u the pointer velocity. The force is along u wherever the pointer is; the reach only sets how much of it the sphere
-feels. `gust_force` is a local stand-in for Cairn's gust.py and is to be replaced by it.
+feels. The force comes from `gust.py` (Cairn): direct push or the wave carrier.
 
 Policy (aim a push toward the cue cell): predict where the sphere would rest, e = cue - (r + v/gamma). Inside the cell
 tolerance, stop. Otherwise push along e with speed proportional to |e| (compensating the reach loss, capped); if the pointer
@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 
 from .cell_sim import Commit, Lattice, cue_sequence, save, summarise
+from .controlmode import Flux
+from .gust import gust_force, set_flux_drive
 from .physics import Sphere
 from .trial_sim import FRAME_HZ
 
@@ -29,11 +31,6 @@ USER_VERSION = "pointer-user-0.1"
 
 def kernel(d, ell: float):
     return np.ones_like(d, dtype=float) if not np.isfinite(ell) else np.exp(-(d**2) / (2 * ell**2))
-
-
-def gust_force(r, p, u, ell: float, m: float = 1.5) -> np.ndarray:
-    """(2,) force on a sphere at r from one pointer at p moving with velocity u."""
-    return m * float(kernel(np.linalg.norm(r - p), ell)) * u
 
 
 @dataclass(frozen=True)
@@ -90,11 +87,14 @@ class PointerUser:
 
 
 def run_gust_session(kind: str, lat: Lattice, seed: int, n_cues: int = 30, ell: float = float("inf"), com: Commit = Commit(),
-                     pp: PointerParams = PointerParams()):
-    """Like `cell_sim.run_session` with the pointer user and the gust force in place of the flux (same commit rule)."""
+                     pp: PointerParams = PointerParams(), drive: str = "carrier", gain: float = 1.5):
+    """Like `cell_sim.run_session` with the pointer user and the gust of `gust.py` in place of the node injection (same commit rule).
+    drive = "direct": instantaneous push `gust_force` (gain `gain`); "carrier": the gust drives the wave substrate (`Flux`) and the
+    sphere samples its field."""
     rng = np.random.default_rng([seed, 21])
     cues = cue_sequence(kind, lat, rng, n_cues)
     sphere = Sphere(dt=1 / (FRAME_HZ * SUB))
+    fx = Flux() if drive == "carrier" else None
     usr = PointerUser(pp, np.random.default_rng([seed, 22]))
     C = lat.centres
     dt = sphere.dt
@@ -129,12 +129,18 @@ def run_gust_session(kind: str, lat: Lattice, seed: int, n_cues: int = 30, ell: 
         cue_on = t_cue is not None and cur < len(cues)
         usr.step(t, dt, sphere.r[:2], sphere.v[:2], C[cues[cur]] if cue_on else np.zeros(2), cue_on, ell)
         f = np.zeros(3)
-        f[:2] = gust_force(sphere.r[:2], usr.pos, usr.vel, ell) + lat.force(sphere.r)
+        if fx is not None:
+            set_flux_drive(fx, usr.pos, usr.vel, ell)
+            fx.step(dt)
+            f[:2] = fx.force(sphere.r)[:2]
+        else:
+            f[:2] = gust_force(sphere.r[:2], usr.pos, usr.vel, ell, gain)[:2]
+        f[:2] += lat.force(sphere.r)
         sphere.step(f)
         sphere.r[2] = sphere.v[2] = 0.0
         k += 1
     obs = {kk: np.array(v) for kk, v in rows.items()}
-    labels = {"generator_version": USER_VERSION, "kind": kind, "seed": seed, "depth": lat.depth, "ell": None if not np.isfinite(ell) else ell,
+    labels = {"generator_version": USER_VERSION, "kind": kind, "seed": seed, "depth": lat.depth, "ell": None if not np.isfinite(ell) else ell, "drive": drive, "gain": gain,
               "frame_hz": FRAME_HZ, "events": events, "results": results}
     return obs, labels
 
@@ -145,10 +151,11 @@ def main() -> None:
     ap.add_argument("--kind", choices=["reach", "spell"], default="reach")
     ap.add_argument("--depth", type=float, default=0.0)
     ap.add_argument("--ell", type=float, default=float("inf"))
+    ap.add_argument("--drive", choices=["carrier", "direct"], default="carrier")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--cues", type=int, default=30)
     a = ap.parse_args()
-    obs, lab = run_gust_session(a.kind, Lattice(depth=a.depth), a.seed, a.cues, a.ell)
+    obs, lab = run_gust_session(a.kind, Lattice(depth=a.depth), a.seed, a.cues, a.ell, drive=a.drive)
     save(obs, lab, a.out / f"gust-{a.kind}-d{a.depth}-l{a.ell}-s{a.seed}")
     print(json.dumps(summarise(lab["results"])), "frames", len(obs["t"]))
 
