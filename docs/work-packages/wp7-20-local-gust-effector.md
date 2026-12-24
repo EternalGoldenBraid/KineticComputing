@@ -25,6 +25,29 @@ sphere    m r'' = G(r) − ∇U(r) − γ r'
 
 Nodes come from the existing `Selection` (a fingertip or wrist is the natural pointer). Body and sphere must share the plane coordinates, so the user can see where to move.
 
+## Model
+
+Status: implemented as a proposal, 2026-12-24 (Cairn). `src/kineticcomputing/interface/gust.py`, tests in `tests/test_gust.py`. No cue anywhere.
+
+**Decision proposed: the wave substrate stays as the carrier; the gust replaces its node injection.** `G(r) = shape(sum_n m_n K(|r - r_n|) u_n)`, with `m_n = 1/N` over the nodes used (or chosen weights, for a pointer), and `shape` the dead zone and saturation of `Flux.shape` applied to the sum. `set_flux_drive` writes `G` on the plane grid as `flux.drive` (the same on every z layer, no z component) instead of the Gaussian injection of `Flux._set_drive`; the unchanged `Flux.step` turns it into `F, P` and the sphere samples `F` as before. Why this option: it adds no state, the planar `wind_tpc.Substrate` is the same law, and the inertia and decay of the wind stay. The alternative, `gust_force`, is the instantaneous push `m r'' = G(r) - grad U - gamma r'` with no carrier; it is there for comparison, it makes the sphere follow the hand without lag or memory.
+
+**Limit.** For `ell -> infinity`, `K = 1` and `G = shape(mean u)`, the drive of the uniform substrate. Tested through the real `Flux`: a spatial `Flux` with the gust drive at `ell = 1e9` matches `Flux(substrate="uniform")` (grid equal to `p`, and `force` equal) after 2 s to 1e-9. Depth-0 wells add exactly nothing (tested, `array_equal`). One difference from the current spatial field: the old injection scales with `inject` per node and shapes each node; the gust shapes the sum, so the dead zone and saturation act on the net local push.
+
+**API.**
+
+```text
+gust(r, nodes_pos, nodes_vel, ell, weights=None, ok=None)        G at points r (..., 2)
+gust_force(r, nodes_pos, nodes_vel, ell, gain=1.0, weights=None, ok=None) -> (3,)   direct push, z = 0
+set_flux_drive(flux, nodes_pos, nodes_vel, ell, weights=None, ok=None)  hook: call after Flux.observe, before Flux.step
+NodeVelocity()(pos, ok, t) -> vel                                finite-difference node velocities
+```
+
+Positions are in the sphere's plane coordinates (cube half-sides, as `flux.nodes`), so body and sphere share the plane. A pointer is `weights` with 1 on the fingertip. `ell` is a free parameter, not tuned here.
+
+**What the predictor sees.** The planar carrier state `s = (F, P)` (`slice_state(flux)`): causal and cue free, and local where the gust acted. Open: the `WindTPC` basis is 3 x 3 .. 5 x 5 Gaussians of width 0.6, which cannot resolve a gust with `ell` below about 0.3; its forecast may need a finer basis, to look at with Vernier's synthetic user. Nothing here has been run with a person or a synthetic steering user yet, so which `ell` makes steering feasible is open.
+
+Reproduce: `uv run pytest tests/test_gust.py`.
+
 ## Questions
 
 - Which reach ℓ makes steering feasible, with a hand near the sphere and not across the screen?
