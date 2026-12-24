@@ -127,3 +127,18 @@ Hypothesis H2: imbalance between the hands, not the model, produces the felt for
 | right nodes lost singly, p = 0.3 | 0.246±0.023 | 0.266±0.050 | 0.182±0.037 | 0.127±0.024 | 0.377±0.028 |
 
 Reading: a 20 % amplitude imbalance or a 10 % chance of losing a hand for one frame already gives a net force of 4 to 20 % of the field peak; the gust is 1.2 to 2 times as sensitive as the flux. Whole-hand dropouts hurt most; node-wise losses are absorbed by coarse clusters. Likely causes of the felt force: unequal hand amplitudes and tracking dropouts. For slow motion (peak speed 0.06, near the dead zone) the flux imbalance for a 0.8 amplitude ratio grows to 0.18 against 0.09 for the gust (single run). `MultiPointerTracker(hold=...)` keeps a pointer that just lost all its nodes at its last position and velocity: with hold 0.1 s the hand-dropout net at L1 falls from 0.185±0.064 to 0.099±0.040 (p = 0.1) and from 0.384±0.073 to 0.295±0.090 (p = 0.3). Default is off. Caveat: scripted data, not real hands. The default "hand-torso" selection in the app is the right hand only, which is itself asymmetric.
+
+## Anatomical levels (2026-12-25)
+
+`coarsen_anatomical(skeleton, level, nodes=None)` returns `(labels, n)` like `coarsen` (-1 for unselected nodes; clusters without a selected node vanish), so `:coarsen anat <level>` can switch. Fixed name tables per skeleton (`mp_pose33`, `hand21`), left/right always in pairs. Cluster counts on the full body: 33, 24, 10, 6, 3, 1.
+
+| level | mp_pose33 clusters |
+| --- | --- |
+| 1 | nose; mouth; eyes L, R; ears L, R; thumb L, R; pinky+index L, R; heel+toe L, R; every other node single |
+| 2 | head (11 face nodes); torso (shoulders+hips); hand L, R (wrist+fingers); foot L, R (ankle+heel+toe); elbow L, R; knee L, R |
+| 3 | head; torso; arm L, R (elbow+hand); leg L, R (knee+foot) |
+| 4 | left side (arm+leg); right side; centre (head+torso) |
+| 5 | one pointer |
+
+hand21: 21, 11 (finger halves), 6 (five fingers, wrist), 2 (thumb | rest+wrist), 1. The hands stay separate until the top level (tested), the top equals the one-pointer result, cluster sizes of left and right are equal, and level 4 keeps head and torso as one centre cluster so that symmetric motion of the two sides cancels only at the top. Proposal: the tables are a judgement (forearm and shank are not separate clusters because the skeleton has no node between elbow and wrist, knee and ankle).
+

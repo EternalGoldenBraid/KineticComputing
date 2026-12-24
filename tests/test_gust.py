@@ -210,3 +210,29 @@ def test_hold_bridges_a_dropped_pointer():
     assert len(P) == 2 and list(tr.ids) == [0, 1] and np.allclose(U[1], [0.3, 0])  # held u of the lost pointer
     P, U = tr(pos + [0.09, 0], None, np.array([True, True, False]), 0.4)
     assert len(P) == 1
+
+
+def test_anatomical_levels_symmetric_hands_separate_top_single_and_selection():
+    from kineticcomputing.interface.gust import anatomical_top_level, coarsen_anatomical, mirror_of
+    from kineticcomputing.interface.graph import HAND21
+
+    sk, sg = MP_POSE33, mirror_of(MP_POSE33)
+    top = anatomical_top_level(sk)
+    counts = []
+    for lv in range(top + 2):
+        lab, n = coarsen_anatomical(sk, lv)
+        counts.append(n)
+        assert (lab >= 0).all() and lab.max() == n - 1
+        for j in range(n):
+            assert len({lab[sg[i]] for i in np.flatnonzero(lab == j)}) == 1  # mirror images
+        lw, rw = sk.idx("left_wrist", "right_wrist")
+        assert (lab[lw] != lab[rw]) == (lv < top)
+    assert counts == [33, 24, 10, 6, 3, 1, 1]
+    lab, n = coarsen_anatomical(sk, top)
+    assert n == 1 and len(set(lab)) == 1
+    P, ids = pointers(np.random.default_rng(0).normal(size=(33, 3)), None, None, lab)
+    assert np.allclose(P[0], pointer(np.random.default_rng(0).normal(size=(33, 3)))[:2])
+    sel = list(sk.idx("right_wrist", "right_pinky", "right_shoulder", "left_shoulder"))
+    lab, n = coarsen_anatomical(sk, 2, sel)
+    assert n == 2 and (lab[sel] >= 0).all() and (np.delete(lab, sel) == -1).all()
+    assert [coarsen_anatomical(HAND21, lv)[1] for lv in range(5)] == [21, 11, 6, 2, 1]

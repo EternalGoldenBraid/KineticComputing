@@ -220,6 +220,71 @@ def top_level(graph, nodes=None, rounds: int = 1, mirror="auto") -> int:
     return lv
 
 
+def _sided(fmt: str, *names: str) -> list[list[str]]:
+    return [[f"{side}_{n}" for n in names] for side in ("left", "right")] if fmt == "sided" else [list(names)]
+
+
+def _pose_levels() -> list[list[list[str]]]:
+    """Fixed anatomical clusters of mp_pose33, per level 1.. (nodes not listed stay single). Left/right come in pairs,
+    so the clusters are mirror images; head and torso are one mirror-invariant cluster each from level 2."""
+    S = lambda *n: _sided("sided", *n)  # noqa: E731
+    face = [["nose"], ["mouth_left", "mouth_right"], *S("eye_inner", "eye", "eye_outer"), *S("ear")]
+    head = ["nose", "mouth_left", "mouth_right", *(f"{s}_{n}" for s in ("left", "right") for n in ("eye_inner", "eye", "eye_outer", "ear"))]
+    torso = ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
+    l1 = [*face, *S("thumb"), *S("pinky", "index"), *S("heel", "foot_index")]
+    l2 = [head, torso, *S("wrist", "thumb", "pinky", "index"), *S("ankle", "heel", "foot_index")]
+    l3 = [head, torso, *S("elbow", "wrist", "thumb", "pinky", "index"), *S("knee", "ankle", "heel", "foot_index")]
+    l4 = [head + torso, *[sum(g, []) for g in zip(S("elbow", "wrist", "thumb", "pinky", "index"), S("knee", "ankle", "heel", "foot_index"))]]
+    return [l1, l2, l3, l4]
+
+
+def _hand_levels() -> list[list[list[str]]]:
+    fingers = ("thumb", "index", "middle", "ring", "pinky")
+    joints = lambda f: (("cmc", "mcp", "ip", "tip") if f == "thumb" else ("mcp", "pip", "dip", "tip"))  # noqa: E731
+    l1 = [g for f in fingers for g in ([f"{f}_{j}" for j in joints(f)[:2]], [f"{f}_{j}" for j in joints(f)[2:]])]
+    l2 = [[f"{f}_{j}" for j in joints(f)] for f in fingers]
+    l3 = [l2[0], [n for g in l2[1:] for n in g] + ["wrist"]]
+    return [l1, l2, l3]
+
+
+ANATOMICAL = {"mp_pose33": _pose_levels, "hand21": _hand_levels}
+
+
+def anatomical_top_level(skeleton) -> int:
+    """The level at which `coarsen_anatomical` gives a single pointer (one above the last table level)."""
+    return len(ANATOMICAL[skeleton.name]()) + 1
+
+
+def coarsen_anatomical(skeleton, level: int = 0, nodes=None):
+    """Fixed anatomical clusters; returns (labels, n_clusters) like `coarsen` (-1 for unselected nodes, clusters without a
+    selected node vanish, cluster index by lowest node id). mp_pose33, each side with its mirror image:
+    level 0 every node; 1 face parts (nose, mouth, eyes, ears), thumb, pinky+index, foot (heel+toe); 2 hand (wrist and
+    fingers), foot (ankle+foot), head, torso (shoulders+hips), elbow, knee; 3 arm (elbow+hand), leg (knee+foot), head,
+    torso; 4 left side (arm+leg), right side, centre (head+torso); 5 one pointer. The hands stay separate until the top.
+    hand21: 1 finger halves, 2 five fingers, 3 thumb | rest+wrist, 4 one pointer. Levels beyond the top stay at the top."""
+    table = ANATOMICAL[skeleton.name]()
+    top = len(table) + 1
+    sel = set(range(skeleton.n) if nodes is None else (int(i) for i in nodes))
+    labels = np.full(skeleton.n, -1, int)
+    if level >= top:
+        groups = [sorted(sel)]
+    else:
+        groups = [[i] for i in sorted(sel)]
+        if level >= 1:
+            assigned = {}
+            for g in table[min(level, len(table)) - 1]:
+                ids = [skeleton.names.index(n) for n in g]
+                for i in ids:
+                    assigned[i] = ids[0]
+            by = {}
+            for i in sorted(sel):
+                by.setdefault(assigned.get(i, i), []).append(i)
+            groups = list(by.values())
+    for j, g in enumerate(sorted(g for g in groups if g)):
+        labels[g] = j
+    return labels, len([g for g in groups if g])
+
+
 def pointers(nodes_pos, weights, ok, labels):
     """Pointers of the clusters in `labels`: (P (J, 2), ids), the weighted mean positions (weights default to 1, `ok`
     masks) of the clusters that have weight, and their cluster indices. nodes_pos is (N, 2 or 3), indexed like labels."""
