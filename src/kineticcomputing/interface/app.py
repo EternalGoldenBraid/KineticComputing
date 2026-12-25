@@ -75,7 +75,7 @@ def new_trial(rng, sphere, cells):
 
 
 HUD_H, LEGEND_H = 128, 28  # text strip above and one quiet key line below the scene, so neither overlaps the cube
-LEGEND = "? keys   Space reset   R cue   P pause   C recal   B reach box   Tab panel   : cmd"
+LEGEND = "? keys   Space reset   R cue   P pause   C recal   B reach   Tab panel   : cmd"
 
 
 def scene_rect(pg, size, dev):
@@ -345,6 +345,7 @@ def run(args):
             "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off",
             "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
     cmap = CameraMap(mirror=not args.no_mirror, mode=view["mapping"])
+    plane_extent = cmap.extent
     view["cmap"] = cmap
     rcal = ReachCal()
     from . import hexgrid
@@ -651,6 +652,7 @@ def run(args):
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 st_now = slots_of(inp, sel.sel)
                 cmap.mirror = st_now.mirror
+                cmap.extent = plane_extent
                 cmap.aspect = float(getattr(inp, "aspect", None) or getattr(getattr(inp, "map", None), "aspect", None) or cmap.aspect)
                 pos = cmap.plane(st_now.img) if cmap.mode == "absolute" and st_now.img.any() else None
                 if view["pointer"]:  # local gust: one pointer per cluster of the coarsened graph drives the carrier instead of the node injection
@@ -733,6 +735,8 @@ def run(args):
         size = screen.get_size()
         rect = scene_rect(pg, size, dev)
         cam = PlaneCamera(rect.size)
+        plane_extent = (rect.w / cam.unit, rect.h / cam.unit)
+        cmap.extent = plane_extent
         mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
         backdrop = None
         absolute = cmap.mode == "absolute" and hasattr(inp, "map") and has_map
