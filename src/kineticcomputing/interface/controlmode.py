@@ -52,11 +52,12 @@ class Flux:
         n = float(np.linalg.norm(v))
         return v / n * np.clip((n - self.rest_deadband) / (self.v_full - self.rest_deadband), 0.0, 1.0) if n > 1e-9 else np.zeros(3)
 
-    def observe(self, X, m, t: float, mirror: bool = False, min_vis: float = 0.5, full: float = 1.0, started=()) -> None:
+    def observe(self, X, m, t: float, mirror: bool = False, min_vis: float = 0.5, full: float = 1.0, started=(), pos=None) -> None:
         """One frame of the slot state: X (S, N, 3) normalised nodes, m (S, N) presence in [0, 1], at time t.
 
         An empty slot is m = 0, so one person is one filled slot and nobody in view is all zeros. Slots in `started` begin
-        a new identity this frame: their velocity history and filter state are dropped.
+        a new identity this frame: their velocity history and filter state are dropped. `pos` (S, N, 2), when given, are the
+        nodes' absolute plane positions (from viewmap.CameraMap); velocities and the drive still come from X.
         """
         X, m = np.asarray(X, float), np.asarray(m, float)
         ok = m >= min_vis
@@ -82,13 +83,15 @@ class Flux:
             v = vi[both].mean(axis=0) if both.any() else np.zeros(3)
             self.v_mean = self.vel_filter(v, t)
             self.node_filter.restart(np.flatnonzero(fresh), vi)
-            self._set_drive(X, self.node_filter(vi, t), both, mirror, full)
+            self._set_drive(X, self.node_filter(vi, t), both, mirror, full, pos)
         self._prev, self._t, self._ok, self.nodes_ok, self._t_ok = X.copy(), t, ok, ok, t
 
-    def _set_drive(self, X, vi, counts, mirror, full) -> None:
+    def _set_drive(self, X, vi, counts, mirror, full, pos=None) -> None:
         """Each counted node injects momentum at its cube position along its own velocity, with a Gaussian kernel."""
-        pos = X * np.array([-1.0 if mirror else 1.0, 1.0, 1.0]) * (self.reach / max(full, 1e-6))
-        self.nodes = np.clip(pos, -1.0, 1.0)
+        cube = X * np.array([-1.0 if mirror else 1.0, 1.0, 1.0]) * (self.reach / max(full, 1e-6))
+        if pos is not None:
+            cube = np.concatenate([np.asarray(pos, float)[..., :2], cube[..., 2:]], axis=-1)
+        self.nodes = np.clip(cube, -1.0, 1.0)
         flat, vflat, cflat = self.nodes.reshape(-1, 3), vi.reshape(-1, 3), counts.reshape(-1)
         shaped = np.array([self.shape(v) for v in vflat]) * cflat[:, None]
         act = np.linalg.norm(shaped, axis=1) > 0
@@ -164,9 +167,9 @@ class Flux:
     def force(self, r) -> np.ndarray:
         return self.sample(r)
 
-    def tick(self, st, dt: float) -> None:
+    def tick(self, st, dt: float, pos=None) -> None:
         """Per simulation step: observe a new frame of slot state `st` (detected by its frame counter), then step."""
         if st.n_seen != self._seen:
             self._seen = st.n_seen
-            self.observe(st.X, st.m, st.t, st.mirror, full=st.full, started=st.take_started())
+            self.observe(st.X, st.m, st.t, st.mirror, full=st.full, started=st.take_started(), pos=pos)
         self.step(dt)

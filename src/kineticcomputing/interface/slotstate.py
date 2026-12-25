@@ -65,6 +65,8 @@ def slots_of(inp, selection=None) -> SlotState:
     if m.pose is not None:
         vis = (getattr(inp, "graph", None) or (None, None))[1]
         st.X = m.pose[None]
+        xy = (getattr(inp, "graph", None) or (None, None))[0]
+        st.img = np.zeros((1, len(m.pose), 2)) if xy is None or len(xy) != len(m.pose) else np.asarray(xy, float)[None]
         st.m = (np.ones((1, len(m.pose))) if vis is None or len(vis) != len(m.pose) else np.asarray(vis, float)[None])
         st.norms = [m.normalise_fn]
         if selection is not None and st.X.shape[1] == len(selection.mask()):

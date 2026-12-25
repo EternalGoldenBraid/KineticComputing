@@ -21,7 +21,7 @@ HELP = [
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set push_gain 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help push_gain", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
-                      (":predict on|off|coast|both", "predicted motion (amber) and coast reference (key O)"), (":cells on|off|coast|predict|both", "shade cells by p(stop cell)"), (":wells DEPTH [W]", "lattice wells; 0 = readout only"), (":coarsen off|N|top|anat N|edge N", "pointer mode: one local gust per cluster of the coarsened graph (anatomical levels for the body and hand); off = global flux"), (":learn on|off|freeze|reset", "the predictor's online learning"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
+                      (":predict on|off|coast|both", "predicted motion (amber) and coast reference (key O)"), (":cells on|off|coast|predict|both", "shade cells by p(stop cell)"), (":wells DEPTH [W]", "lattice wells; 0 = readout only"), (":mapping absolute|relative", "camera image to plane: position decides, or relative to calibration"), (":reach_box X Y SCALE|reset", "the plane box: offset and zoom (key B: calibrate by hand extremes)"), (":coarsen off|N|top|anat N|edge N", "pointer mode: one local gust per cluster of the coarsened graph (anatomical levels for the body and hand); off = global flux"), (":learn on|off|freeze|reset", "the predictor's online learning"), (":theta save|load|list NAME", "versioned parameter sets, data/theta/"), (":mode", "show the input mode"), (":q", "quit"), ("Esc / Enter", "cancel / run"),
                       ("?", "this help (any key closes)"), ("Esc", "quit")]),
 ]
 
@@ -48,6 +48,10 @@ PARAM_DOC = {
     "trials": ("switch", "cue trials: a translucent target appears, steer the sphere onto it and hold; each trial is logged to data/trials/ (node positions only); the cue exerts no force"),
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "cells": ("choice", "view only: shade each hexagon by the probability that the sphere stops there; coast = if you let go (sage), predict = the predictor's guess (amber inner cell); outlines mark the likeliest cell"),
+    "mapping": ("mode", "camera image to plane: absolute = where the hand is in the image is where the pointer is in the plane (default for live input); relative = from the wrist at calibration. The skeleton, pointers, force and the camera backdrop all use the same map"),
+    "reach_scale": ("zoom", "absolute mapping: 1 = the image width spans the plane box; above 1 a smaller hand motion reaches further. B sets it by holding the hand at the 4 extremes"),
+    "reach_x": ("plane", "absolute mapping: plane offset of the image centre, right (mirrored view: the image moves with it)"),
+    "reach_y": ("plane", "absolute mapping: plane offset of the image centre, up"),
     "coarsen": ("level", "pointer mode: off = the global flux; 0 = every node its own pointer; pose: 1 parts, 2 hands/feet, 3 limbs, 4 sides, 5 or top = one pointer (hand: 1 finger halves, 2 fingers, 3 thumb|rest, 4 one); graphs without anatomical levels merge nearest neighbours. :coarsen edge N forces nearest-neighbour matching. Each pointer is a marker with a soft disc (dev constant), tinted like the rings in the graph view"),
     "depth": ("0 to 3, 0 = off", "well depth of the cell lattice: 0 = readout only, the physics is unchanged; above 0 each cell centre attracts the sphere, so it tends to settle in a cell"),
     "w": ("0.02 to 0.3 half-sides", "well width of the lattice: small = narrow wells at the centres, large = wide, smooth basins"),
@@ -140,6 +144,12 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
         P += [Param("select", lambda: sel.name, sel.choose, choices=tuple(sel.names), when=has),
               Param("group", lambda: sel.group, lambda v: setattr(sel, "group", v), choices=sel.groups, when=has),
               Param("use_group", lambda: sel.has(sel.group), lambda v: sel.toggle(on=bool(v)), when=has)]
+    if (cm := state.get("cmap")) is not None and mapper is not None:
+        live = lambda: cm.mode == "absolute"
+        P += [Param("mapping", lambda: state["mapping"], lambda v: on_view("mapping", v), choices=("absolute", "relative")),
+              Param("reach_scale", lambda: cm.scale, lambda v: setattr(cm, "scale", min(max(v, 0.3), 3.0)), 0.05, 0.3, 3.0, when=live),
+              Param("reach_x", lambda: cm.x, lambda v: setattr(cm, "x", min(max(v, -1.0), 1.0)), 0.05, -1.0, 1.0, when=live),
+              Param("reach_y", lambda: cm.y, lambda v: setattr(cm, "y", min(max(v, -1.0), 1.0)), 0.05, -1.0, 1.0, when=live)]
     if loop is not None:
         P += [Param("trials", lambda: loop.enabled, lambda v: on_view("trials", bool(v))),
               Param("hold_time", lambda: loop.hold, lambda v: setattr(loop, "hold", max(v, 0.05)), 0.1, 0.05, 3.0)]

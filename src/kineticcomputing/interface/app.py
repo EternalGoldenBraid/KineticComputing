@@ -24,6 +24,7 @@ from .physics import Field, Sphere, Trial, UniformField, WellField
 
 from . import theme as T
 from .profile import Profiler
+from .viewmap import MODES, CameraMap, ReachCal, backdrop as map_backdrop, synthetic_frame
 from .theme import BG, DIM, TEXT as FG
 
 C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.BERRY, T.GOLD, T.SAGE, T.LILAC
@@ -74,7 +75,7 @@ def new_trial(rng, sphere, cells):
 
 
 HUD_H, LEGEND_H = 128, 28  # text strip above and one quiet key line below the scene, so neither overlaps the cube
-LEGEND = "? all keys   Space reset   R cue   P pause   C recal   K calibrate   Tab panel   : command   Esc quit"
+LEGEND = "? keys   Space reset   R cue   P pause   C recal   B reach box   Tab panel   : cmd"
 
 
 def scene_rect(pg, size, dev):
@@ -138,8 +139,8 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
     rect = rect or surf.get_rect()
     surf.fill(BG)
     scene = surf.subsurface(rect)
-    if backdrop is not None:
-        scene.blit(backdrop, (0, 0))
+    if backdrop is not None:  # a surface fills the scene; (surface, top-left) is the camera image placed by the plane mapping
+        scene.blit(*backdrop) if isinstance(backdrop, tuple) else scene.blit(backdrop, (0, 0))
     _plane_scene(pg, scene, cam, sphere, trial, force, trail, viz, loop, plane, inp)
     if extra is not None:
         extra(scene)
@@ -215,6 +216,15 @@ PREDICT_EVERY = 6  # frames between predictor rollouts (display and p(cell) refr
 POINTER_ELL = 0.4  # dev constant: the size of the gust around each pointer (cube half-sides)
 COARSEN_CHOICES = ("off", "0", "1", "2", "3", "4", "5", "top")
 LEVEL_NAMES = {"mp_pose33": ("nodes", "parts", "hands/feet", "limbs", "sides", "one"), "hand21": ("nodes", "finger halves", "fingers", "thumb|rest", "one")}
+
+
+def hand_xy(st):
+    """Mean image position of the nodes in view in the first occupied slot, or None (what reach calibration records)."""
+    s = st.first
+    if s is None or not st.img.any():
+        return None
+    ok = st.m[s] >= 0.5
+    return st.img[s][ok].mean(axis=0) if ok.any() else None
 
 
 def parse_coarsen(v: str):
@@ -332,7 +342,11 @@ def run(args):
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
             "predict": args.predict, "learn": "on", "cells": args.cells,
-            "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off"}
+            "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off",
+            "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
+    cmap = CameraMap(mirror=not args.no_mirror, mode=view["mapping"])
+    view["cmap"] = cmap
+    rcal = ReachCal()
     from . import hexgrid
 
     cells = hexgrid.Cells(args.cell_labels, depth=args.well_depth)
@@ -417,6 +431,9 @@ def run(args):
             view["pointer"] = value != "off"
             view["reach"] = POINTER_ELL if view["pointer"] else 0.0
             gstate["key"] = None
+        if key == "mapping":
+            cmap.mode = value
+            fb.say("toast", f"mapping {value}: " + ("position in the image decides where the pointer is" if value == "absolute" else "relative to the wrist at calibration (rest origin)"), sphere.t, C_NEUTRAL, dur=3.0)
         if key == "trials":
             trials_on(value)
         if key == "slots":
@@ -445,6 +462,18 @@ def run(args):
         elif name == "calibrate":
             calib.start(sphere.t)
             fb.say("toast", "calibrating: stay still", sphere.t, C_NEUTRAL, dur=3.0)
+        elif name == "reachcal":
+            if not hasattr(inp, "map"):
+                fb.say("toast", "reach calibration needs a body or hand input", sphere.t, C_BAD)
+            elif not rcal.active:
+                set_view("mapping", "absolute")
+                rcal.start()
+            else:
+                xy = hand_xy(slots_of(inp, sel.sel))
+                if xy is None:
+                    fb.say("toast", "no hand in view: hold it in view, then press B", sphere.t, C_BAD)
+                elif rcal.record(xy, cmap):
+                    fb.say("toast", f"reach box set: scale {cmap.scale:.2f}, centre {cmap.x:+.2f} {cmap.y:+.2f}", sphere.t, C_OK, dur=4.0)
         elif name == "pause":
             paused = not paused
             fb.say("toast", "paused" if paused else "resumed", sphere.t, dur=1.5)
@@ -502,6 +531,24 @@ def run(args):
         view["cells"] = "both" if a[0] == "on" else a[0]
         return f"cells {view['cells']}"
 
+    def cmd_mapping(a):
+        if not a or a[0] not in MODES:
+            return f"usage: mapping absolute|relative   (now {view['mapping']})"
+        set_view("mapping", a[0])
+        return f"mapping {a[0]}"
+
+    def cmd_reach_box(a):
+        try:
+            if a and a[0] == "reset":
+                cmap.scale, cmap.x, cmap.y = 1.0, 0.0, 0.0
+            elif len(a) == 3:
+                cmap.x, cmap.y, cmap.scale = float(a[0]), float(a[1]), min(max(float(a[2]), 0.3), 3.0)
+            elif a:
+                raise ValueError
+        except ValueError:
+            return "usage: reach_box X Y SCALE | reset   (plane offset of the image centre, zoom; B = calibrate by holding the hand at the extremes)"
+        return f"reach box: centre {cmap.x:+.2f} {cmap.y:+.2f}, scale {cmap.scale:.2f}, mapping {view['mapping']}"
+
     def cmd_coarsen(a):
         v = "".join(a).replace("anat", "anat:").replace("edge", "edge:").replace("::", ":")
         try:
@@ -546,9 +593,9 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, mapping=cmd_mapping, reach_box=cmd_reach_box)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict"}
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal"}
     if args.trials:
         trials_on(True)
     prof = Profiler(keep_all=args.profile)
@@ -603,11 +650,14 @@ def run(args):
             if has_map:
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 st_now = slots_of(inp, sel.sel)
+                cmap.mirror = st_now.mirror
+                cmap.aspect = float(getattr(inp, "aspect", None) or getattr(getattr(inp, "map", None), "aspect", None) or cmap.aspect)
+                pos = cmap.plane(st_now.img) if cmap.mode == "absolute" and st_now.img.any() else None
                 if view["pointer"]:  # local gust: one pointer per cluster of the coarsened graph drives the carrier instead of the node injection
                     if st_now.n_seen != fx._seen:
                         fx._seen = st_now.n_seen
                         with prof("flux"):
-                            fx.observe(st_now.X, st_now.m, st_now.t, st_now.mirror, full=st_now.full, started=st_now.take_started())
+                            fx.observe(st_now.X, st_now.m, st_now.t, st_now.mirror, full=st_now.full, started=st_now.take_started(), pos=pos)
                         t_g = time.perf_counter()
                         if fx.nodes is not None:
                             S, N = fx.nodes.shape[:2]
@@ -628,7 +678,7 @@ def run(args):
                 else:
                     gstate["p"] = None
                     with prof("flux"):
-                        fx.tick(st_now, sphere.dt)
+                        fx.tick(st_now, sphere.dt, pos=pos)
                 if calib.active and (done := calib.feed(sphere.t, slots_of(inp, sel.sel), fx)) is not None:
                     fb.say("toast", done.summary(), sphere.t, C_OK, dur=10.0)
                     if not args.headless:
@@ -685,10 +735,20 @@ def run(args):
         cam = PlaneCamera(rect.size)
         mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
         backdrop = None
-        if use_ov:
+        absolute = cmap.mode == "absolute" and hasattr(inp, "map") and has_map
+        if use_ov and absolute:
+            if frame is None:  # no camera: a synthetic image with a ring where the first node in view is
+                xy = hand_xy(slots_of(inp, sel.sel))
+                frame = synthetic_frame((320, 240), None if xy is None else xy)
+            backdrop = map_backdrop(pg, cmap, cam, frame)
+        elif use_ov:
             backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else (backdrop_cache.get(rect.size) or backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size)))
-        extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None, gstate["labels"][0] if view["pointer"] and gstate["labels"] else None), draw_flux(pg, scene, inp, fx, font))) \
+        gm = (cmap, cam) if absolute else (None, None)
+        org = None
+        if absolute and fx.nodes is not None and fx.nodes_ok is not None and fx.nodes_ok.any():
+            org = cam.project([*fx.nodes[fx.nodes_ok][:, :2].mean(axis=0), 0.0])[0]
+        extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None, gstate["labels"][0] if view["pointer"] and gstate["labels"] else None, *gm), draw_flux(pg, scene, inp, fx, font, org))) \
             if view["graph"] and use_ov and hasattr(inp, "map") else None
         if nodes is not None:
             dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
@@ -741,6 +801,8 @@ def run(args):
             else:
                 draw_banner(pg, screen, fonts, rect, f"RECORDING  {rem:.1f} s", "hold still: velocity noise is measured, nothing is saved but numbers", C_OK,
                             progress=1.0 - rem / calib.seconds)
+        elif rcal.active:
+            draw_banner(pg, screen, fonts, rect, f"REACH {len(rcal.pts) + 1}/4: {rcal.step}", f"hold your hand at your comfortable {rcal.step.lower()} extreme, then press B (Esc cancels)", C_NEUTRAL)
         elif state == "lost":
             draw_banner(pg, screen, fonts, rect, "TRACKING LOST", "step into view; force decays to zero", C_BAD)
         elif (res := fb.get("result", sphere.t)) is not None:
@@ -809,6 +871,7 @@ def main(argv=None):
     ap.add_argument("--jitter", type=float, default=0.0, help="--people-demo: Gaussian detector noise in metres on every node (0.002 is a steady webcam); for calibration demos")
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
+    ap.add_argument("--mapping", choices=MODES, default=None, help="camera image to plane: absolute = the position in the image decides (default for live inputs), relative = from the wrist at calibration")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-backdrop view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
     ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live / --face-live: device index or a name substring (e.g. rgb, ir, integrated)")
