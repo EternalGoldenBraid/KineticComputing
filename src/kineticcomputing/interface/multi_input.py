@@ -126,6 +126,7 @@ class MultiLiveInput(MultiInput):
             aspect = 4 / 3
         else:
             import cv2
+            cv2.setNumThreads(1)  # OpenCV's pool spin-waits across cores for ~1 ms of work
 
             from .hand import MediaPipeHand
 

@@ -33,6 +33,7 @@ GAIN = 6.0  # force magnitude for full key deflection
 def backdrop_surface(pg, img_bgr, size, mirror=False, dim=0.55):
     """Camera image as a dimmed pygame surface scaled to the window."""
     import cv2
+    cv2.setNumThreads(1)  # OpenCV's pool spin-waits across cores for ~1 ms of work
 
     img = cv2.resize(img_bgr, size)
     if mirror:

@@ -47,6 +47,7 @@ class HandLiveInput(HandInput):
 
     def __init__(self, mirror: bool = True, camera: int = 0):
         import cv2
+        cv2.setNumThreads(1)  # OpenCV's pool spin-waits across cores for ~1 ms of work
 
         from .hand import MediaPipeHand
 
