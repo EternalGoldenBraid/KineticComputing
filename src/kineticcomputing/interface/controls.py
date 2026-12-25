@@ -17,7 +17,7 @@ HELP = [
     ("Sphere", [("arrows", "x / y force"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue (skips the trial in trial mode)"), ("P", "pause"), ("T", "cue trials on / off"), ("N", "skip trial")]),
     ("View", [("V", "camera backdrop on / off"), ("G", "graph view (skeleton)"),
-              ("D", "dev panel on / off"), ("F / F11", "fullscreen with the clean view (canvas only); again to return"), ("H", "hide / show the HUD, legends and panel"), ("Esc", "leave fullscreen, then quit"), ("C", "recalibrate: hold the hand at rest")]),
+              ("D", "dev panel on / off"), ("F / F11", "fullscreen with the clean view (canvas only); again to return"), ("[ / ]", "hold: clutch (left-fist stand-in) / brake (right-fist stand-in)"), ("H", "hide / show the HUD, legends and panel"), ("Esc", "leave fullscreen, then quit"), ("C", "recalibrate: hold the hand at rest")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set push_gain 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help push_gain", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
@@ -48,8 +48,12 @@ PARAM_DOC = {
     "trials": ("switch", "cue trials: a translucent target appears, steer the sphere onto it and hold; each trial is logged to data/trials/ (node positions only); the cue exerts no force"),
     "hold_time": ("s", "how long the sphere must stay within the cue radius to count as reached"),
     "cells": ("choice", "view only: shade each hexagon by the probability that the sphere stops there; coast = if you let go (sage), predict = the predictor's guess (amber inner cell); outlines mark the likeliest cell"),
+    "clutch_fade_s": ("s", "left fist (or hold [): the pointer force fades to 0 over this time and the sphere coasts; opening the fist fades it back"),
+    "brake_damping": ("1/s", "right fist (or hold ]): extra damping on the sphere while held, on top of the damping row"),
+    "fist_on": ("curl 0 to 1", "a hand counts as a fist once its finger curl stays above this; above fist_off"),
+    "fist_off": ("curl 0 to 1", "a fist is released once the curl stays below this; below fist_on"),
     "mapping": ("mode", "camera image to plane: absolute = where the hand is in the image is where the pointer is in the plane (default for live input); relative = from the wrist at calibration. The skeleton, pointers, force and the camera backdrop all use the same map"),
-    "reach_scale": ("zoom", "absolute mapping: 1 = the image width spans the plane box; above 1 a smaller hand motion reaches further. B sets it by holding the hand at the 4 extremes"),
+    "reach_scale": ("zoom", "absolute mapping: 1 = the whole image spans the plane box; above 1 a smaller hand motion reaches further. B sets it by holding the hand at the 4 extremes"),
     "reach_x": ("plane", "absolute mapping: plane offset of the image centre, right (mirrored view: the image moves with it)"),
     "reach_y": ("plane", "absolute mapping: plane offset of the image centre, up"),
     "coarsen": ("level", "pointer mode: off = the global flux; 0 = every node its own pointer; pose: 1 parts, 2 hands/feet, 3 limbs, 4 sides, 5 or top = one pointer (hand: 1 finger halves, 2 fingers, 3 thumb|rest, 4 one); graphs without anatomical levels merge nearest neighbours. :coarsen edge N forces nearest-neighbour matching. Each pointer is a marker with a soft disc (dev constant), tinted like the rings in the graph view"),
@@ -144,6 +148,21 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
         P += [Param("select", lambda: sel.name, sel.choose, choices=tuple(sel.names), when=has),
               Param("group", lambda: sel.group, lambda v: setattr(sel, "group", v), choices=sel.groups, when=has),
               Param("use_group", lambda: sel.has(sel.group), lambda v: sel.toggle(on=bool(v)), when=has)]
+    if (cb := state.get("cb")) is not None and (ft := state.get("fist")) is not None:
+        hs = list(ft.hands.values())  # thresholds live on the per-hand Fist objects
+
+        def set_on(v):
+            for f in hs:
+                f.on = max(v, f.off + 0.05)
+
+        def set_off(v):
+            for f in hs:
+                f.off = min(v, f.on - 0.05)
+
+        P += [Param("clutch_fade_s", lambda: cb.clutch.fade, lambda v: setattr(cb.clutch, "fade", max(v, 0.0)), 0.02, 0.0, 1.0),
+              Param("brake_damping", lambda: cb.gamma_brake, lambda v: setattr(cb, "gamma_brake", max(v, 0.0)), 0.5, 0.0, 20.0),
+              Param("fist_on", lambda: hs[0].on, set_on, 0.05, 0.2, 1.0),
+              Param("fist_off", lambda: hs[0].off, set_off, 0.05, 0.0, 0.9)]
     if (cm := state.get("cmap")) is not None and mapper is not None:
         live = lambda: cm.mode == "absolute"
         P += [Param("mapping", lambda: state["mapping"], lambda v: on_view("mapping", v), choices=("absolute", "relative")),

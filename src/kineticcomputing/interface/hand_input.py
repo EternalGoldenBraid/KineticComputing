@@ -10,6 +10,7 @@ import time
 
 import numpy as np
 
+from .fist import FistState, FistTracker, curl, person_hand
 from .graph import HandNormaliser
 from .hand import HandFrame
 from .pose_control import PoseToForce
@@ -18,7 +19,9 @@ WRIST = 0
 
 
 class HandInput:
-    def __init__(self, mirror: bool = True, aspect: float = 4 / 3):
+    def __init__(self, mirror: bool = True, aspect: float = 4 / 3, fist: FistTracker | None = None):
+        self.fist = fist or FistTracker(mirrored=False)  # the detector gets the unflipped camera image
+        self.fist_state, self.curls = FistState(), (0.0, 0.0)  # (left, right) curl of the person's own hands
         self.normaliser = HandNormaliser(aspect=aspect)
         self.map = PoseToForce(wrist=WRIST, normalise_fn=self.normaliser, mirror=mirror)
         self.f, self.latency_ms, self.frame, self.wrist_px = np.zeros(3), 0.0, None, None
@@ -29,6 +32,21 @@ class HandInput:
         self.f, self.latency_ms, self.frame = f, hf.latency_ms, img
         self.wrist_px = None if hf.img is None else tuple(hf.img[WRIST])
         self.graph = (None, None) if hf.img is None else (hf.img, hf.vis)
+
+    def push_hands(self, hfs, t: float, img=None):
+        """Every hand seen this frame (WP7.21): the fists drive clutch and brake; the pointer is the open hand (best score first)."""
+        seen = [h for h in hfs if h.lm is not None]
+        self.fist_state = self.fist.update(t, [(h.raw_handedness, h.lm) for h in seen])
+        c = {"Left": 0.0, "Right": 0.0}
+        for h in seen:
+            side = person_hand(h.raw_handedness, self.fist.mirrored)
+            if side:
+                c[side] = max(c[side], curl(h.lm))
+        self.curls = (c["Left"], c["Right"])
+        closed = {"Left": self.fist_state.left, "Right": self.fist_state.right}
+        open_ = [h for h in seen if not closed.get(person_hand(h.raw_handedness, self.fist.mirrored), False)]
+        pool = open_ or seen
+        self.push(max(pool, key=lambda h: h.score) if pool else HandFrame(t, None, None), img)
 
     def sample(self, sphere, trial, t):
         return self.f.copy()
@@ -45,7 +63,7 @@ class HandInput:
 class HandLiveInput(HandInput):
     """Webcam thread keeps the newest force; sampling never blocks the viewer."""
 
-    def __init__(self, mirror: bool = True, camera: int = 0):
+    def __init__(self, mirror: bool = True, camera: int = 0, fist: FistTracker | None = None):
         import cv2
         cv2.setNumThreads(1)  # OpenCV's pool spin-waits across cores for ~1 ms of work
 
@@ -55,8 +73,8 @@ class HandLiveInput(HandInput):
         if not self._cap.isOpened():
             raise SystemExit(f"cannot open camera {camera}")
         w, h = self._cap.get(cv2.CAP_PROP_FRAME_WIDTH), self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
-        super().__init__(mirror, aspect=w / h if w and h else 4 / 3)
-        self._det, self._stop, self._lock = MediaPipeHand(), False, threading.Lock()
+        super().__init__(mirror, aspect=w / h if w and h else 4 / 3, fist=fist)
+        self._det, self._stop, self._lock = MediaPipeHand(num_hands=2), False, threading.Lock()
         self._t0 = time.perf_counter()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -66,9 +84,10 @@ class HandLiveInput(HandInput):
             ok, img = self._cap.read()
             if not ok:
                 break
-            hf = self._det.detect(img, time.perf_counter() - self._t0)
+            t = time.perf_counter() - self._t0
+            hfs = self._det.detect_all(img, t)
             with self._lock:
-                self.push(hf, img)
+                self.push_hands(hfs, t, img)
 
     def sample(self, sphere, trial, t):
         with self._lock:

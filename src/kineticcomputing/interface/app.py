@@ -24,6 +24,7 @@ from .physics import Field, Sphere, Trial, UniformField, WellField
 
 from . import theme as T
 from .profile import Profiler
+from .fist import ClutchBrake, FistState, FistTracker
 from .viewmap import MODES, CameraMap, ReachCal, backdrop as map_backdrop, synthetic_frame
 from .theme import BG, DIM, TEXT as FG
 
@@ -223,6 +224,23 @@ COARSEN_CHOICES = ("off", "0", "1", "2", "3", "4", "5", "top")
 LEVEL_NAMES = {"mp_pose33": ("nodes", "parts", "hands/feet", "limbs", "sides", "one"), "hand21": ("nodes", "finger halves", "fingers", "thumb|rest", "one")}
 
 
+def draw_fist_flags(pg, surf, font, rect, clutch: bool, brake: bool, tiny: bool) -> None:
+    """Two quiet indicators at the canvas's top-right: lit while the clutch (left fist, `[`) or brake (right fist, `]`) is active.
+    The normal view shows both, dim when idle; the clean view only the lit ones, small."""
+    x = rect.right - 8
+    for name, on, col in (("brake", brake, T.ACCENT), ("clutch", clutch, T.CLAY)):
+        if tiny and not on:
+            continue
+        img = font.render(name, True, T.BG if on else T.FAINT)
+        r = img.get_rect(topright=(x, rect.y + 6)).inflate(12, 2)
+        if on:
+            pg.draw.rect(surf, col, r, border_radius=6)
+        else:
+            pg.draw.rect(surf, T.FAINT, r, 1, border_radius=6)
+        surf.blit(img, img.get_rect(center=r.center))
+        x = r.left - 12
+
+
 def hand_xy(st):
     """Mean image position of the nodes in view in the first occupied slot, or None (what reach calibration records)."""
     s = st.first
@@ -287,7 +305,7 @@ def cell_fields(cells, cellp, loop, sphere, model=None, reach=None, pointer=None
     return out
 
 
-def _make_input(args, pg, reach=None):
+def _make_input(args, pg, reach=None, fist_tracker=None):
     from .pose_control import AvatarInput, LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
     from .pose import read_log
 
@@ -310,7 +328,7 @@ def _make_input(args, pg, reach=None):
     if args.hand_live:
         from .hand_input import HandLiveInput
 
-        return HandLiveInput(mirror=not args.no_mirror, camera=args.camera), "HAND (webcam, MediaPipe hand)"
+        return HandLiveInput(mirror=not args.no_mirror, camera=args.camera, fist=fist_tracker), "HAND (webcam, MediaPipe hand)"
     if args.pose_live:
         return LivePoseInput(mapper, camera=args.camera), "POSE (webcam)"
     if args.pose_replay:
@@ -345,11 +363,15 @@ def run(args):
     screen = disp.canvas
     font = pg.font.SysFont("dejavusans", 16)
     fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
+    fist_tracker = FistTracker(mirrored=False)  # the hand detector sees the unflipped camera image; the panel edits its thresholds
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
             "predict": args.predict, "learn": "on", "cells": args.cells,
             "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off",
-            "clean": args.clean,
+            "clean": args.clean, "cb": None, "fist": None,
             "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
+    cb = ClutchBrake()
+    view["cb"], view["fist"] = cb, fist_tracker
+    held = {"clutch": False, "brake": False}  # keyboard stand-ins: hold [ = left fist (clutch), ] = right fist (brake)
     cmap = CameraMap(mirror=not args.no_mirror, mode=view["mapping"])
     view["cmap"] = cmap
     rcal = ReachCal()
@@ -374,7 +396,7 @@ def run(args):
             return None if fx.nodes is None or not bool(fx.nodes_ok.reshape(len(fx.nodes), -1)[0, R_WRIST]) else fx.nodes[0, R_WRIST, :2].copy()
 
         reach = ReachScript(loop, sphere, hand)  # the synthetic user reaches for each cue, so the loop runs without a camera
-    inp, name = _make_input(args, pg, reach)
+    inp, name = _make_input(args, pg, reach, fist_tracker)
     view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"), has_slots=hasattr(inp, "set_capacity"), slots=args.slots)
     fx = Flux()
     from .calibrate import Calibration
@@ -635,6 +657,8 @@ def run(args):
                 disp.toggle_fullscreen()
                 screen = disp.canvas
                 set_view("clean", disp.fullscreen)
+            if e.type in (pg.KEYDOWN, pg.KEYUP) and e.key in (pg.K_LEFTBRACKET, pg.K_RIGHTBRACKET):
+                held["clutch" if e.key == pg.K_LEFTBRACKET else "brake"] = e.type == pg.KEYDOWN
             if e.type == pg.KEYDOWN and e.key == pg.K_h:
                 set_view("clean", not view["clean"])
             if e.type == pg.KEYDOWN and e.key == pg.K_d and hasattr(inp, "map"):
@@ -643,6 +667,10 @@ def run(args):
                 set_view("overlay", not view["overlay"])
             if e.type == pg.KEYDOWN and e.key in keymap:
                 act(keymap[e.key])
+        for part in filter(None, args.hold.split(",")):
+            who, _, span = part.partition(":")
+            lo, _, hi = span.partition("-")
+            held[who] = float(lo) <= sphere.t < float(hi)
         for tap in script.due(sphere.t) if script else ():
             act(tap)
         if args.headless:
@@ -716,6 +744,11 @@ def run(args):
                 with prof("flux"):
                     fx.felt = fx.force(sphere.r)
                 u = fx.felt.copy()  # the wrist mapper's own force is not used: flux is the force model
+                src = getattr(inp, "fist_state", None) or FistState()
+                fist_now = FistState(src.left or held["clutch"], src.right or held["brake"])
+                pg_, bg_ = cb.step(sphere.dt, fist_now)
+                if pg_ != 1.0 or bg_ != 0.0:  # clutch fades the pointer force to 0, brake adds damping; (1, 0) leaves u untouched
+                    u = cb.force(np.zeros(3), sphere.v, u, pg_, bg_)
             f = u + field.force(sphere.r, sphere.t)
             f = f + cells.force(sphere.r)  # the sphere lives on the plane z = 0: no z force, cell wells in x, y (zero at depth 0)
             f[2] = 0.0
@@ -741,7 +774,7 @@ def run(args):
                     X, m = (st.X[k], st.m[k]) if st.X.size else (None, None)
                 theta = {k: getattr(fx, k) for k in TRIAL_THETA}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
-                                        {"select": sel.name, "tracking": "lost" if state == "lost" else "ok", "detected": raw != "lost", "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
+                                        {"select": sel.name, "tracking": "lost" if state == "lost" else "ok", "detected": raw != "lost", "clutch": round(1.0 - cb.clutch.gain, 3), "brake": round(cb.brake.gain, 3), "curl": [round(c, 3) for c in getattr(inp, "curls", (0.0, 0.0))], "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
                                         cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"], view["coarsen"], None if gstate["labels"] is None else gstate["labels"][2]))))
             prof.add("log", time.perf_counter() - t_l)
         if not paused:
@@ -840,6 +873,7 @@ def run(args):
             slots_ = [(bar_t, k) for k in range(bar_t.h // lh_bar)] + [(bar_b, k) for k in range(bar_b.h // lh_bar)]
             for line, (bar, k) in zip([x for x in lines if x], slots_):
                 screen.blit(font.render(T.fit(font, line, bar.w - 24), True, T.DIM), (bar.x + 12, bar.y + 2 + k * lh_bar))
+        draw_fist_flags(pg, screen, font, rect, cb.clutch.gain < 1.0, cb.brake.gain > 0.0, clean)
         if calib.active:
             rem = calib.remaining(sphere.t)
             if calib.phase == "countdown":
@@ -920,6 +954,7 @@ def main(argv=None):
     ap.add_argument("--jitter", type=float, default=0.0, help="--people-demo: Gaussian detector noise in metres on every node (0.002 is a steady webcam); for calibration demos")
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
+    ap.add_argument("--hold", default="", metavar="SPEC", help="scripted key holds for headless runs: clutch:1.0-2.0,brake:3.0-4.0 (the [ and ] stand-ins for the left and right fist)")
     ap.add_argument("--clean", action="store_true", help="start with only the canvas visible (no HUD, legends or panel; H toggles, F fullscreen)")
     ap.add_argument("--mapping", choices=MODES, default=None, help="camera image to plane: absolute = the position in the image decides (default for live inputs), relative = from the wrist at calibration")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-backdrop view (V toggles); the image is the plane z = 0")
