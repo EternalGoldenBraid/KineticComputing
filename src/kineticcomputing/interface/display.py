@@ -38,13 +38,16 @@ class Display:
         if size != self.canvas.get_size():
             self.canvas = self.pg.Surface(size)
 
+    def toggle_fullscreen(self, on=None) -> None:
+        self.fullscreen = (not self.fullscreen) if on is None else bool(on)
+        self._set_mode(self.windowed)
+        self._resized()
+
     def handle(self, e) -> bool:
         """True when the event was a window event that changed the canvas (callers refresh their size)."""
         pg = self.pg
         if e.type == pg.KEYDOWN and e.key == pg.K_F11:
-            self.fullscreen = not self.fullscreen
-            self._set_mode(self.windowed)
-            self._resized()
+            self.toggle_fullscreen()
             return True
         if e.type == pg.VIDEORESIZE and not self.fullscreen:
             w, h = max(e.w, MIN_WINDOW[0]), max(e.h, MIN_WINDOW[1])

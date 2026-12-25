@@ -134,16 +134,18 @@ def draw_pill(pg, surf, font, x, y, title, colour):
 
 
 def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mode, status="", backdrop=None,
-         rect=None, title_font=None, extra=None, viz=None, loop=None, plane=None, inp=None):
+         rect=None, title_font=None, extra=None, viz=None, loop=None, plane=None, inp=None, clean=False, notext=False):
     """Scene into `rect` (cam must be sized to it), HUD text above, key legend below. `extra(scene)` draws on top of the scene."""
     rect = rect or surf.get_rect()
     surf.fill(BG)
     scene = surf.subsurface(rect)
     if backdrop is not None:  # a surface fills the scene; (surface, top-left) is the camera image placed by the plane mapping
         scene.blit(*backdrop) if isinstance(backdrop, tuple) else scene.blit(backdrop, (0, 0))
-    _plane_scene(pg, scene, cam, sphere, trial, force, trail, viz, loop, plane, inp)
+    _plane_scene(pg, scene, cam, sphere, trial, force, trail, viz, loop, plane, inp, clean, notext)
     if extra is not None:
         extra(scene)
+    if clean:  # nothing but the canvas
+        return
     draw_pill(pg, surf, title_font or font, 12, 6, mode[0], mode[1])
     surf.blit(font.render(mode[2], True, FG), (12, 40))
     on = loop is not None and loop.used
@@ -170,7 +172,7 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
     surf.blit(font.render(T.fit(font, LEGEND, rect.width - 24), True, DIM), (12, surf.get_height() - LEGEND_H + 6))
 
 
-def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, inp=None):
+def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, inp=None, clean=False, notext=False):
     """The scene: the square plane z = 0, the field slice, the hexagonal cells, trail, sphere, force. No depth cues."""
     sq = [cam.project([x, y, 0])[0] for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
     pg.draw.polygon(surf, DIM, sq, 1)
@@ -188,7 +190,7 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
                         pg.draw.line(surf, C_FIELD, a, b, 2)
                         pg.draw.circle(surf, C_FIELD, b, 2)
         else:
-            draw_slice(pg, surf, cam, fn, 2, 0.0, spatial["f_ref"], spatial["n"], spatial["font"],
+            draw_slice(pg, surf, cam, fn, 2, 0.0, spatial["f_ref"], spatial["n"], spatial["font"], legend=not (clean or notext),
                        **{k: spatial[k] for k in ("efn", "e_ref", "kind") if k in spatial})
     cells, mode, p_coast, p_pred, font, gust = plane
     on = loop is not None and loop.used
@@ -200,7 +202,7 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
     if len(pts) > 1:
         pg.draw.lines(surf, T.SAGE, False, pts, 2)
     if gust is not None:
-        draw_pointer(pg, surf, cam, gust[0], gust[1], sphere.r, font, gust[2] if len(gust) > 2 else None)
+        draw_pointer(pg, surf, cam, gust[0], gust[1], sphere.r, font, gust[2] if len(gust) > 2 else None, label=not (clean or notext))
     sp, ssz, _ = cam.project(sphere.r)
     pg.draw.circle(surf, C_SPHERE, sp, max(3, int(sphere.radius * ssz)))
     if np.linalg.norm(force[:2]) > 1e-6:
@@ -209,7 +211,10 @@ def _plane_scene(pg, surf, cam, sphere, trial, force, trail, viz, loop, plane, i
         pg.draw.circle(surf, C_FORCE, tip, 4)
     slots = getattr(inp, "slots", None)
     people = list(np.flatnonzero(slots.occupied)) if slots is not None else []
-    cell_legend(pg, surf, font, mode, p_coast, p_pred, cells, None if cue_cell is None else cells.lat.label(cue_cell), people)
+    if clean:  # only the cue label stays
+        cell_legend(pg, surf, font, "off", None, None, cells, None if cue_cell is None else cells.lat.label(cue_cell), [])
+    else:
+        cell_legend(pg, surf, font, mode, p_coast, p_pred, cells, None if cue_cell is None else cells.lat.label(cue_cell), people)
 
 
 PREDICT_EVERY = 6  # frames between predictor rollouts (display and p(cell) refresh, 10 Hz at 60 fps); a rollout pair costs ~30 ms
@@ -343,6 +348,7 @@ def run(args):
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
             "predict": args.predict, "learn": "on", "cells": args.cells,
             "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off",
+            "clean": args.clean,
             "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
     cmap = CameraMap(mirror=not args.no_mirror, mode=view["mapping"])
     view["cmap"] = cmap
@@ -431,6 +437,9 @@ def run(args):
             view["pointer"] = value != "off"
             view["reach"] = POINTER_ELL if view["pointer"] else 0.0
             gstate["key"] = None
+        if key == "clean":
+            view["clean"] = bool(value)
+            return
         if key == "mapping":
             cmap.mode = value
             fb.say("toast", f"mapping {value}: " + ("position in the image decides where the pointer is" if value == "absolute" else "relative to the wrist at calibration (rest origin)"), sphere.t, C_NEUTRAL, dur=3.0)
@@ -531,6 +540,12 @@ def run(args):
         view["cells"] = "both" if a[0] == "on" else a[0]
         return f"cells {view['cells']}"
 
+    def cmd_ui(a):
+        if not a or a[0] not in ("on", "off"):
+            return f"usage: ui on|off   (now {'off' if view['clean'] else 'on'}; H toggles, F or F11 = fullscreen with the clean view)"
+        set_view("clean", a[0] == "off")
+        return f"ui {a[0]}"
+
     def cmd_mapping(a):
         if not a or a[0] not in MODES:
             return f"usage: mapping absolute|relative   (now {view['mapping']})"
@@ -593,7 +608,7 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, mapping=cmd_mapping, reach_box=cmd_reach_box)
+    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal"}
     if args.trials:
@@ -604,11 +619,24 @@ def run(args):
         for e in pg.event.get():
             if disp.handle(e):
                 screen = disp.canvas
+                if e.type == pg.KEYDOWN:  # F11
+                    set_view("clean", disp.fullscreen)
                 continue
             if panel.handle(pg, e):
                 continue
+            if e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE and disp.fullscreen:  # first Esc leaves fullscreen and the clean view
+                disp.toggle_fullscreen(False)
+                screen = disp.canvas
+                set_view("clean", False)
+                continue
             if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
                 running = False
+            if e.type == pg.KEYDOWN and e.key == pg.K_f:  # fullscreen shows only the canvas; the same key returns the full UI
+                disp.toggle_fullscreen()
+                screen = disp.canvas
+                set_view("clean", disp.fullscreen)
+            if e.type == pg.KEYDOWN and e.key == pg.K_h:
+                set_view("clean", not view["clean"])
             if e.type == pg.KEYDOWN and e.key == pg.K_d and hasattr(inp, "map"):
                 dev = not dev
             if e.type == pg.KEYDOWN and e.key == pg.K_v:
@@ -730,7 +758,9 @@ def run(args):
         frame = getattr(inp, "frame", None)
         use_ov = view["overlay"]
         size = screen.get_size()
-        rect = scene_rect(pg, size, dev)
+        clean = view["clean"]
+        area = pg.Rect(0, 0, *size) if clean else scene_rect(pg, size, dev)
+        rect = area
         absolute = cmap.mode == "absolute" and has_map
         if absolute:  # the canvas takes the image's aspect; the window is letterboxed instead
             cmap.aspect = float(getattr(inp, "aspect", None) or getattr(getattr(inp, "map", None), "aspect", None) or 4 / 3)
@@ -747,12 +777,20 @@ def run(args):
         elif use_ov:
             backdrop = backdrop_surface(pg, frame, rect.size, mir) if frame is not None else (backdrop_cache.get(rect.size) or backdrop_cache.setdefault(
                 rect.size, synthetic_backdrop(pg, rect.size)))
+        # the text that used to sit on the canvas goes into the letterbox bars above and below it when they are tall enough
+        lh_bar = font.get_linesize() + 4
+        bar_t, bar_b = pg.Rect(area.x, area.y, area.w, rect.y - area.y), pg.Rect(area.x, rect.bottom, area.w, area.bottom - rect.bottom)
+        in_bars = absolute and not clean and bar_t.h >= lh_bar and bar_b.h >= lh_bar
+        quiet = clean or in_bars
+        info = {}
         gm = (cmap, cam) if absolute else (None, None)
         org = None
         if absolute and fx.nodes is not None and fx.nodes_ok is not None and fx.nodes_ok.any():
             org = cam.project([*fx.nodes[fx.nodes_ok][:, :2].mean(axis=0), 0.0])[0]
-        extra = (lambda scene: (draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None, gstate["labels"][0] if view["pointer"] and gstate["labels"] else None, *gm), draw_flux(pg, scene, inp, fx, font, org))) \
-            if view["graph"] and use_ov and hasattr(inp, "map") else None
+        def graph_layers(scene):
+            info["graph"] = draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None, gstate["labels"][0] if view["pointer"] and gstate["labels"] else None, *gm, quiet=quiet)
+            info["flux"] = draw_flux(pg, scene, inp, fx, font, org, quiet=quiet)
+        extra = graph_layers if view["graph"] and use_ov and hasattr(inp, "map") else None
         if nodes is not None:
             dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
             extra = dots
@@ -796,7 +834,12 @@ def run(args):
         pl = (cells, view["cells"], *(cellp or (None, None)), font, (gstate["p"], view["reach"], None if gstate["tracker"] is None else gstate["tracker"].ids) if has_map and view["pointer"] else None)
         with prof("draw"):
             draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
-                 title_font, extra, viz, loop, pl, inp)
+                 title_font, extra, viz, loop, pl, inp, clean, quiet)
+        if in_bars:
+            lines = [info.get("graph"), info.get("flux")] + (["heat: energy density   arrows: F, colour |F|   slice z = 0 through the sphere"] if viz is not None and viz[1] is not None else [])
+            slots_ = [(bar_t, k) for k in range(bar_t.h // lh_bar)] + [(bar_b, k) for k in range(bar_b.h // lh_bar)]
+            for line, (bar, k) in zip([x for x in lines if x], slots_):
+                screen.blit(font.render(T.fit(font, line, bar.w - 24), True, T.DIM), (bar.x + 12, bar.y + 2 + k * lh_bar))
         if calib.active:
             rem = calib.remaining(sphere.t)
             if calib.phase == "countdown":
@@ -807,18 +850,21 @@ def run(args):
         elif rcal.active:
             draw_banner(pg, screen, fonts, rect, f"REACH {len(rcal.pts) + 1}/4: {rcal.step}", f"hold your hand at your comfortable {rcal.step.lower()} extreme, then press B (Esc cancels)", C_NEUTRAL)
         elif state == "lost":
-            draw_banner(pg, screen, fonts, rect, "TRACKING LOST", "step into view; force decays to zero", C_BAD)
-        elif (res := fb.get("result", sphere.t)) is not None:
+            if clean:  # small, at the top, not centred over the canvas
+                draw_banner(pg, screen, fonts, pg.Rect(rect.x, rect.y, rect.w, 80), "TRACKING LOST", "", C_BAD)
+            else:
+                draw_banner(pg, screen, fonts, rect, "TRACKING LOST", "step into view; force decays to zero", C_BAD)
+        elif not clean and (res := fb.get("result", sphere.t)) is not None:
             draw_banner(pg, screen, fonts, rect, res[0], "", res[1])
-        if paused:
+        if paused and not clean:
             draw_banner(pg, screen, fonts, pg.Rect(rect.x, rect.y, rect.w, rect.h // 2), "PAUSED", "P to resume", C_NEUTRAL)
         if panel.msg:
             fb.say("toast", panel.msg, sphere.t, dur=3.0)
             panel.msg = ""
-        if (toast := fb.get("toast", sphere.t)) is not None:
+        if not clean and (toast := fb.get("toast", sphere.t)) is not None:
             screen.blit(font.render(toast[0], True, toast[1]), (12, size[1] - LEGEND_H - 24))
         panel.draw_cmdline(pg, screen, font, 12, size[1] - LEGEND_H - 24)
-        if dev:
+        if dev and not clean:
             draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font, prof.stats())
         if panel.help:
             draw_help(pg, screen, fonts, screen.get_rect(), panel.params, panel.page)
@@ -874,6 +920,7 @@ def main(argv=None):
     ap.add_argument("--jitter", type=float, default=0.0, help="--people-demo: Gaussian detector noise in metres on every node (0.002 is a steady webcam); for calibration demos")
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
+    ap.add_argument("--clean", action="store_true", help="start with only the canvas visible (no HUD, legends or panel; H toggles, F fullscreen)")
     ap.add_argument("--mapping", choices=MODES, default=None, help="camera image to plane: absolute = the position in the image decides (default for live inputs), relative = from the wrist at calibration")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-backdrop view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")

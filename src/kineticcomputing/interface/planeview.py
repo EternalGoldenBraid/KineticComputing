@@ -121,7 +121,7 @@ def legend(pg, surf, font, mode, p_coast, p_pred, cells, cue=None, people=()):
         surf.blit(font.render(text, True, T.TEXT), (x + 16, y + k * lh))
 
 
-def draw_pointer(pg, surf, cam, p, ell, sphere_r, font, ids=None, mode="source"):
+def draw_pointer(pg, surf, cam, p, ell, sphere_r, font, ids=None, mode="source", label=True):
     """Pointer mode: one marker and one soft disc of radius `ell` per pointer (P is (J, 2), or a single (2,)), tinted by cluster id,
     and a line from the nearest pointer to the sphere: amber inside the reach, dim outside ("move closer"). `mode` is "source" (force
     along the pointer's velocity); "sink" (force toward the pointer) will change only the marker glyph.
@@ -149,6 +149,8 @@ def draw_pointer(pg, surf, cam, p, ell, sphere_r, font, ids=None, mode="source")
         pg.draw.circle(surf, col, c, 7)
         pg.draw.circle(surf, T.BG, c, 7, 2)
     txt = f"{len(P)} pointer{'s' if len(P) != 1 else ''}, nearest to sphere {d:.2f}" + (f" / reach {ell:g}" if ell else "") + ("" if inside else "  move closer")
+    if not label:
+        return
     img = font.render(txt, True, T.TEXT if inside else T.DIM)
     box = img.get_rect(midtop=(sp[0], sp[1] + 22))
     pg.draw.rect(surf, T.BG, box.inflate(8, 2), border_radius=3)

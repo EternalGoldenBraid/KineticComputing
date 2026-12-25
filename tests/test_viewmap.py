@@ -57,3 +57,23 @@ def test_absolute_positions_leave_the_drive_velocity_unchanged():
     base, moved = run(None), run(np.full((1, 33, 2), 0.5))
     assert np.allclose(moved.nodes[..., :2], 0.5)
     assert np.allclose(moved.nodes[..., 2], base.nodes[..., 2])
+
+
+def test_clean_view_is_only_the_canvas(tmp_path, monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    import pygame
+
+    from kineticcomputing.interface.app import main
+    from kineticcomputing.interface.theme import BG
+
+    def shot(name, *extra):
+        main(["--headless", "--preset", "avatar", "--mapping", "absolute", "--overlay", "--seconds", "1", "--shots", "0.5", "--out", str(tmp_path / name), *extra])
+        return pygame.image.load(str(next((tmp_path / name).glob("kinetic_*.png"))))
+
+    clean, normal = shot("c", "--clean"), shot("n")
+    w, h = clean.get_size()
+    edge = [clean.get_at(p)[:3] for p in ((w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2))]
+    assert all(c != tuple(BG) for c in edge)  # the canvas reaches every window edge: 4:3 canvas in a 4:3 window
+    assert normal.get_at((w // 2, 0))[:3] == tuple(BG)  # the normal layout has the HUD strip there, not the canvas
+    assert clean.get_at((w - 1, h // 2))[:3] != normal.get_at((w - 1, h // 2))[:3]  # no dev panel in the clean view

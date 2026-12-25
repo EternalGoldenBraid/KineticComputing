@@ -54,7 +54,7 @@ C_DIM = T.FAINT
 SLOT_COLOURS = T.SLOTS
 
 
-def draw_graph(pg, surf, inp, font, sel=None, labels=None, cmap=None, cam=None):
+def draw_graph(pg, surf, inp, font, sel=None, labels=None, cmap=None, cam=None, quiet=False):
     """Skeleton of every filled slot: bones in the slot colour, node dots by visibility; nodes outside `sel` (a graph.Selection) dimmed.
 
     `labels`: pointer cluster per node (slot-stacked, -1 unselected); nodes are then ringed in their cluster colour.
@@ -68,8 +68,9 @@ def draw_graph(pg, surf, inp, font, sel=None, labels=None, cmap=None, cam=None):
         people = [] if xy is None else [(0, xy, vis)]
     geo = Geometry(inp, W, H)
     if not people:
-        surf.blit(font.render("graph: no nodes (input missing)", True, T.CLAY), (10, 8))
-        return
+        if not quiet:
+            surf.blit(font.render("graph: no nodes (input missing)", True, T.CLAY), (10, 8))
+        return "graph: no nodes (input missing)"
     n = len(people[0][1])
     hand = n == HAND21.n
     edges = getattr(inp, "edges", None) or (HAND21.edges if hand else BONES)
@@ -89,11 +90,13 @@ def draw_graph(pg, surf, inp, font, sel=None, labels=None, cmap=None, cam=None):
         if slots is not None and slots.capacity > 1:
             surf.blit(font.render(f"#{s}", True, col), pts[0] + (8, -22))
     text = f"graph {getattr(inp, 'graph_name', None) or ('hand21' if hand else 'pose33')}   " + ("rings = pointer clusters" if labels is not None else "node colour = visibility") + ("   absolute map" if cmap is not None else "") + (f"   selection {sel.name}" if sel is not None else "")
-    T.backing(pg, surf, pg.Rect(4, 4, font.size(text)[0] + 14, font.get_linesize() + 6))
-    surf.blit(font.render(text, True, T.DIM), (10, 7))
+    if not quiet:  # quiet: the caller writes the returned header elsewhere (window margin, or nowhere)
+        T.backing(pg, surf, pg.Rect(4, 4, font.size(text)[0] + 14, font.get_linesize() + 6))
+        surf.blit(font.render(text, True, T.DIM), (10, 7))
+    return text
 
 
-def draw_flux(pg, surf, inp, flux, font, origin=None):
+def draw_flux(pg, surf, inp, flux, font, origin=None, quiet=False):
     """WP7.13: mean node velocity v_mean (blue-grey) and the force at the sphere (amber) as arrows from the shoulder midpoint."""
     W, H = surf.get_size()
     geo = Geometry(inp, W, H)
@@ -108,6 +111,9 @@ def draw_flux(pg, surf, inp, flux, font, origin=None):
         texts.append((name, f"{vec[0]:+.2f} {vec[1]:+.2f} {vec[2]:+.2f}", col))
     kin, pot = flux.energy_parts()
     texts.append(("energy", f"K {kin:.2f}  U {pot:.2f}", T.DIM))
+    line = "   ".join(f"{n.replace('F at sphere', 'F').replace('v_mean', 'v')} {v}" for n, v, _ in texts)
+    if quiet:
+        return line
     vx = 10 + font.size("F at sphere")[0] + 14
     T.backing(pg, surf, pg.Rect(4, y - 4, vx - 4 + max(font.size(v)[0] for _, v, _ in texts) + 10, lh * len(texts) + 6))
     for k, (name, val, col) in enumerate(texts):
