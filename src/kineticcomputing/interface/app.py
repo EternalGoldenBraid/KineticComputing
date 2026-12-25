@@ -345,7 +345,6 @@ def run(args):
             "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off",
             "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
     cmap = CameraMap(mirror=not args.no_mirror, mode=view["mapping"])
-    plane_extent = cmap.extent
     view["cmap"] = cmap
     rcal = ReachCal()
     from . import hexgrid
@@ -652,8 +651,6 @@ def run(args):
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 st_now = slots_of(inp, sel.sel)
                 cmap.mirror = st_now.mirror
-                cmap.extent = plane_extent
-                cmap.aspect = float(getattr(inp, "aspect", None) or getattr(getattr(inp, "map", None), "aspect", None) or cmap.aspect)
                 pos = cmap.plane(st_now.img) if cmap.mode == "absolute" and st_now.img.any() else None
                 if view["pointer"]:  # local gust: one pointer per cluster of the coarsened graph drives the carrier instead of the node injection
                     if st_now.n_seen != fx._seen:
@@ -734,12 +731,14 @@ def run(args):
         use_ov = view["overlay"]
         size = screen.get_size()
         rect = scene_rect(pg, size, dev)
-        cam = PlaneCamera(rect.size)
-        plane_extent = (rect.w / cam.unit, rect.h / cam.unit)
-        cmap.extent = plane_extent
+        absolute = cmap.mode == "absolute" and has_map
+        if absolute:  # the canvas takes the image's aspect; the window is letterboxed instead
+            cmap.aspect = float(getattr(inp, "aspect", None) or getattr(getattr(inp, "map", None), "aspect", None) or 4 / 3)
+            cw, ch = (rect.w, round(rect.w / cmap.aspect)) if rect.w / rect.h < cmap.aspect else (round(rect.h * cmap.aspect), rect.h)
+            rect = pg.Rect(rect.x + (rect.w - cw) // 2, rect.y + (rect.h - ch) // 2, cw, ch)
+        cam = PlaneCamera(rect.size, canvas=absolute)
         mir = inp.map.mirror if hasattr(inp, "map") else not args.no_mirror
         backdrop = None
-        absolute = cmap.mode == "absolute" and hasattr(inp, "map") and has_map
         if use_ov and absolute:
             if frame is None:  # no camera: a synthetic image with a ring where the first node in view is
                 xy = hand_xy(slots_of(inp, sel.sel))

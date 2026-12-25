@@ -3,10 +3,9 @@
 Image coordinates are the camera's own normalised (u, v), u right and v down, as the model reports them. `CameraMap.plane`
 maps them to plane coordinates (x right, y up, the cube's z = 0 slice) and applies the mirror exactly once: with mirror on,
 the plane is what a mirror would show, so a hand at the lower left of the displayed image is a node at the lower left of the plane.
-The canvas (the plane view: box and hex lattice) has plane extent `extent` = (width, height). At scale 1 the image is
-scaled to COVER the canvas (aspect preserved): the image edges along the tighter axis are the canvas edges, and the
-other axis is cropped, so the cropped strip is not mapped and not reachable. The reachable range is therefore the whole
-canvas. `scale` zooms, (`x`, `y`) shifts the image centre. `mode` is "absolute" (position in the image decides) or "relative"
+The canvas is the plane box [-1, 1]^2 drawn at the camera image's aspect (PlaneCamera(canvas=True)), so at scale 1 the
+whole image is the whole canvas: no crop, no margin, corners to corners. The plane itself is square, so the map stretches the
+image horizontally by the aspect: a hand move of equal length gives a smaller x than y step by 1/aspect. `scale` zooms, (`x`, `y`) shifts the image centre. `mode` is "absolute" (position in the image decides) or "relative"
 (the legacy rest-origin mapping owned by the normaliser; this map is then not used for the force).
 """
 
@@ -20,9 +19,8 @@ STEPS = ("LEFT", "RIGHT", "TOP", "BOTTOM")
 
 @dataclass
 class CameraMap:
-    aspect: float = 4 / 3  # image width / height
+    aspect: float = 4 / 3  # image width / height (the canvas aspect; the map itself does not use it)
     mirror: bool = True
-    extent: tuple = (2.0, 2.0)  # canvas size in plane units (set from the window each frame by the app)
     scale: float = 1.0
     x: float = 0.0
     y: float = 0.0
@@ -30,25 +28,14 @@ class CameraMap:
 
     @property
     def gain(self) -> float:
-        """Plane units per image height."""
-        return self.scale * self.cover
-
-    @property
-    def cover(self) -> float:
-        """Plane units per image height at scale 1: the image just covers the canvas."""
-        return max(self.extent[1], self.extent[0] / self.aspect)
-
-    def visible(self) -> tuple[float, float, float, float]:
-        """The part of the image on the canvas, (u0, v0, u1, v1); the rest is cropped."""
-        c = self.image(np.array([[-self.extent[0] / 2, self.extent[1] / 2], [self.extent[0] / 2, -self.extent[1] / 2]]))
-        (ua, va), (ub, vb) = c
-        return min(ua, ub), va, max(ua, ub), vb
+        """Plane units per image width or height: the image spans the box [-1, 1] on both axes at scale 1."""
+        return 2.0 * self.scale
 
     def plane(self, img) -> np.ndarray:
         """(..., 2) normalised image coordinates to (..., 2) plane coordinates."""
         img = np.asarray(img, float)
         g = self.gain
-        px = (img[..., 0] - 0.5) * self.aspect * g * (-1.0 if self.mirror else 1.0) + self.x
+        px = (img[..., 0] - 0.5) * g * (-1.0 if self.mirror else 1.0) + self.x
         py = -(img[..., 1] - 0.5) * g + self.y
         return np.stack([px, py], axis=-1)
 
@@ -56,7 +43,7 @@ class CameraMap:
         """Inverse of `plane`: plane coordinates to normalised image coordinates."""
         plane = np.asarray(plane, float)
         g = self.gain
-        u = 0.5 + (plane[..., 0] - self.x) / (g * self.aspect) * (-1.0 if self.mirror else 1.0)
+        u = 0.5 + (plane[..., 0] - self.x) / g * (-1.0 if self.mirror else 1.0)
         v = 0.5 - (plane[..., 1] - self.y) / g
         return np.stack([u, v], axis=-1)
 
@@ -70,9 +57,8 @@ class CameraMap:
         """Reach calibration: the bounding box of the image points the user held at their comfortable extremes becomes the plane box."""
         pts = np.asarray(pts, float)
         (u0, v0), (u1, v1) = pts.min(axis=0), pts.max(axis=0)
-        hx, hy = max((u1 - u0) * self.aspect / 2.0, 1e-3), max((v1 - v0) / 2.0, 1e-3)
-        g = min(self.extent[0] / 2.0 / hx, self.extent[1] / 2.0 / hy)  # the hand's bounding box fills the canvas
-        self.scale = float(np.clip(g / self.cover, 0.3, 3.0))
+        hx, hy = max((u1 - u0), 1e-3), max((v1 - v0), 1e-3)  # plane half-extent of the hand's box at scale 1
+        self.scale = float(np.clip(min(1.0 / hx, 1.0 / hy), 0.3, 3.0))  # the box fills the canvas along its binding axis
         self.x = self.y = 0.0
         c = self.plane(np.array([(u0 + u1) / 2.0, (v0 + v1) / 2.0]))
         self.x, self.y = float(-c[0]), float(-c[1])

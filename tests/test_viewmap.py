@@ -9,38 +9,31 @@ CORNERS = np.array([[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]], float)
 
 
 @pytest.mark.parametrize("mirror", [False, True])
-@pytest.mark.parametrize("extent", [(2.1, 2.4), (3.0, 1.5)])
-def test_visible_image_corners_land_on_canvas_corners(mirror, extent):
-    cm = CameraMap(aspect=4 / 3, mirror=mirror, extent=extent)
-    u0, v0, u1, v1 = cm.visible()
-    p = cm.plane(np.array([[u0, v0], [u1, v0], [u0, v1], [u1, v1], [0.5, 0.5]]))
-    ex, ey = extent[0] / 2, extent[1] / 2
-    sx = -1.0 if mirror else 1.0
-    assert np.allclose(p, [[-sx * ex, ey], [sx * ex, ey], [-sx * ex, -ey], [sx * ex, -ey], [0, 0]])
-    assert 0 <= u0 and u1 <= 1 and 0 <= v0 and v1 <= 1  # cover: the canvas lies inside the image
-    assert np.isclose(u1 - u0, 1) or np.isclose(v1 - v0, 1)  # and touches it along the tighter axis
-    assert np.allclose(cm.image(p), [[u0, v0], [u1, v0], [u0, v1], [u1, v1], [0.5, 0.5]] if not mirror else cm.image(p))
+@pytest.mark.parametrize("aspect", [4 / 3, 16 / 9])
+def test_image_corners_land_on_canvas_corners(mirror, aspect):
+    cm = CameraMap(aspect=aspect, mirror=mirror)
+    cam = PlaneCamera((round(480 * aspect), 480), canvas=True)  # a canvas of the image's aspect
+    img = np.array([[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]], float)
+    px = np.array([cam.project([*q, 0.0])[0] for q in cm.plane(img)])
+    w, h = cam.w, cam.h
+    right, left = (0, w) if mirror else (w, 0)  # the mirrored view shows the image flipped
+    assert np.allclose(px, [[left, 0], [right, 0], [left, h], [right, h], [w / 2, h / 2]])
+    assert np.allclose(cm.image(cm.plane(img)), img)
 
 
-def test_backdrop_covers_the_canvas():
-    cam = PlaneCamera((640, 720))
-    cm = CameraMap(extent=(640 / cam.unit, 720 / cam.unit))
-    x, y, w, h = cm.screen_rect(cam)
-    assert x <= 0 and y <= 0 and x + w >= 640 and y + h >= 720
-
-
-def test_skeleton_pointer_and_backdrop_share_one_position():
-    cam = PlaneCamera((640, 480))
-    cm = CameraMap(mirror=True, x=0.1, y=-0.05, scale=1.3, extent=(640 / cam.unit, 480 / cam.unit))
+@pytest.mark.parametrize("aspect", [4 / 3, 16 / 9])
+def test_skeleton_pointer_and_backdrop_coincide(aspect):
+    cam = PlaneCamera((round(480 * aspect), 480), canvas=True)
+    cm = CameraMap(aspect=aspect, mirror=True)
+    assert cm.screen_rect(cam) == (0, 0, cam.w, cam.h)  # the backdrop fills the canvas exactly
     xy = np.array([0.2, 0.7])
     node_px = cam.project([*cm.plane(xy), 0.0])[0]
-    x, y, w, h = cm.screen_rect(cam)  # the backdrop rectangle, in which the mirrored image point must sit at the same pixel
-    u = 1 - xy[0]
-    assert np.allclose([x + u * w, y + xy[1] * h], node_px, atol=1.0)
+    x, y, w, h = cm.screen_rect(cam)
+    assert np.allclose([x + (1 - xy[0]) * w, y + xy[1] * h], node_px, atol=1.0)  # mirrored backdrop pixel of the same image point
 
 
 def test_reach_calibration_maps_extremes_to_the_box():
-    cm, cal = CameraMap(mirror=False, extent=(2.0, 2.0)), ReachCal()
+    cm, cal = CameraMap(mirror=False), ReachCal()
     cal.start()
     ends = [(0.3, 0.5), (0.7, 0.5), (0.5, 0.3), (0.5, 0.8)]
     assert [cal.record(e, cm) for e in ends] == [False, False, False, True]

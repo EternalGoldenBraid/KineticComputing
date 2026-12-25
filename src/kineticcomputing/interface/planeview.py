@@ -11,15 +11,18 @@ from . import theme as T
 
 
 class PlaneCamera:
-    """Orthographic top view of the plane: x right, y up, `unit` pixels per half-side. Same API as the other cameras."""
+    """Orthographic top view of the plane: x right, y up, `unit` pixels per half-side. Same API as the other cameras.
+    `canvas=True`: the box [-1, 1]^2 fills the whole window, stretched to its aspect (px per half-side ux, uy), so a camera image of
+    that aspect maps onto it without crop or margin; `unit` (radii) is the smaller of the two."""
 
-    def __init__(self, size, unit=0.42):
+    def __init__(self, size, unit=0.42, canvas=False):
         self.w, self.h = size
-        self.unit = unit * size[1]
+        self.ux, self.uy = (size[0] / 2, size[1] / 2) if canvas else (unit * size[1],) * 2
+        self.unit = min(self.ux, self.uy)
 
     def project(self, p):
         p = np.asarray(p, float)
-        return (self.w / 2 + self.unit * p[0], self.h / 2 - self.unit * p[1]), self.unit, 1.0
+        return (self.w / 2 + self.ux * p[0], self.h / 2 - self.uy * p[1]), self.unit, 1.0
 
 
 def corners(cells, i, scale=1.0):
@@ -35,13 +38,13 @@ _LABELS = {}  # (label, colour) -> rendered text; fonts are stable within a run
 
 
 def _geometry(cam, cells):
-    key = (id(cells.lat), cam.w, cam.h, cam.unit)
+    key = (id(cells.lat), cam.w, cam.h, cam.ux, cam.uy)
     g = _GEO.get(key)
     if g is None or g[0] is not cells.lat:
         if len(_GEO) > 8:
             _GEO.clear()
         cen = np.asarray(cells.lat.centres, float)
-        g = _GEO[key] = (cells.lat, {}, np.stack([cam.w / 2 + cam.unit * cen[:, 0], cam.h / 2 - cam.unit * cen[:, 1]], axis=1))
+        g = _GEO[key] = (cells.lat, {}, np.stack([cam.w / 2 + cam.ux * cen[:, 0], cam.h / 2 - cam.uy * cen[:, 1]], axis=1))
     return g
 
 
@@ -59,7 +62,7 @@ def draw_cells(pg, surf, cam, cells, font, mode="both", p_coast=None, p_pred=Non
     def pts(i, s=1.0):
         if s not in scaled:
             c = corners(cells, slice(None), s)  # (n, 6, 2) in plane coordinates
-            scaled[s] = np.stack([cam.w / 2 + cam.unit * c[..., 0], cam.h / 2 - cam.unit * c[..., 1]], axis=-1)
+            scaled[s] = np.stack([cam.w / 2 + cam.ux * c[..., 0], cam.h / 2 - cam.uy * c[..., 1]], axis=-1)
         return scaled[s][i]
 
     layer = pg.Surface(surf.get_size(), pg.SRCALPHA)
