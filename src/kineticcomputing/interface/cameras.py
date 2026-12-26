@@ -56,15 +56,22 @@ def list_devices(paths=None, probe_fn=probe) -> list[Device]:
 
 
 def resolve(spec, devices) -> int:
-    """`--camera` value: an index, or a case-insensitive substring of a device label (IR, RGB, a name)."""
+    """`--camera` value: an index, the kind `rgb` / `ir` (the first device of that kind), or a case-insensitive substring of one device label."""
     s = str(spec).strip()
     if s.isdigit():
         return int(s)
-    hits = [d for d in devices if s.lower() in d.label.lower()]
-    if len(hits) != 1:
-        known = ", ".join(d.label for d in devices) or "none found"
-        raise SystemExit(f"--camera {s!r} matches {len(hits)} devices (known: {known})")
-    return hits[0].index
+    if s.lower() in ("rgb", "ir"):
+        hits = [d for d in devices if d.grey == (s.lower() == "ir")]
+        if hits:
+            return hits[0].index
+    else:
+        hits = [d for d in devices if s.lower() in d.label.lower()]
+        if len(hits) == 1:
+            return hits[0].index
+    known = ", ".join(d.label for d in devices) or "none found"
+    rgb, ir = next((d for d in devices if not d.grey), None), next((d for d in devices if d.grey), None)
+    eg = f" Example: --camera {rgb.index},{ir.index}" if rgb and ir else ""
+    raise SystemExit(f"--camera {s!r} matches {len(hits)} devices (known: {known}).{eg} (an index, rgb, ir, or a name matching one device)")
 
 
 def open_capture(index: int):

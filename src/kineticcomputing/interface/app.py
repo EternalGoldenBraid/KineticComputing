@@ -365,7 +365,9 @@ def _make_input(args, pg, reach=None, fist_tracker=None):
     from .pose_control import AvatarInput, LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
     from .pose import read_log
 
-    if (args.hand_live or args.pose_live or args.face_live) and not args.people_demo and not ((args.hand_live or args.pose_live) and args.slots > 1 and not args.headless):
+    # several hands on one camera is the MultiLive path; two cameras or the telemetry link need the switchable single-hand input
+    multi_slots = (args.hand_live or args.pose_live) and args.slots > 1 and not args.headless and len(getattr(args, "cameras", None) or [0]) < 2 and not args.telemetry
+    if (args.hand_live or args.pose_live or args.face_live) and not args.people_demo and not multi_slots:
         from .sources import SwitchInput
 
         devs = _devices(args)
