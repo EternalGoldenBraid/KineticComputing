@@ -74,6 +74,11 @@ def render_sync(t: dict) -> Text:
         out.append(f"           video behind audio {lat or '-'}\n", style="dim")
     else:
         out.append("sync: not run (press s, then clap three times)\n", style="dim")
+    cal = t.get("calib")
+    if cal:
+        out.append(cal["status"] + "\n", style="yellow")
+    elif t.get("calib_result"):
+        out.append(t["calib_result"] + "\n", style="green" if "DISAGREE" not in t["calib_result"] else "red")
     if t.get("mapping") not in (None, "none"):
         out.append(f"camera time offset {t.get('offset_ms', 0.0):+.1f} ms\n", style="dim")
     return out
@@ -83,7 +88,7 @@ class Sensing(App):
     TITLE = "Kinetic sensing"
     CSS = "#left { width: 56; } #cams, #fusion, #sync, #msg { border: round $primary 50%; padding: 0 1; } #msg { height: 3; } SelectionList { height: auto; max-height: 8; border: round $primary 50%; }"
     BINDINGS = [("q", "quit", "quit"), ("1", "source('hand')", "hand"), ("2", "source('pose')", "pose"), ("3", "source('face')", "face"),
-                ("minus", "blend(-0.05)", "trust -"), ("equals_sign", "blend(0.05)", "trust +"), ("f", "fusion", "fusion view"), ("c", "cmd('recal')", "recalibrate"), ("s", "cmd('sync')", "sync (clap 3x)"), ("S", "cmd('sync cancel')", "cancel sync")]
+                ("minus", "blend(-0.05)", "trust -"), ("equals_sign", "blend(0.05)", "trust +"), ("f", "fusion", "fusion view"), ("c", "cmd('recal')", "recalibrate"), ("s", "cmd('sync')", "sync (clap 3x)"), ("S", "cmd('sync cancel')", "cancel sync"), ("k", "cmd('calib')", "calibration check"), ("K", "cmd('calib cancel')", "cancel calib")]
 
     def __init__(self, port: int = PORT):
         super().__init__()

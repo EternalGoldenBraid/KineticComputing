@@ -59,3 +59,8 @@ def test_panel_history_sync_key_and_stale_notice(monkeypatch):
         srv.close()
     assert "no app" in msg
     assert cmds == ["sync"]
+
+
+def test_calib_state_shown():
+    assert "calibration 2/7" in str(tui.render_sync({**TELE, "calib": {"status": "calibration 2/7: hold LEFT"}}))
+    assert "DISAGREE" in str(tui.render_sync({**TELE, "calib_result": "calibration done: DISAGREE, median 9 px"}))

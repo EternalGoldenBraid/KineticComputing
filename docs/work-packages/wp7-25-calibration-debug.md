@@ -42,3 +42,12 @@ A debug view that makes calibration and matching visible, with the cameras place
 - Degenerate cases are flagged, not hidden: little parallax (near pure rotation), nearly planar points (3D singular-value ratio and the conditioning of the 8-point system), too few matches, high reprojection error, unstable rotation across the bootstrap, and no bootstrap with a single frame.
 
 Caveat: the essential matrix is fitted to the same points it is tested on, so a small reprojection error shows self-consistency, not truth. The bootstrap spread and the degeneracy flags carry the honesty. Verified on synthetic scenes only (known pose recovered to about 1.5 deg rotation and 4 deg baseline direction at 0.5 px noise); no real two-camera data yet. The thresholds (3 px, 2 deg parallax, 3e-3 conditioning) are initial guesses. Intrinsics from a FOV guess bias the result; a checkerboard or self-calibration is the next refinement.
+
+## Status (Vernier, 2026-12-26)
+
+**Built, synthetic-checked only (measured nothing on real hands yet):**
+- `interface/calib_check.py`: the 2D check that can be trusted today. A map IR to RGB is fitted on the five calibration holds with all 21 nodes, and the held-out still and move pairs give the per-node residual in RGB pixels, next to the palm length and the own jitter of each camera. Verdict "agree" is a **hypothesis** threshold: median residual at most 10 % of the palm length. Blind spots: a planar map cannot follow depth changes between the views (parallax), and both cameras run the same landmark model, so shared errors are invisible.
+- `interface/calibrun.py`: `CalibRun`, a guided paired recording for the app (the `:calib` command and key `k` in `kinetic-tui`, same pattern as `:sync`). The app feeds landmarks only; the run walks the `fuse_bench` protocol, shows the prompt and countdown, and reports the verdict.
+- Offline: `uv run python -m kineticcomputing.interface.calib_check data/hand/fuse1.jsonl`.
+
+**Open:** the app wiring of `:calib` (Moss: `app.py`, `sources.py`); the standalone view (`kinetic-calib`) waits for Cairn's `camgeom.py`.
