@@ -466,3 +466,23 @@ def test_mode_command_switches_view_live_and_flags_parse(tmp_path):
 
     main(["--headless", "--preset", "avatar", "--cmd-at", "0.2=mode canvas;0.6=mode plane;1.0=mode sphere", "--seconds", "1.4", "--out", str(tmp_path)])
     main(["--headless", "--preset", "avatar", "--mode", "canvas", "--seconds", "0.5", "--out", str(tmp_path)])
+
+
+def test_tui_flag_from_menu_and_spawn_command(monkeypatch):
+    import subprocess
+
+    from kineticcomputing.interface import telemetry
+    from kineticcomputing.interface.launcher import Menu
+
+    m = Menu(cams=[], preview=object())
+    assert "--tui" not in m.argv()
+    m.tui = True
+    assert m.argv()[-1] == "--tui"
+
+    seen = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: seen.append(cmd))
+    monkeypatch.setenv("TMUX", "x")
+    monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n)
+    pytest.importorskip("textual")
+    assert "tmux" in telemetry.spawn_panel(7123)
+    assert seen[0][:3] == ["tmux", "split-window", "-h"] and "--port 7123" in seen[0][-1]

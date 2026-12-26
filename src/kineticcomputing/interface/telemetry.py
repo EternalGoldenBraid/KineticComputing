@@ -110,3 +110,25 @@ class TelemetryClient:
 
     def close(self):
         self.sock.close()
+
+
+def spawn_panel(port: int) -> str:
+    """Open the sensing panel (kinetic-tui) attached to PORT: a tmux split inside tmux, else a terminal window. Returns a status line."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    cmd = [sys.executable, "-m", "kineticcomputing.interface.tui", "--port", str(port)]
+    try:
+        import textual  # noqa: F401
+    except ImportError:
+        return "sensing panel needs textual: uv run --group tui kinetic ... (or start kinetic-tui yourself)"
+    if os.environ.get("TMUX") and shutil.which("tmux"):
+        subprocess.Popen(["tmux", "split-window", "-h", "-d", " ".join(cmd)])
+        return "sensing panel opened in a tmux split"
+    for term, flag in (("kitty", []), ("gnome-terminal", ["--"]), ("xterm", ["-e"]), ("x-terminal-emulator", ["-e"])):
+        if shutil.which(term):
+            subprocess.Popen([term, *flag, *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"sensing panel opened in {term}"
+    return f"no terminal found: run  uv run --group tui kinetic-tui --port {port}"

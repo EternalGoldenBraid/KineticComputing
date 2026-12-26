@@ -93,7 +93,7 @@ class Menu:
 
     def __init__(self, cams=None, preview=None):
         self.names, self.sel, self.done, self.quit = list(PRESETS), 0, False, False
-        self.mode, self.picked = "sphere", []  # picked: device indices ticked with Space (at most two); empty = the highlighted one
+        self.mode, self.picked, self.tui = "sphere", [], False  # picked: device indices ticked with Space (at most two); empty = the highlighted one
         self.cams = cams_mod.list_devices() if cams is None else list(cams)
         self.pos = 0
         self.preview = preview or cams_mod.Preview()
@@ -109,7 +109,7 @@ class Menu:
 
     def argv(self) -> list[str]:
         """The command line this menu stands for: preset, camera(s), view mode."""
-        return ["--preset", self.choice, "--camera", self.camera_spec, *MODES[self.mode][0]]
+        return ["--preset", self.choice, "--camera", self.camera_spec, *MODES[self.mode][0], *(["--tui"] if self.tui else [])]
 
     @property
     def uses_camera(self) -> bool:
@@ -130,6 +130,8 @@ class Menu:
         elif e.key == pg.K_m or ch == "m":
             names = list(MODES)
             self.mode = names[(names.index(self.mode) + 1) % len(names)]
+        elif e.key == pg.K_t or ch == "t":
+            self.tui = not self.tui
         elif e.key == pg.K_SPACE and self.cams:
             i = self.camera
             self.picked = [x for x in self.picked if x != i] if i in self.picked else (self.picked + [i])[-2:]
@@ -194,7 +196,7 @@ class Menu:
         if not self.cams:
             surf.blit(font.render("no capture device found", True, T.CLAY), (xn, cy + 30))
         self._draw_preview(pg, surf, font, box)
-        surf.blit(font.render(T.fit(font, "j k  source   m  mode   h l  camera   Space  tick   Enter  start   Esc  quit    flags still override", W - 2 * x0), True, T.DIM), (x0, H - 36))
+        surf.blit(font.render(T.fit(font, "j k  source   m  mode   t  panel " + ("on" if self.tui else "off") + "   h l  camera   Space  tick   Enter  start   Esc  quit    flags still override", W - 2 * x0), True, T.DIM), (x0, H - 36))
 
     def _draw_preview(self, pg, surf, font, box) -> None:
         pg.draw.rect(surf, T.PANEL, box)

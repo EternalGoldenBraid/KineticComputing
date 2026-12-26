@@ -455,6 +455,10 @@ def run(args):
 
         tele = TelemetryServer(args.telemetry)
         print(f"telemetry on 127.0.0.1:{tele.port}  (kinetic-tui --port {tele.port})")
+        if args.tui and not args.headless:
+            from .telemetry import spawn_panel
+
+            print(spawn_panel(tele.port))
     cmds_at = sorted((float(t_), c_.strip()) for t_, _, c_ in (x.partition("=") for x in args.cmd_at.split(";") if x.strip()))
     from . import hexgrid
 
@@ -1216,6 +1220,7 @@ def main(argv=None):
     ap.add_argument("--source", choices=("hand", "pose", "face"), default=None, help="live input source (same as --hand-live / --pose-live / --face-live; switchable live with :source or the panel row)")
     ap.add_argument("--canvas", action="store_true", help="same as --mode canvas. WP7.22: the screen is a viewport onto a large synthetic canvas of hex cells (words, letters); hand motion pans, rotates and zooms it with inertia; :gesture rec|stop|play|list|match; keys , . rotate and - = zoom")
     ap.add_argument("--telemetry", type=int, nargs="?", const=7077, default=0, metavar="PORT", help="publish numbers-only telemetry on localhost (default port 7077) for the separate sensing panel: uv run --group tui kinetic-tui")
+    ap.add_argument("--tui", action="store_true", help="also open the sensing panel (implies --telemetry): a tmux split when inside tmux, else a new terminal window")
     ap.add_argument("--cmd-at", default="", metavar="SPEC", help="panel commands at sim times for headless runs: '1.0=source pose;2.5=blend 0.3'")
     ap.add_argument("--clean", action="store_true", help="start with only the canvas visible (no HUD, legends or panel; H toggles, F fullscreen)")
     ap.add_argument("--mapping", choices=MODES, default=None, help="camera image to plane: absolute = the position in the image decides (default for live inputs), relative = from the wrist at calibration")
@@ -1249,6 +1254,8 @@ def main(argv=None):
     if pre:
         ap.set_defaults(**launcher.PRESETS[pre][0])
     args = ap.parse_args(argv)
+    if args.tui and not args.telemetry:
+        args.telemetry = 7077
     from . import cameras
 
     specs = [x for x in str(args.camera).split(",") if x.strip()]
