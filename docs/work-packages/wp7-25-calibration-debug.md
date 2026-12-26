@@ -51,3 +51,7 @@ Caveat: the essential matrix is fitted to the same points it is tested on, so a 
 - Offline: `uv run python -m kineticcomputing.interface.calib_check data/hand/fuse1.jsonl`.
 
 **Open:** the app wiring of `:calib` (Moss: `app.py`, `sources.py`); the standalone view (`kinetic-calib`) waits for Cairn's `camgeom.py`.
+
+## Camera selection as the calibration view (Nicklas, 2026-12-26)
+
+Key `C` in the start menu opens camera selection, which is the camera view itself: a scene where the N detected cameras start uniformly distributed (on a square or on a sphere, a switchable layout) with no calibration. Toggling a camera on starts online calibration for it, so its frustum moves from the placeholder to its estimated pose as matches accumulate, and the verdict and uncertainty are shown per camera. Calibration is for any number of cameras (0..N), against a reference camera, not only pairs. Proposal, not implemented.
