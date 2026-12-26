@@ -31,3 +31,14 @@ A debug view that makes calibration and matching visible, with the cameras place
 - Intrinsics: guess, checkerboard, or estimate from motion.
 - Whether the extrinsics feed `fuse_joint` in place of the 2D mapping.
 - Scale: from bone length or world landmarks.
+
+## Geometry model (Cairn, 2026-12-26)
+
+`interface/camgeom.py`, tests in `tests/test_camgeom.py`. Pure numpy, numbers only. Camera 1 is the world frame, `x2 = R X + t`.
+
+- `intrinsics(w, h, hfov_deg=60, f=None)` gives K from a field-of-view guess (principal point at the centre, square pixels).
+- `calibrate(K1, K2, frames, scale=((i, j, length_m), ...))` takes `frames = [(pts1_px, pts2_px, ok|None)]`, the same node index in both cameras. It runs RANSAC 8-point on normalised points, resolves the four-fold ambiguity by cheirality, triangulates by DLT, and optionally fixes scale from node pairs of known length (hand bones). Without `scale`, `|t| = 1`.
+- Returns `Calibration` with `pose1`, `pose2` (`CameraPose(R, t, K)`, `.project`, `.centre`), `points` (3D), median reprojection error per camera in px and normalised, the median epipolar (Sampson) distance, `per_node_px`, `rotation_sd_deg` and `direction_sd_deg` (bootstrap over frames), `verdict` (`agree` / `disagree`) and `reasons`.
+- Degenerate cases are flagged, not hidden: little parallax (near pure rotation), nearly planar points (3D singular-value ratio and the conditioning of the 8-point system), too few matches, high reprojection error, unstable rotation across the bootstrap, and no bootstrap with a single frame.
+
+Caveat: the essential matrix is fitted to the same points it is tested on, so a small reprojection error shows self-consistency, not truth. The bootstrap spread and the degeneracy flags carry the honesty. Verified on synthetic scenes only (known pose recovered to about 1.5 deg rotation and 4 deg baseline direction at 0.5 px noise); no real two-camera data yet. The thresholds (3 px, 2 deg parallax, 3e-3 conditioning) are initial guesses. Intrinsics from a FOV guess bias the result; a checkerboard or self-calibration is the next refinement.
