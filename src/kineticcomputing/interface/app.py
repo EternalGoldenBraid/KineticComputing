@@ -308,9 +308,71 @@ def cell_fields(cells, cellp, loop, sphere, model=None, reach=None, pointer=None
     return out
 
 
+def _devices(args):
+    from . import cameras
+    from .sources import Cam
+
+    if args.headless:
+        return [Cam(0, "synthetic", False), Cam(1, "synthetic", True)]
+    devs = [Cam(d.index, d.name, d.grey) for d in cameras.list_devices()]
+    for i in getattr(args, "cameras", None) or [args.camera]:
+        if all(d.index != i for d in devs):
+            devs.append(Cam(i))
+    return devs
+
+
+def _build_live(args, pg, fist_tracker):
+    """`build(source, cams, w) -> (input, title)` for SwitchInput: hand, pose or face, from the chosen cameras (synthetic when headless)."""
+    from .pose_control import AvatarInput, LivePoseInput, PoseToForce
+
+    mirror = not args.no_mirror
+
+    def build(source, cams, w):
+        if args.headless:
+            if source == "hand":
+                from .hand_input import HandDemoInput
+
+                return HandDemoInput(mirror), "HAND (synthetic, headless)"
+            if source == "face":
+                from .face_input import FaceDemoInput
+
+                return FaceDemoInput(mirror=mirror), "FACE (synthetic, headless)"
+            from .devpanel import Script
+
+            return AvatarInput(pg, PoseToForce(mirror=mirror), script=Script(args.avatar_script) if args.avatar_script else None), "POSE (synthetic avatar, headless)"
+        if source == "hand":
+            from .sources import CameraWorker, MultiCamHandInput
+
+            t0, workers = time.perf_counter(), []
+            try:
+                for c in cams:
+                    workers.append(CameraWorker(c, t0))
+            except BaseException:
+                for wk in workers:
+                    wk.close()
+                raise
+            return MultiCamHandInput(workers, mirror, workers[0].aspect, fist_tracker, w), f"HAND ({'+'.join(c.tag for c in cams)}, MediaPipe hand)"
+        if source == "face":
+            from .face_input import FaceLiveInput
+
+            return FaceLiveInput(mirror=mirror, camera=cams[0].index), "FACE (webcam, MediaPipe face)"
+        return LivePoseInput(PoseToForce(mirror=mirror), camera=cams[0].index), "POSE (webcam)"
+
+    return build
+
+
 def _make_input(args, pg, reach=None, fist_tracker=None):
     from .pose_control import AvatarInput, LivePoseInput, PoseToForce, ReplayPoseInput, scripted_motion
     from .pose import read_log
+
+    if (args.hand_live or args.pose_live or args.face_live) and not args.people_demo and not ((args.hand_live or args.pose_live) and args.slots > 1 and not args.headless):
+        from .sources import SwitchInput
+
+        devs = _devices(args)
+        want = getattr(args, "cameras", None) or [args.camera]
+        cams = [next(d for d in devs if d.index == i) for i in want][:2]
+        source = "hand" if args.hand_live else "face" if args.face_live else "pose"
+        return SwitchInput(_build_live(args, pg, fist_tracker), devs, source, cams, args.blend), "live"
 
     mapper = PoseToForce(mirror=not args.no_mirror)
     if args.people_demo:
@@ -384,6 +446,7 @@ def run(args):
         view["cvm"] = cvm
     view["cmap"] = cmap
     rcal = ReachCal()
+    cmds_at = sorted((float(t_), c_.strip()) for t_, _, c_ in (x.partition("=") for x in args.cmd_at.split(";") if x.strip()))
     from . import hexgrid
 
     cells = hexgrid.Cells(args.cell_labels, depth=args.well_depth)
@@ -645,6 +708,58 @@ def run(args):
         return cvm.command(a, sphere.t)
 
     actions.update(gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
+    from .sources import SOURCES, SwitchInput, label as cams_label, subsets
+
+    def rebuild_panel():
+        panel.params = build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop)
+        panel.sel = 0
+
+    def do_switch(source=None, cams=None):
+        """Change source and/or cameras live: swap the input, drop the per-input state, rebuild the panel."""
+        nonlocal script
+        err = inp.switch(source, cams)
+        args.hand_live, args.pose_live, args.face_live = (inp.source == "hand", inp.source == "pose", inp.source == "face")
+        fx.nodes = fx.nodes_ok = fx._prev = fx._ok = fx._t = None
+        fx._seen, fx._t_ok = -1, -1e9
+        fx.v_mean, fx.felt = np.zeros(3), np.zeros(3)
+        gstate.update(p=None, u=np.zeros(2), key=None, labels=None, tracker=None, sk=None)
+        view.update(mouth=False, has_mouth=hasattr(inp, "mouth_open"), has_slots=hasattr(inp, "set_capacity"), has_select=inp.source == "pose")
+        script = getattr(inp, "script", None)
+        rebuild_panel()
+        fb.say("toast", err or f"{inp.source} from {cams_label(inp.cams)}", sphere.t, C_BAD if err else C_OK, dur=3.0)
+        return err or f"{inp.source} from {cams_label(inp.cams)}"
+
+    def cmd_source(a):
+        if not isinstance(inp, SwitchInput):
+            return "source switching needs a live input (--hand-live, --pose-live or --face-live)"
+        if not a or a[0] not in SOURCES:
+            return f"usage: source {'|'.join(SOURCES)}   (now {inp.source})"
+        return do_switch(source=a[0])
+
+    def cmd_cameras(a):
+        if not isinstance(inp, SwitchInput):
+            return "camera switching needs a live input"
+        known = {d.index: d for d in inp.devices}
+        try:
+            picks = [known[int(x)] for x in " ".join(a).replace(",", " ").split()][:2]
+        except (ValueError, KeyError):
+            return "usage: cameras INDEX[,INDEX]   (known: " + ", ".join(d.tag for d in inp.devices) + f"; now {cams_label(inp.cams)})"
+        return do_switch(cams=picks) if picks else "usage: cameras INDEX[,INDEX]"
+
+    def cmd_blend(a):
+        if not isinstance(inp, SwitchInput) or not inp.two_cameras:
+            return "blend needs two cameras on the hand source"
+        try:
+            inp.set_blend(float(a[0]))
+        except (ValueError, IndexError):
+            return f"usage: blend W   (0 = first camera, 1 = second; now {inp.w:.2f})"
+        return f"camera trust {inp.w:.2f} (0 = RGB, 1 = IR)"
+
+    actions.update(source=cmd_source, cameras=cmd_cameras, blend=cmd_blend)
+    if isinstance(inp, SwitchInput):
+        opts = {label_: c for c in subsets(inp.devices) for label_ in [cams_label(c)]}
+        view["switch"] = {"source": lambda: inp.source, "sources": SOURCES, "cams": lambda: cams_label(inp.cams), "cam_choices": tuple(opts), "go": do_switch, "opts": opts,
+                          "blend": lambda: inp.w, "set_blend": lambda v: inp.set_blend(v), "two": lambda: inp.two_cameras}
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal"}
     if args.trials:
@@ -687,6 +802,10 @@ def run(args):
             who, _, span = part.partition(":")
             lo, _, hi = span.partition("-")
             held[who] = float(lo) <= sphere.t < float(hi)
+        while cmds_at and sphere.t >= cmds_at[0][0]:  # --cmd-at: panel commands at sim times, for headless runs
+            _, text = cmds_at.pop(0)
+            name_, *a_ = text.split()
+            fb.say("toast", str(actions[name_](a_)), sphere.t, dur=2.0)
         for tap in script.due(sphere.t) if script else ():
             act(tap)
         if args.headless:
@@ -994,11 +1113,13 @@ def main(argv=None):
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--hold", default="", metavar="SPEC", help="scripted key holds for headless runs: clutch:1.0-2.0,brake:3.0-4.0 (the [ and ] stand-ins for the left and right fist)")
     ap.add_argument("--canvas", action="store_true", help="WP7.22: the screen is a viewport onto a large synthetic canvas of hex cells (words, letters); hand motion pans, rotates and zooms it with inertia; :gesture rec|stop|play|list|match; keys , . rotate and - = zoom")
+    ap.add_argument("--cmd-at", default="", metavar="SPEC", help="panel commands at sim times for headless runs: '1.0=source pose;2.5=blend 0.3'")
     ap.add_argument("--clean", action="store_true", help="start with only the canvas visible (no HUD, legends or panel; H toggles, F fullscreen)")
     ap.add_argument("--mapping", choices=MODES, default=None, help="camera image to plane: absolute = the position in the image decides (default for live inputs), relative = from the wrist at calibration")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-backdrop view (V toggles); the image is the plane z = 0")
     ap.add_argument("--no-mirror", action="store_true", help="do not flip x of the pose input (default: mirrored, like a mirror view)")
-    ap.add_argument("--camera", default="0", help="camera for --pose-live / --hand-live / --face-live: device index or a name substring (e.g. rgb, ir, integrated)")
+    ap.add_argument("--camera", default="0", help="camera(s) for --pose-live / --hand-live / --face-live: device index or a name substring (e.g. rgb, ir, integrated); two separated by a comma (--camera rgb,ir) combine for the hand. The settings panel row `cameras` changes them live")
+    ap.add_argument("--blend", type=float, default=0.5, help="two cameras: weight of the second (IR) camera, 0 = first only, 1 = second only (panel row camera_blend, :blend)")
     ap.add_argument("--size", type=lambda v: [int(x) for x in v.lower().split("x")], default=[960, 720], metavar="WxH",
                     help="initial window size; the window is resizable, F11 toggles fullscreen")
     ap.add_argument("--trials", type=int, default=0, metavar="N", help="run N cue trials (a translucent target to steer the sphere onto) and log them to data/trials/ (WP7.4); 0 = off")
@@ -1027,7 +1148,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
     from . import cameras
 
-    args.camera = cameras.resolve(args.camera, [] if str(args.camera).isdigit() else cameras.list_devices())
+    specs = [x for x in str(args.camera).split(",") if x.strip()]
+    devs = [] if all(x.strip().isdigit() for x in specs) else cameras.list_devices()
+    args.cameras = [cameras.resolve(x, devs) for x in specs]
+    args.camera = args.cameras[0]
     dests = {"--no-mirror": "mirror"}
     args.explicit = {d for f, d in dests.items() if any(a == f or a.startswith(f + "=") for a in argv)}
     log, wall = run(args)

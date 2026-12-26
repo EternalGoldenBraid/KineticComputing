@@ -52,6 +52,9 @@ PARAM_DOC = {
     "brake_damping": ("1/s", "right fist (or hold ]): extra damping on the sphere while held, on top of the damping row"),
     "fist_on": ("curl 0 to 1", "a hand counts as a fist once its finger curl stays above this; above fist_off"),
     "fist_off": ("curl 0 to 1", "a fist is released once the curl stays below this; below fist_on"),
+    "source": ("choice", "what drives the flux, switched live: hand, pose (body wrists and nodes) or face; the old input is closed and the new one opened on the chosen cameras"),
+    "cameras": ("choice", "the camera or pair of cameras (RGB / IR), switched live; two cameras estimate the hand jointly (hand source only; pose and face use the first)"),
+    "camera_blend": ("trust, 0 to 1", "two cameras: how far the second (IR) camera is trusted against the first (RGB). 0.5 = equal; it scales the cameras' noise, not a blend of outputs. The HUD shows each camera's share and the calibration state"),
     "canvas_deadband": ("1/s", "canvas mode: hand speed (per transform component) below this is ignored, so jitter does not creep the canvas"),
     "canvas_gamma": ("1/s", "canvas mode: damping of the glide, and the input gain with it (steady hand speed = canvas speed); lower = a flick glides further"),
     "canvas_horizon_s": ("s", "canvas mode: how far ahead the amber ghost viewport shows the glide"),
@@ -124,6 +127,10 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
     """Parameters edited live. `mapper` is a PoseToForce (the input's pose normaliser) or None; `state` holds the viewer
     flags overlay and graph; `flux` is a controlmode.Flux."""
     P = []
+    if (sw := state.get("switch")) is not None:  # live source and camera choice (hand / pose / face; one or two cameras)
+        P += [Param("source", sw["source"], lambda v: sw["go"](source=v), choices=tuple(sw["sources"])),
+              Param("cameras", sw["cams"], lambda v: sw["go"](cams=sw["opts"][v]), choices=sw["cam_choices"]),
+              Param("camera_blend", sw["blend"], sw["set_blend"], 0.05, 0.0, 1.0, when=sw["two"])]
     if mapper is not None:
         m = mapper
         if flux is not None:

@@ -219,3 +219,92 @@ def test_canvas_headless_run_draws_and_moves(tmp_path):
 
     main(["--headless", "--preset", "avatar", "--canvas", "--avatar-script", "right:0.3-1.0", "--hold", "zoom+:0.2-0.6", "--seconds", "1.2", "--shots", "1.0", "--out", str(tmp_path)])
     assert (tmp_path / "kinetic_01.0s.png").exists()
+
+
+class _FakeWorker:
+    """A camera worker with a scripted stream: .push(img (21,2) or None) makes one new detection (or a miss)."""
+
+    def __init__(self, cam):
+        self.cam, self.fps, self._last, self.closed = cam, 30.0, (0, 0.0, []), False
+
+    def push(self, t, img):
+        from kineticcomputing.interface.hand import HandFrame
+
+        hf = [] if img is None else [HandFrame(t, np.zeros((21, 3)), np.ones(21), 0.0, img, "Right", False, 0, 0.9, "Left")]
+        self._last = (self._last[0] + 1, t, hf)
+
+    def latest(self):
+        return self._last
+
+    def close(self):
+        self.closed = True
+
+
+def _hand_img(c):
+    k = np.arange(1, 21)
+    t = np.vstack([[0.0, 0.0], np.column_stack([((k - 1) // 4 - 2) * 0.012, -((k - 1) % 4 + 1) * 0.03])])
+    return np.asarray(c) + t
+
+
+def test_two_cameras_joint_estimate_trust_dropout_and_stale(tmp_path):
+    from kineticcomputing.interface.sources import Cam, MultiCamHandInput
+
+    rgb, ir = _FakeWorker(Cam(0, "rgb", False)), _FakeWorker(Cam(2, "ir", True))
+    inp = MultiCamHandInput([ir, rgb], w=0.5, start=False)  # the order is fixed: RGB first, IR second
+    assert [w.cam.grey for w in inp.workers] == [False, True]
+    pos = lambda: inp.post.mean[0]
+    for k in range(10):  # IR sees the hand 0.05 to the right of RGB
+        t = k / 30
+        rgb.push(t, _hand_img([0.5, 0.5]))
+        ir.push(t, _hand_img([0.55, 0.5]))
+        inp.step()
+    assert inp.ok_now == [True, True] and 0.5 < pos()[0] < 0.55
+    mid = pos()[0]
+    inp.w = 0.95  # trust the IR camera
+    for k in range(10, 40):
+        t = k / 30
+        rgb.push(t, _hand_img([0.5, 0.5]))
+        ir.push(t, _hand_img([0.55, 0.5]))
+        inp.step()
+    assert pos()[0] > mid and "trust 0.95" in inp.cams_text and "share" in inp.cams_text
+    n = inp.map.n_seen
+    inp.step()  # nothing new from either camera (stale frames): no update, nothing is pushed
+    assert inp.map.n_seen == n
+    ir.push(41 / 30, None)  # the IR camera misses this frame, RGB still sees the hand: the fit uses RGB alone
+    rgb.push(41 / 30, _hand_img([0.5, 0.5]))
+    inp.step()
+    assert inp.ok_now == [True, False] and inp.post.ok.all() and "(no hand)" in inp.cams_text
+    assert inp.post.share[:, 1].sum() == 0.0
+
+
+def test_switch_input_closes_first_and_survives_a_failed_build():
+    from kineticcomputing.interface.sources import Cam, SwitchInput, subsets
+
+    devs = [Cam(0, "a", False), Cam(1, "b", True), Cam(2, "c", False)]
+    assert [tuple(c.index for c in s) for s in subsets(devs)] == [(0,), (1,), (2,), (0, 1), (0, 2), (2, 1)]
+    log = []
+
+    class Fake:
+        def __init__(self, tag):
+            self.tag, self.map = tag, object()
+
+        def close(self):
+            log.append(("close", self.tag))
+
+    def build(source, cams, w):
+        if source == "face":
+            raise SystemExit("no model")
+        log.append(("open", source, tuple(c.index for c in cams)))
+        return Fake(source), source
+
+    sw = SwitchInput(build, devs, "hand", [devs[0]])
+    assert hasattr(sw, "map") and sw.switch("pose", [devs[1]]) == "" and sw.source == "pose"
+    assert log[-2:] == [("close", "hand"), ("open", "pose", (1,))]  # the camera is released before the new input opens
+    assert "cannot switch" in sw.switch("face") and sw.source == "pose" and sw.inner.tag == "pose"
+
+
+def test_headless_source_switch_by_commands(tmp_path):
+    from kineticcomputing.interface.app import main
+
+    main(["--headless", "--hand-live", "--cmd-at", "0.3=source pose;0.6=source face;0.9=source hand;1.0=cameras 1", "--seconds", "1.3", "--shots", "1.2", "--out", str(tmp_path)])
+    assert (tmp_path / "kinetic_01.2s.png").exists()

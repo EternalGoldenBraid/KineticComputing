@@ -1,0 +1,248 @@
+"""Live input switching: which source (hand, pose, face) and which cameras drive the app, changed while it runs.
+
+`SwitchInput` is the one object the app holds as `inp`; it forwards everything to the current inner input and swaps it for a new one
+(built by a factory) on `switch(...)`. `MultiCamHandInput` runs one capture+detector worker per camera (landmarks only, nothing is
+saved) and, once per tick, combines the cameras' hand points. A camera counts as `ok` only with a NEW detection this tick (a dropout
+or a repeated stale frame is not ok), the contract of the fusion code. The cameras are combined by one joint estimate
+(`fuse_joint.JointFuser`: each camera a noisy observation of the same latent hand points; the slider is a trust ratio of their
+noises), with the IR -> RGB map fitted online (`fuse_online.OnlineMapping`) once enough paired points are seen."""
+
+import itertools
+import threading
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from .fist import FistTracker, person_hand
+from .fuse_joint import Camera, JointFuser, trust_from_blend
+from .fuse_online import OnlineMapping
+from .hand import HandFrame
+from .hand_input import HandInput
+
+SOURCES = ("hand", "pose", "face")
+MAX_CAMERAS = 2
+
+
+@dataclass(frozen=True)
+class Cam:
+    index: int
+    name: str = ""
+    grey: bool = False
+
+    @property
+    def tag(self) -> str:
+        return f"{self.index}:{'IR' if self.grey else 'RGB'}"
+
+
+def subsets(devs, k: int = MAX_CAMERAS) -> list[tuple[Cam, ...]]:
+    """Every selectable set of one or two cameras, RGB before IR inside a set: the choices of the `cameras` panel row."""
+    out = []
+    for n in range(1, min(k, len(devs)) + 1):
+        out += [tuple(sorted(c, key=lambda d: (d.grey, d.index))) for c in itertools.combinations(devs, n)]
+    return out
+
+
+def label(cams) -> str:
+    return "+".join(c.tag for c in cams)
+
+
+def pointer_hand(hfs, fist, mirrored=False):
+    """The hand that steers: the best-scoring one that is not a fist (any seen hand if all are fists), None without hands."""
+    seen = [h for h in hfs if h.lm is not None]
+    closed = {"Left": fist.left, "Right": fist.right}
+    pool = [h for h in seen if not closed.get(person_hand(h.raw_handedness, mirrored), False)] or seen
+    return max(pool, key=lambda h: h.score) if pool else None
+
+
+class CameraWorker:
+    """One camera and one hand detector in a thread; `latest()` is (sequence number, time, hands). Landmarks only."""
+
+    def __init__(self, cam: Cam, t0: float):
+        import cv2
+
+        cv2.setNumThreads(1)
+        from .hand import MediaPipeHand
+
+        self.cam, self.t0, self.fps = cam, t0, 0.0
+        self._cap = cv2.VideoCapture(cam.index)
+        if not self._cap.isOpened():
+            raise SystemExit(f"cannot open camera {cam.index}")
+        w, h = self._cap.get(cv2.CAP_PROP_FRAME_WIDTH), self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        self.aspect = w / h if w and h else 4 / 3
+        self._det, self._stop, self._lock, self._last = MediaPipeHand(num_hands=2), False, threading.Lock(), (0, 0.0, [])
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        prev = None
+        while not self._stop:
+            ok, img = self._cap.read()
+            if not ok:
+                break
+            t = time.perf_counter() - self.t0
+            hfs = self._det.detect_all(img, t)
+            if prev is not None:
+                self.fps = 0.9 * self.fps + 0.1 / max(t - prev, 1e-3)
+            prev = t
+            with self._lock:
+                self._last = (self._last[0] + 1, t, hfs)
+
+    def latest(self):
+        with self._lock:
+            return self._last
+
+    def close(self):
+        self._stop = True
+        self._thread.join(timeout=2)
+        self._cap.release()
+
+
+class MultiCamHandInput(HandInput):
+    """Hand input from one or two cameras. `step()` (a ticker thread at `rate`, or called directly in tests) combines the newest
+    result of each camera into one HandFrame and pushes it. `workers` are objects with `.cam` (Cam), `.fps`, `.latest()`, `.close()`."""
+
+    def __init__(self, workers, mirror=True, aspect=4 / 3, fist: FistTracker | None = None, w: float = 0.5, rate: float = 30.0, start=True):
+        super().__init__(mirror, aspect=aspect, fist=fist)
+        order = sorted(workers, key=lambda x: (x.cam.grey, x.cam.index)) if sum(x.cam.grey for x in workers) == 1 else list(workers)
+        self.workers, self.w = order, float(w)
+        self.names = [x.cam.tag for x in order]
+        self.cam_models = [Camera(sd=0.06, bias=0.01) if x.cam.grey else Camera(sd=0.04) for x in order]
+        self.fuser = JointFuser(21, dict(zip(self.names, self.cam_models)))
+        self.online = OnlineMapping() if len(order) == 2 and order[1].cam.grey and not order[0].cam.grey else None
+        self.post = None
+        self._apply_trust()
+        self._seq = [0] * len(order)
+        self.ok_now = [False] * len(order)
+        self._lock, self._stop, self.rate = threading.RLock(), False, rate
+        self._thread = None
+        if start:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def _run(self):
+        while not self._stop:
+            self.step()
+            time.sleep(1 / self.rate)
+
+    def step(self):
+        with self._lock:
+            got = [wk.latest() for wk in self.workers]
+            new = [g[0] != s for g, s in zip(got, self._seq)]
+            self._seq = [g[0] for g in got]
+            t = max((g[1] for g in got), default=0.0)
+            if not any(new):
+                return
+            fresh = [g[2] if n else [] for g, n in zip(got, new)]
+            first = next((h for h in fresh if any(x.lm is not None for x in h)), [])
+            self.fist_state = self.fist.update(t, [(h.raw_handedness, h.lm) for h in first if h.lm is not None])
+            c = {"Left": 0.0, "Right": 0.0}
+            from .fist import curl
+
+            for h in first:
+                side = person_hand(h.raw_handedness, self.fist.mirrored) if h.lm is not None else None
+                if side:
+                    c[side] = max(c[side], curl(h.lm))
+            self.curls = (c["Left"], c["Right"])
+            picks = [pointer_hand(h, self.fist_state, self.fist.mirrored) for h in fresh]
+            self.ok_now = [p is not None for p in picks]
+            xs = [np.full((21, 2), np.nan) if p is None else np.asarray(p.img, float)[:, :2] for p in picks]
+            oks = [np.full(21, p is not None) for p in picks]
+            conf = [np.full(21, 0.0 if p is None else float(p.score)) for p in picks]
+            if self.online is not None and all(self.ok_now):  # paired points in the cameras' own coordinates, one clock
+                self.online.update(t, xs[1], xs[0], oks[1], oks[0], None)
+                if self.online.converged:
+                    self.fuser.cams[self.names[1]] = Camera.from_mapping(self.online.mapping, sd=0.06, bias=0.01)
+            self._apply_trust()
+            self.post = self.fuser.update(t, {n: (x, c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
+            base = next((p for p in picks if p is not None), None)
+            ok = self.post.ok
+            if base is None or not ok.any():
+                self.push(HandFrame(t, None, None))
+                return
+            self.push(HandFrame(t, base.lm, base.vis * ok, base.latency_ms, self.post.mean, base.handedness, base.per_node_vis, base.track_id, base.score, base.raw_handedness))
+
+    def _apply_trust(self):
+        t = trust_from_blend(self.w) if len(self.names) == 2 else (1.0,)
+        for n, v in zip(self.names, t):
+            self.fuser.set_trust(n, v)
+
+    def sample(self, sphere, trial, t):
+        with self._lock:
+            return self.f.copy()
+
+    def recalibrate(self):
+        with self._lock:
+            super().recalibrate()
+            self.fuser.reset()
+
+    @property
+    def cams_text(self) -> str:
+        parts = [f"{wk.cam.tag} {wk.fps:.0f} fps{'' if ok else ' (no hand)'}" for wk, ok in zip(self.workers, self.ok_now)]
+        if len(self.workers) == 2:
+            share = "" if self.post is None else " share " + "/".join(f"{x:.0%}" for x in self.post.share.sum(0) / max(self.post.share.sum(), 1e-9))
+            cal = "no fit" if self.online is None else "calibration: ok" if self.online.converged else "calibration: converging (approximate)"
+            parts.append(f"trust {self.w:.2f}{share}  {cal}")
+        return "cams " + " · ".join(parts)
+
+    @property
+    def status(self) -> str:
+        return f"{super().status}   {self.cams_text}"
+
+    def close(self):
+        self._stop = True
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        for wk in self.workers:
+            wk.close()
+
+
+class SwitchInput:
+    """The app's `inp`: forwards to the current inner input; `switch` replaces it live (source and/or cameras).
+    `build(source, cams, w) -> (input, title)` makes an input; a failure leaves the old one running and is returned as text."""
+
+    def __init__(self, build, devices, source="hand", cams=None, w=0.5):
+        self.build, self.devices, self.source, self.w = build, list(devices), source, float(w)
+        self.cams = tuple(cams) if cams else (tuple(self.devices[:1]) or (Cam(0),))
+        self.inner, self.title = build(self.source, self.cams, self.w)
+        self.generation = 0
+
+    def __getattr__(self, name):
+        if name in ("inner", "build"):
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+    def switch(self, source=None, cams=None) -> str:
+        """Replace the input. The old one is closed first (a camera is exclusive); if the new one cannot be built, the old setting is
+        rebuilt and the reason is returned."""
+        source, cams = source or self.source, tuple(cams) if cams else self.cams
+        if (source, cams) == (self.source, self.cams):
+            return ""
+        if hasattr(self.inner, "close"):
+            self.inner.close()
+        try:
+            self.inner, self.title = self.build(source, cams, self.w)
+            self.source, self.cams, err = source, cams, ""
+        except (SystemExit, Exception) as e:  # camera busy or a model missing
+            err = f"cannot switch: {e}"
+            self.inner, self.title = self.build(self.source, self.cams, self.w)
+        self.generation += 1
+        return err
+
+    @property
+    def status(self) -> str:
+        s = getattr(self.inner, "status", "")
+        return s if hasattr(self.inner, "cams_text") else f"{s}   cam {label(self.cams)}"
+
+    def set_blend(self, w: float) -> None:
+        self.w = float(np.clip(w, 0.0, 1.0))
+        if hasattr(self.inner, "w"):
+            self.inner.w = self.w
+
+    @property
+    def two_cameras(self) -> bool:
+        return len(self.cams) == 2 and self.source == "hand"
+
+    def close(self):
+        if hasattr(self.inner, "close"):
+            self.inner.close()

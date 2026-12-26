@@ -101,3 +101,26 @@ class HandLiveInput(HandInput):
         self._stop = True
         self._thread.join(timeout=2)
         self._cap.release()
+
+
+class HandDemoInput(HandInput):
+    """No camera: a synthetic open hand circling over the image (headless demos, source switching tests, regression shots)."""
+
+    def __init__(self, mirror: bool = True, aspect: float = 4 / 3):
+        super().__init__(mirror, aspect=aspect)
+        k = np.arange(1, 21)
+        self._tmpl = np.column_stack([((k - 1) // 4 - 2) * 0.012 * (1 + 0.3 * ((k - 1) % 4)), -((k - 1) % 4 + 1) * 0.03])
+        self._tmpl = np.vstack([[0.0, 0.0], self._tmpl])
+        self._last = -1.0
+
+    def sample(self, sphere, trial, t):
+        if t - self._last >= 1 / 30 - 1e-9:  # camera rate
+            self._last = t
+            c = np.array([0.5 + 0.15 * np.sin(0.8 * t), 0.65 + 0.1 * np.cos(0.8 * t)])
+            img = c + self._tmpl
+            self.push(HandFrame(t, np.column_stack([self._tmpl, np.zeros(21)]), np.ones(21), 0.0, img, "Right", False, 0, 0.9, "Left"))
+        return self.f.copy()
+
+    @property
+    def status(self) -> str:
+        return "synthetic circling hand, no camera"
