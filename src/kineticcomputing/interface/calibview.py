@@ -1,0 +1,449 @@
+"""WP7.25: camera selection as the calibration view. N detected cameras are placed on a square grid or a sphere, uncalibrated; toggling
+one on starts online calibration for it, and its frustum moves from the placeholder to its estimated pose as matches arrive, with a
+verdict and an uncertainty per camera. Landmarks and numbers only: no camera frame is ever drawn, saved or kept.
+
+    chosen = run_camera_select(devices)       # list of device indices; the launcher calls this (key C)
+    uv run python -m kineticcomputing.interface.calibview --demo    # synthetic cameras, no hardware
+
+The geometry comes from an object with the `OnlineCalibrator` interface (Cairn, `calibrate_online.py`):
+    add(tag) / remove(tag) / update(t, {tag: (pts (N, 2), ok (N,))}) / state() -> {tag: CamState-like} / layout(kind, n) -> (n, 3)
+A state is a dict or object with: pose (camgeom.CameraPose or None), verdict ("uncalibrated" | "calibrating" | "agree" | "disagree"),
+rotation_sd_deg, reproj_px, n_matches. Missing fields are shown as "-". Until that module lands `FakeCalibrator` stands in."""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+
+from . import theme as T
+
+VERDICT_COLOUR = {"uncalibrated": T.DIM, "calibrating": T.ACCENT, "agree": T.SAGE, "disagree": T.CLAY}
+LAYOUTS = ("grid", "sphere")
+FRUSTUM_DEPTH, FRUSTUM_HALF = 0.5, 0.18  # frustum drawn this far along the view axis, half-width at the far plane (scene units)
+SMOOTH_S = 0.6  # time constant of the move from the placeholder to the estimated pose
+
+
+def placeholder_layout(kind: str, n: int, radius: float = 1.5) -> np.ndarray:
+    """(n, 3) uncalibrated positions: a square grid in the x-z plane or a Fibonacci sphere; all look at the origin."""
+    if kind == "sphere":
+        i = np.arange(n) + 0.5
+        phi, theta = np.arccos(1 - 2 * i / max(n, 1)), np.pi * (1 + 5**0.5) * i
+        return radius * np.stack([np.cos(theta) * np.sin(phi), np.cos(phi), np.sin(theta) * np.sin(phi)], 1)
+    k = int(np.ceil(np.sqrt(max(n, 1))))
+    ij = np.array([(i % k, i // k) for i in range(n)], float) - (k - 1) / 2
+    return np.stack([ij[:, 0], np.zeros(n), ij[:, 1] - radius], 1) * 0.9 if n else np.zeros((0, 3))
+
+
+def look_at(pos, target=(0.0, 0.0, 0.0)) -> np.ndarray:
+    """Rotation whose rows are the camera axes (x right, y down, z forward) for a camera at `pos` looking at `target`."""
+    z = np.asarray(target, float) - np.asarray(pos, float)
+    z = z / (np.linalg.norm(z) or 1.0)
+    x = np.cross([0.0, -1.0, 0.0], z)
+    if np.linalg.norm(x) < 1e-6:
+        x = np.array([1.0, 0.0, 0.0])
+    x /= np.linalg.norm(x)
+    return np.stack([x, np.cross(z, x), z])
+
+
+def frustum_segments(centre, R, depth=FRUSTUM_DEPTH, half=FRUSTUM_HALF, aspect=0.75) -> np.ndarray:
+    """(8, 2, 3) world segments: four edges from the optical centre to the far-plane corners, then the far rectangle."""
+    corners = np.array([[-half, -half * aspect, depth], [half, -half * aspect, depth], [half, half * aspect, depth], [-half, half * aspect, depth]])
+    w = np.asarray(centre, float) + corners @ np.asarray(R, float)  # R rows are camera axes, so world = centre + c @ R
+    c = np.asarray(centre, float)
+    return np.array([[c, w[i]] for i in range(4)] + [[w[i], w[(i + 1) % 4]] for i in range(4)])
+
+
+class Orbit:
+    """Orbit camera for the 3D scene (yaw, pitch about the origin, perspective)."""
+
+    def __init__(self, yaw=0.5, pitch=0.35, dist=3.2, f=1.6):
+        self.yaw, self.pitch, self.dist, self.f = yaw, pitch, dist, f
+
+    def drag(self, dx, dy):
+        self.yaw += dx * 0.01
+        self.pitch = float(np.clip(self.pitch + dy * 0.01, -1.4, 1.4))
+
+    def project(self, X, size) -> np.ndarray:
+        """(N, 3) world -> (N, 2) pixels in a window of `size`; NaN behind the eye."""
+        cy, sy, cp, sp = np.cos(self.yaw), np.sin(self.yaw), np.cos(self.pitch), np.sin(self.pitch)
+        Ry = np.array([[cy, 0, -sy], [0, 1, 0], [sy, 0, cy]])
+        Rp = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
+        c = np.asarray(X, float).reshape(-1, 3) @ (Rp @ Ry).T
+        z = c[:, 2] + self.dist
+        z = np.where(z > 0.05, z, np.nan)
+        s = min(size) * self.f / 2
+        return np.stack([size[0] / 2 + s * c[:, 0] / z, size[1] / 2 - s * c[:, 1] / z], 1)
+
+
+class FakeCalibrator:
+    """Stands in for `OnlineCalibrator` until it lands, and for demos: each added camera converges on a fixed true pose over `settle` s of updates."""
+
+    def __init__(self, settle: float = 6.0, seed: int = 0):
+        self.settle, self.on, self.age = settle, [], {}
+        self.rng = np.random.default_rng(seed)
+        self.truth = {}
+
+    def layout(self, kind, n):
+        return placeholder_layout(kind, n)
+
+    def add(self, tag):
+        if tag not in self.on:
+            self.on.append(tag)
+            self.age[tag] = 0.0
+            k = len(self.truth)
+            ang = 0.6 * (k + 1) * (1 if k % 2 == 0 else -1)
+            self.truth[tag] = np.array([np.sin(ang) * 1.2, 0.1 * k, -np.cos(ang) * 1.2])
+
+    def remove(self, tag):
+        if tag in self.on:
+            self.on.remove(tag)
+
+    def save(self, path):
+        Path(path).write_text(json.dumps({"cameras": list(self.on), "verdict": "calibrating", "saved_at": time.time(), "age": self.age, "truth": {k: v.tolist() for k, v in self.truth.items()}}))
+
+    def load(self, path):
+        d = json.loads(Path(path).read_text())
+        self.on, self.age, self.truth = list(d["cameras"]), d["age"], {k: np.array(v) for k, v in d["truth"].items()}
+
+    def update(self, t, obs):
+        for tag, (pts, ok) in obs.items():
+            if tag in self.age and np.any(ok):
+                self.age[tag] += 0.1
+
+    def state(self):
+        out = {}
+        for tag in self.on:
+            a = min(self.age[tag] / self.settle, 1.0)
+            pos = self.truth[tag] * a
+            out[tag] = {"pose_centre": pos, "pose_R": look_at(pos) if a > 0 else None, "verdict": "uncalibrated" if a == 0 else "calibrating" if a < 1 else "agree",
+                        "rotation_sd_deg": 20 * (1 - a) + 0.8, "reproj_px": 6 * (1 - a) + 1.2, "n_matches": int(300 * a)}
+        return out
+
+
+CAL_DIR = "data/calibration"
+
+
+def list_saved(directory=CAL_DIR, devices=(), matcher=None) -> list[dict]:
+    """Saved calibrations (`*.json`, newest first) as {path, date, cameras, verdict, match}. Only the header keys `cameras` (list of names or
+    tags), `verdict` and `saved_at` (epoch s, else the file time) are read. `match` is True when every saved camera is among the current
+    devices (by tag or name); `matcher(meta, devices)` (Cairn's identity_matches) replaces that test when given. Unreadable files are listed as such."""
+    out = []
+    for f in sorted(Path(directory).glob("*.json"), key=lambda q: q.stat().st_mtime, reverse=True):
+        try:
+            meta = json.loads(f.read_text())
+            cams = [str(c) for c in meta.get("cameras", [])]
+            ok = matcher(meta, devices) if matcher else bool(cams) and all(any(c in (d.tag, d.name) for d in devices) for c in cams)
+            out.append({"path": str(f), "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(meta.get("saved_at", f.stat().st_mtime))), "cameras": cams,
+                        "verdict": meta.get("verdict", "-"), "match": bool(ok)})
+        except (OSError, ValueError, AttributeError):
+            out.append({"path": str(f), "date": "-", "cameras": [], "verdict": "unreadable", "match": False})
+    return out
+
+
+def _get(s, key, default=None):
+    return s.get(key, default) if isinstance(s, dict) else getattr(s, key, default)
+
+
+def pose_of(s):
+    """(centre (3,), R) from a state: either camgeom.CameraPose under `pose` or `pose_centre` / `pose_R`; None while uncalibrated."""
+    pose = _get(s, "pose")
+    if pose is not None:
+        return np.asarray(pose.centre, float), np.asarray(pose.R, float)
+    c, R = _get(s, "pose_centre"), _get(s, "pose_R")
+    return (np.asarray(c, float), np.asarray(R, float)) if c is not None and R is not None else None
+
+
+class CameraSelect:
+    """The screen's state, separate from pygame so it can be driven and tested without a window. `devices`: objects with .index, .tag, .name."""
+
+    def __init__(self, devices, calibrator=None, on_toggle=None, layout="grid", cal_dir=CAL_DIR):
+        self.devices, self.cal, self.on_toggle = list(devices), calibrator or FakeCalibrator(), on_toggle
+        self.layout_kind, self.on, self.orbit = layout, [], Orbit()
+        self.shown = {}  # tag -> (centre, R) currently drawn (eased toward the target)
+        self.message = ""
+        self.cal_dir, self.saved, self.pick = cal_dir, [], 0
+        self.refresh_saved()
+
+    def refresh_saved(self) -> None:
+        matcher = getattr(self.cal, "identity_matches", None)
+        self.saved = list_saved(self.cal_dir, self.devices, matcher)
+        self.pick = min(self.pick, max(len(self.saved) - 1, 0))
+
+    def move_pick(self, d: int) -> None:
+        if self.saved:
+            self.pick = (self.pick + d) % len(self.saved)
+
+    def save_now(self) -> str:
+        if not hasattr(self.cal, "save"):
+            self.message = "this calibrator cannot save"
+            return self.message
+        path = Path(self.cal_dir) / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.cal.save(str(path))
+        self.message = f"saved {path}"
+        self.refresh_saved()
+        return self.message
+
+    def load_picked(self) -> str:
+        """Load the picked saved calibration and keep refining it: its cameras are switched on."""
+        if not self.saved or not hasattr(self.cal, "load"):
+            self.message = "nothing to load"
+            return self.message
+        item = self.saved[self.pick]
+        if not item["match"]:
+            self.message = "does not fit the detected cameras"
+            return self.message
+        self.cal.load(item["path"])
+        for k, d in enumerate(self.devices):
+            if d.tag in item["cameras"] or d.name in item["cameras"]:
+                if d.tag not in self.on:
+                    self.toggle(k)
+        self.message = f"loaded {item['path']}"
+        return self.message
+
+    def start_fresh(self) -> str:
+        for k, d in enumerate(self.devices):
+            if d.tag in self.on:
+                self.toggle(k)
+        for tag in list(getattr(self.cal, "on", [])):
+            self.cal.remove(tag)
+        self.message = "started fresh: toggle cameras to calibrate"
+        return self.message
+
+    def drift(self) -> str:
+        """The 'moved?' warning from the calibrator's `drift_check()` (text or None), else empty."""
+        f = getattr(self.cal, "drift_check", None)
+        r = f() if f else None
+        return "" if not r else (r if isinstance(r, str) else str(_get(r, "message", r)))
+
+    def toggle(self, k: int) -> None:
+        if not 0 <= k < len(self.devices):
+            return
+        tag = self.devices[k].tag
+        if tag in self.on:
+            self.on.remove(tag)
+            self.cal.remove(tag)
+            self.shown.pop(tag, None)
+            self.message = ""
+            if self.on_toggle:
+                self.on_toggle(self.devices[k], False)
+        else:
+            err = self.on_toggle(self.devices[k], True) if self.on_toggle else ""
+            if err:
+                self.message = f"{tag}: {err}"
+                return
+            self.on.append(tag)
+            self.cal.add(tag)
+
+    def toggle_layout(self) -> None:
+        self.layout_kind = LAYOUTS[(LAYOUTS.index(self.layout_kind) + 1) % len(LAYOUTS)]
+
+    def targets(self):
+        """tag -> (centre, R, state or None): estimated pose for a calibrated camera, the placeholder for the rest."""
+        place = np.asarray(self.cal.layout(self.layout_kind, len(self.devices)), float)
+        st = self.cal.state()
+        out = {}
+        for k, d in enumerate(self.devices):
+            s = st.get(d.tag)
+            p = pose_of(s) if s is not None else None
+            c, R = p if p is not None else (place[k], look_at(place[k]))
+            out[d.tag] = (c, R, s)
+        return out
+
+    def step(self, dt: float) -> dict:
+        """Ease every shown frustum toward its target; returns the targets."""
+        tg = self.targets()
+        a = 1 - np.exp(-dt / SMOOTH_S)
+        for tag, (c, R, _) in tg.items():
+            if tag not in self.shown:
+                self.shown[tag] = (c.copy(), R.copy())
+            c0, R0 = self.shown[tag]
+            self.shown[tag] = (c0 + a * (c - c0), R0 + a * (R - R0))
+        return tg
+
+    def chosen(self) -> list[int]:
+        return [d.index for d in self.devices if d.tag in self.on]
+
+    def rows(self, tg=None) -> list[tuple[str, str, tuple, str]]:
+        """(label, verdict, colour, detail) per device for the side panel."""
+        tg = tg or self.targets()
+        rows = []
+        for d in self.devices:
+            s = tg[d.tag][2] if d.tag in self.on else None
+            v = _get(s, "verdict", "uncalibrated") if s is not None else "off"
+            sd, rp, nm = (_get(s, "rotation_sd_deg"), _get(s, "reproj_px"), _get(s, "n_matches")) if s is not None else (None, None, None)
+            f = lambda x, u: "-" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:.1f}{u}"
+            detail = "" if s is None else f"rot ±{f(sd, '°')}  reproj {f(rp, ' px')}  n {nm if nm is not None else '-'}"
+            rows.append((f"{d.tag} {d.name}".strip(), v, VERDICT_COLOUR.get(v, T.DIM), detail))
+        return rows
+
+
+def draw(pg, surf, sel: CameraSelect, font, tg=None) -> None:
+    tg = tg or sel.targets()
+    surf.fill(T.BG)
+    w, h = surf.get_size()
+    scene = (w * 2 // 3, h)
+    # floor grid for orientation
+    for g in np.linspace(-2, 2, 9):
+        for a, b in (((g, 0, -2), (g, 0, 2)), ((-2, 0, g), (2, 0, g))):
+            p = sel.orbit.project(np.array([a, b]), scene)
+            if not np.isnan(p).any():
+                pg.draw.line(surf, T.FAINT, p[0], p[1], 1)
+    o = sel.orbit.project(np.zeros((1, 3)), scene)[0]
+    pg.draw.circle(surf, T.MIST, o.astype(int), 7, 2)
+    surf.blit(font.render("hand", True, T.MIST), (o[0] + 10, o[1] - 6))  # the world origin: where the hand is
+    for d in sel.devices:
+        c, R, s = tg[d.tag][0], tg[d.tag][1], tg[d.tag][2]
+        c, R = sel.shown.get(d.tag, (c, R))
+        on = d.tag in sel.on
+        verdict = _get(s, "verdict", "uncalibrated") if (on and s is not None) else "off"
+        col = VERDICT_COLOUR.get(verdict, T.DIM)
+        for a, b in frustum_segments(c, R):
+            p = sel.orbit.project(np.array([a, b]), scene)
+            if not np.isnan(p).any():
+                pg.draw.line(surf, col, p[0], p[1], 3 if on else 1)
+        pc = sel.orbit.project(np.asarray(c)[None], scene)[0]
+        if not np.isnan(pc).any():
+            surf.blit(font.render(d.tag, True, col), (pc[0] + 6, pc[1] - 14))
+    x0, y = scene[0] + 12, 16
+    surf.blit(font.render(f"cameras ({sel.layout_kind})", True, T.TEXT), (x0, y))
+    y += 26
+    for k, (label, verdict, col, detail) in enumerate(sel.rows(tg)):
+        surf.blit(font.render(f"{k + 1} [{'x' if verdict != 'off' else ' '}] {label}", True, T.TEXT if verdict != "off" else T.DIM), (x0, y))
+        surf.blit(font.render(f"   {verdict}  {detail}", True, col), (x0, y + 16))
+        y += 40
+    drift = sel.drift()
+    if drift:
+        surf.blit(font.render("moved? " + drift, True, T.CLAY), (x0, y))
+        y += 22
+    surf.blit(font.render(f"saved calibrations ({sel.cal_dir})", True, T.TEXT), (x0, y + 4))
+    y += 26
+    for k, it in enumerate(sel.saved[:6]):
+        col = T.ACCENT if k == sel.pick else T.TEXT if it["match"] else T.DIM
+        surf.blit(font.render(f"{'>' if k == sel.pick else ' '} {'✓' if it['match'] else '-'} {Path(it['path']).name}  {it['date']}", True, col), (x0, y))
+        surf.blit(font.render(f"     {','.join(it['cameras']) or '-'}  {it['verdict']}", True, T.DIM), (x0, y + 16))
+        y += 36
+    if not sel.saved:
+        surf.blit(font.render("  none yet (S saves the current one)", True, T.DIM), (x0, y))
+        y += 22
+    if sel.message:
+        surf.blit(font.render(sel.message, True, T.CLAY if "not" in sel.message or "cannot" in sel.message else T.SAGE), (x0, y + 6))
+    foot = "1-9 toggle   L layout   drag orbit   [ ] pick saved   Y load   N fresh   S save   P path   Enter use   Esc cancel"
+    surf.blit(font.render(foot, True, T.DIM), (12, h - 22))
+
+
+def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=(1100, 700), frames=None, cal_dir=CAL_DIR) -> list[int]:
+    """Open the screen; returns the chosen device indices on Enter, [] on Esc or when the window is closed. `pump(t)` is called every frame to feed the calibrator; `frames` caps the loop (tests)."""
+    import os
+
+    import pygame as pg
+
+    pg.init()
+    surf = pg.display.set_mode(size, pg.RESIZABLE) if frames is None or not os.environ.get("SDL_VIDEODRIVER") == "dummy" else pg.display.set_mode(size)
+    pg.display.set_caption("kinetic: camera selection and calibration")
+    font, clock = pg.font.Font(None, 20), pg.time.Clock()
+    sel, n = CameraSelect(devices, calibrator, on_toggle, cal_dir=cal_dir), 0
+    result = None
+    while result is None and (frames is None or n < frames):
+        dt = clock.tick(30) / 1000
+        for e in pg.event.get():
+            if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
+                result = []
+            elif e.type == pg.KEYDOWN and e.key in (pg.K_RETURN, pg.K_KP_ENTER):
+                result = sel.chosen()
+            elif e.type == pg.KEYDOWN and e.key == pg.K_l:
+                sel.toggle_layout()
+            elif e.type == pg.KEYDOWN and e.key in (pg.K_LEFTBRACKET, pg.K_RIGHTBRACKET):
+                sel.move_pick(-1 if e.key == pg.K_LEFTBRACKET else 1)
+            elif e.type == pg.KEYDOWN and e.key == pg.K_y:
+                sel.load_picked()
+            elif e.type == pg.KEYDOWN and e.key == pg.K_n:
+                sel.start_fresh()
+            elif e.type == pg.KEYDOWN and e.key == pg.K_s:
+                sel.save_now()
+            elif e.type == pg.KEYDOWN and e.key == pg.K_p:
+                sel.message = f"saved calibrations: {Path(sel.cal_dir).resolve()}"
+            elif e.type == pg.KEYDOWN and pg.K_1 <= e.key <= pg.K_9:
+                sel.toggle(e.key - pg.K_1)
+            elif e.type == pg.MOUSEMOTION and e.buttons[0]:
+                sel.orbit.drag(*e.rel)
+        if pump:
+            pump(time.perf_counter())
+        tg = sel.step(dt)
+        draw(pg, surf, sel, font, tg)
+        pg.display.flip()
+        n += 1
+    if sel.on and hasattr(sel.cal, "save"):  # auto-save on exit, so the next start can keep refining
+        sel.save_now()
+    pg.quit()
+    return result if result is not None else sel.chosen()
+
+
+class LiveFeed:
+    """`on_toggle` hook for `CameraSelect` and a pump: opens a CameraWorker per toggled camera and feeds its hand landmarks to the calibrator."""
+
+    def __init__(self, calibrator):
+        self.cal, self.workers, self.t0, self.seq = calibrator, {}, time.perf_counter(), {}
+
+    def on_toggle(self, dev, on: bool) -> str:
+        from .sources import CameraWorker
+
+        if on:
+            try:
+                self.workers[dev.tag] = CameraWorker(dev, self.t0)
+            except Exception as e:  # busy or missing device
+                return f"cannot open ({e})"
+        else:
+            self.workers.pop(dev.tag).close() if dev.tag in self.workers else None
+        return ""
+
+    def pump(self, t: float) -> None:
+        obs = {}
+        for tag, wk in self.workers.items():
+            seq, tt, hands = wk.latest()
+            if seq == self.seq.get(tag):
+                continue
+            self.seq[tag] = seq
+            h = next((x for x in hands if x.lm is not None and x.img is not None), None)
+            if h is not None:
+                obs[tag] = (np.asarray(h.img, float), np.ones(len(h.img), bool))
+        if obs:
+            self.cal.update(t, obs)
+
+    def close(self):
+        for wk in self.workers.values():
+            wk.close()
+        self.workers = {}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--demo", action="store_true", help="synthetic cameras and a fake calibrator: no hardware")
+    a = ap.parse_args(argv)
+    from .sources import Cam
+
+    if a.demo:
+        devs = [Cam(0, "Integrated Camera", False), Cam(2, "Integrated Camera", True), Cam(4, "Logitech C930e", False)]
+        print(run_camera_select(devs))
+        return
+    from . import cameras
+
+    devs = [Cam(d.index, d.name, d.grey) for d in cameras.list_devices()]
+    try:
+        from .calibrate_online import OnlineCalibrator
+
+        cal = OnlineCalibrator()
+    except ImportError:
+        cal = FakeCalibrator()
+        print("calibrate_online not available yet: the geometry shown is a stand-in")
+    feed = LiveFeed(cal)
+    try:
+        print(run_camera_select(devs, cal, feed.on_toggle, feed.pump))
+    finally:
+        feed.close()
+
+
+if __name__ == "__main__":
+    main()

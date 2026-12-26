@@ -50,6 +50,8 @@ Caveat: the essential matrix is fitted to the same points it is tested on, so a 
 - `interface/calibrun.py`: `CalibRun`, a guided paired recording for the app (the `:calib` command and key `k` in `kinetic-tui`, same pattern as `:sync`). The app feeds landmarks only; the run walks the `fuse_bench` protocol, shows the prompt and countdown, and reports the verdict.
 - Offline: `uv run python -m kineticcomputing.interface.calib_check data/hand/fuse1.jsonl`.
 
+- `interface/calibview.py`: the camera-selection screen. Cameras as frustums on a grid or sphere (key L), toggling one starts calibration and eases its frustum to the estimated pose, verdict and uncertainty per camera, a saved-calibrations list (match mark, load, start fresh, save, path, auto-save on exit) and the `drift_check()` warning. `run_camera_select(devices) -> indices` for the launcher. Built against the `OnlineCalibrator` interface; a `FakeCalibrator` stands in until `calibrate_online.py` lands, so the geometry on screen is synthetic. Demo: `uv run python -m kineticcomputing.interface.calibview --demo`.
+
 **Open:** the app wiring of `:calib` (Moss: `app.py`, `sources.py`); the standalone view (`kinetic-calib`) waits for Cairn's `camgeom.py`.
 
 ## Camera selection as the calibration view (Nicklas, 2026-12-26)
