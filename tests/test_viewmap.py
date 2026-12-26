@@ -136,3 +136,14 @@ def test_held_clutch_and_brake_are_logged_and_the_no_fist_run_is_unchanged(tmp_p
     assert cl[(t > 2.3) & (t < 2.9)].min() == 1.0 and cl[t < 1.9].max() == 0 and cl[t > 3.3].max() == 0
     assert br[(t > 3.7) & (t < 4.4)].min() == 1.0 and br[t < 3.4].max() == 0
     assert [r["X"] for r in base[:20]] == [r["X"] for r in held[:20]]  # before any fist the run is identical
+
+
+def test_paper_quad_pan_scale_rotate():
+    from kineticcomputing.interface import paperview as pv
+
+    base = pv.quad((0, 0, 0, 0))
+    assert np.allclose(pv.quad((0.2, -0.1, 0, 0)), base + (0.2, -0.1))
+    assert np.allclose(pv.quad((0, 0, np.log(2), 0)), 2 * base)
+    r = pv.quad((0, 0, 0, np.pi / 2))
+    assert np.allclose(np.linalg.norm(r, axis=1), np.linalg.norm(base, axis=1))
+    assert not np.allclose(r, base)
