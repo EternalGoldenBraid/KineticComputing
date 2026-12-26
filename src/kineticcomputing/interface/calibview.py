@@ -326,33 +326,62 @@ class CameraSelect:
         return rows
 
 
+def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=None, rays=(), bars=None) -> None:
+    """The 3D scene into `rect` of `surf` (pure draw, no events): floor, the world origin, a frustum per device (estimated pose, or its
+    placeholder when off or uncalibrated; colour = verdict), and optionally
+      skeleton = (points (N, 3) with NaN for missing, edges): the fused 3D skeleton;
+      bars = (N,) depth SD (scene units) drawn as a bar along the reference camera's axis (world z); rays = [(origin (3,), end (3,), colour)]."""
+    rect = pg.Rect(rect)
+    prev = surf.get_clip()
+    surf.set_clip(rect)
+    size, off = (rect.w, rect.h), np.array([rect.x, rect.y], float)
+    proj = lambda P: orbit.project(P, size) + off
+    for g in np.linspace(-2, 2, 9):
+        for a, b in (((g, 0, -2), (g, 0, 2)), ((-2, 0, g), (2, 0, g))):
+            p = proj(np.array([a, b]))
+            if not np.isnan(p).any():
+                pg.draw.line(surf, T.FAINT, p[0], p[1], 1)
+    o = proj(np.zeros((1, 3)))[0]
+    pg.draw.circle(surf, T.MIST, o.astype(int), 7, 2)
+    surf.blit(font.render("hand", True, T.MIST), (o[0] + 10, o[1] - 6))
+    for d in devices:
+        c, R, s = tg[d.tag][0], tg[d.tag][1], tg[d.tag][2]
+        c, R = shown.get(d.tag, (c, R))
+        is_on = d.tag in on
+        verdict = _get(s, "verdict", "uncalibrated") if (is_on and s is not None) else "off"
+        col = VERDICT_COLOUR.get(verdict, T.DIM)
+        for a, b in frustum_segments(c, R):
+            p = proj(np.array([a, b]))
+            if not np.isnan(p).any():
+                pg.draw.line(surf, col, p[0], p[1], 3 if is_on else 1)
+        pc = proj(np.asarray(c)[None])[0]
+        if not np.isnan(pc).any():
+            surf.blit(font.render(d.tag, True, col), (pc[0] + 6, pc[1] - 14))
+    for a, b, col in rays:
+        p = proj(np.array([a, b]))
+        if not np.isnan(p).any():
+            pg.draw.line(surf, col, p[0], p[1], 1)
+    if skeleton is not None:
+        pts, edges = skeleton
+        P = proj(np.nan_to_num(pts, nan=0.0))
+        bad = np.isnan(pts).any(1) | np.isnan(P).any(1)
+        for i, j in edges:
+            if not (bad[i] or bad[j]):
+                pg.draw.line(surf, T.SAGE, P[i], P[j], 2)
+        for k in np.flatnonzero(~bad):
+            pg.draw.circle(surf, T.GOLD, P[k].astype(int), 3)
+            if bars is not None and np.isfinite(bars[k]):  # depth SD along the reference camera's optical axis (world z)
+                q = proj((pts[k] + [0, 0, bars[k]])[None])[0]
+                pg.draw.line(surf, T.ACCENT, P[k], q, 1)
+    surf.set_clip(prev)
+
+
 def draw(pg, surf, sel: CameraSelect, font, tg=None) -> None:
     tg = tg or sel.targets()
     surf.fill(T.BG)
     w, h = surf.get_size()
     scene = (w * 2 // 3, h)
-    # floor grid for orientation
-    for g in np.linspace(-2, 2, 9):
-        for a, b in (((g, 0, -2), (g, 0, 2)), ((-2, 0, g), (2, 0, g))):
-            p = sel.orbit.project(np.array([a, b]), scene)
-            if not np.isnan(p).any():
-                pg.draw.line(surf, T.FAINT, p[0], p[1], 1)
-    o = sel.orbit.project(np.zeros((1, 3)), scene)[0]
-    pg.draw.circle(surf, T.MIST, o.astype(int), 7, 2)
-    surf.blit(font.render("hand", True, T.MIST), (o[0] + 10, o[1] - 6))  # the world origin: where the hand is
-    for d in sel.devices:
-        c, R, s = tg[d.tag][0], tg[d.tag][1], tg[d.tag][2]
-        c, R = sel.shown.get(d.tag, (c, R))
-        on = d.tag in sel.on
-        verdict = _get(s, "verdict", "uncalibrated") if (on and s is not None) else "off"
-        col = VERDICT_COLOUR.get(verdict, T.DIM)
-        for a, b in frustum_segments(c, R):
-            p = sel.orbit.project(np.array([a, b]), scene)
-            if not np.isnan(p).any():
-                pg.draw.line(surf, col, p[0], p[1], 3 if on else 1)
-        pc = sel.orbit.project(np.asarray(c)[None], scene)[0]
-        if not np.isnan(pc).any():
-            surf.blit(font.render(d.tag, True, col), (pc[0] + 6, pc[1] - 14))
+    draw_scene(pg, surf, (0, 0, *scene), sel.orbit, sel.devices, tg, sel.shown, sel.on, font)
     x0, y = scene[0] + 12, 16
     surf.blit(font.render(f"cameras ({sel.layout_kind})", True, T.TEXT), (x0, y))
     y += 26
@@ -430,8 +459,19 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
 class LiveFeed:
     """`on_toggle` hook for `CameraSelect` and a pump: opens a CameraWorker per toggled camera and feeds its hand landmarks to the calibrator."""
 
-    def __init__(self, calibrator):
-        self.cal, self.workers, self.t0, self.seq = calibrator, {}, time.perf_counter(), {}
+    def __init__(self, calibrator, to_ref=None, tol=0.04, pane=None):
+        """`to_ref(tag, t)` maps a camera's app-clock stamp to the reference clock (e.g. `SyncResult.to_ref`); `pane` (a CalibPane) also gets each paired set."""
+        self.cal, self.workers, self.t0, self.seq, self.to_ref, self.tol, self.pane = calibrator, {}, time.perf_counter(), {}, to_ref, tol, pane
+        self.pairer = None
+
+    def _pairer(self):
+        from .calibpane import Pairer
+
+        tags = list(self.workers)
+        if self.pairer is None or set(self.pairer.tags) != set(tags):
+            ref = self.pairer.ref if self.pairer and self.pairer.ref in tags else tags[0]
+            self.pairer = Pairer(tags, ref, self.tol, to_ref=self.to_ref)
+        return self.pairer
 
     def on_toggle(self, dev, on: bool) -> str:
         from .sources import CameraWorker
@@ -446,22 +486,43 @@ class LiveFeed:
         return ""
 
     def pump(self, t: float) -> None:
-        obs = {}
+        """New hands from every worker are queued by their capture stamp and paired by time (nearest within `tol`), never by arrival."""
+        from .calibpane import Obs
+
+        if not self.workers:
+            return
+        pr = self._pairer()
         for tag, wk in self.workers.items():
             seq, tt, hands = wk.latest()
             if seq == self.seq.get(tag):
                 continue
             self.seq[tag] = seq
             h = next((x for x in hands if x.lm is not None and x.img is not None), None)
-            if h is not None:
-                obs[tag] = (np.asarray(h.img, float), np.ones(len(h.img), bool))
-        if obs:
-            self.cal.update(t, obs)
+            pr.push(tag, tt, None if h is None else Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)))
+        for tr, got in pr.pairs(float(self.to_ref(pr.ref, time.perf_counter() - self.t0)) if self.to_ref else time.perf_counter() - self.t0):
+            if self.pane is not None:
+                self.pane.feed(tr, got)
+            else:
+                have = {tag: (o.pts, o.ok) for tag, o in got.items() if o is not None}
+                if have:
+                    self.cal.update(tr, have)
 
     def close(self):
         for wk in self.workers.values():
             wk.close()
         self.workers = {}
+
+
+def frame_size(index: int, default=(640, 480)) -> tuple[int, int]:
+    """The device's capture size from its properties (no frame is read); the default when it cannot be opened."""
+    import cv2
+
+    cap = cv2.VideoCapture(index)
+    try:
+        w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    finally:
+        cap.release()
+    return (w, h) if w > 0 and h > 0 else default
 
 
 def main(argv=None):
@@ -477,7 +538,7 @@ def main(argv=None):
     from . import cameras
 
     devs = [Cam(d.index, d.name, d.grey) for d in cameras.list_devices()]
-    cal = CairnCalibrator(devs)
+    cal = CairnCalibrator(devs, sizes={d.tag: frame_size(d.index) for d in devs})
     feed = LiveFeed(cal)
     try:
         print(run_camera_select(devs, cal, feed.on_toggle, feed.pump))
