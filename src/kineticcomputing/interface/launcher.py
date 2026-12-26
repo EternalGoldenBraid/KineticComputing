@@ -97,6 +97,7 @@ class Menu:
         self.cams = cams_mod.list_devices() if cams is None else list(cams)
         self.pos = 0
         self.preview = preview or cams_mod.Preview()
+        self.calibration, self.want_calib = None, False  # saved calibration file for the launch; C asks the loop to open the camera screen
         self._thumb, self._bar = None, None
 
     @property
@@ -109,7 +110,21 @@ class Menu:
 
     def argv(self) -> list[str]:
         """The command line this menu stands for: preset, camera(s), view mode."""
-        return ["--preset", self.choice, "--camera", self.camera_spec, *MODES[self.mode][0], *(["--tui"] if self.tui else [])]
+        return ["--preset", self.choice, "--camera", self.camera_spec, *MODES[self.mode][0], *(["--tui"] if self.tui else []), *(["--calibration", self.calibration] if self.calibration else [])]
+
+    def calibrate(self, select) -> None:
+        """Runs `select(devices) -> chosen device indices` (the camera screen); the choice replaces the ticked cameras, and the newest saved calibration
+        written during the visit (data/calibration/) becomes the one passed to the launch."""
+        from .calibview import CAL_DIR
+
+        before = {f: f.stat().st_mtime for f in Path(CAL_DIR).glob("*.json")}
+        chosen = select(self.cams)
+        if chosen:
+            self.picked = [int(i) for i in chosen][:2]
+        new = [f for f in Path(CAL_DIR).glob("*.json") if before.get(f) != f.stat().st_mtime]
+        if new:
+            self.calibration = str(max(new, key=lambda f: f.stat().st_mtime))
+        self.want_calib = False
 
     @property
     def uses_camera(self) -> bool:
@@ -130,6 +145,8 @@ class Menu:
         elif e.key == pg.K_m or ch == "m":
             names = list(MODES)
             self.mode = names[(names.index(self.mode) + 1) % len(names)]
+        elif e.key == pg.K_c or ch == "c":
+            self.want_calib = bool(self.cams)
         elif e.key == pg.K_t or ch == "t":
             self.tui = not self.tui
         elif e.key == pg.K_SPACE and self.cams:
@@ -196,7 +213,7 @@ class Menu:
         if not self.cams:
             surf.blit(font.render("no capture device found", True, T.CLAY), (xn, cy + 30))
         self._draw_preview(pg, surf, font, box)
-        surf.blit(font.render(T.fit(font, "j k  source   m  mode   t  panel " + ("on" if self.tui else "off") + "   h l  camera   Space  tick   Enter  start   Esc  quit    flags still override", W - 2 * x0), True, T.DIM), (x0, H - 36))
+        surf.blit(font.render(T.fit(font, "j k  source   m  mode   t  panel " + ("on" if self.tui else "off") + "   h l  camera   Space  tick   c  calibrate   Enter  start   Esc  quit    flags still override", W - 2 * x0), True, T.DIM), (x0, H - 36))
 
     def _draw_preview(self, pg, surf, font, box) -> None:
         pg.draw.rect(surf, T.PANEL, box)
@@ -211,6 +228,18 @@ class Menu:
             self._thumb = None
             msg = self.preview.error or ("preview: highlight a camera preset" if not self.uses_camera else "no frame")
             surf.blit(font.render(msg, True, T.DIM), (box.x + 10, box.y + 10))
+
+
+def run_calibration(cams) -> list[int]:
+    """The camera selection and calibration screen (calibview) over the detected cameras; returns the chosen indices."""
+    from .calibview import CairnCalibrator, LiveFeed, run_camera_select
+
+    cal = CairnCalibrator(cams)
+    feed = LiveFeed(cal)
+    try:
+        return run_camera_select(cams, cal, feed.on_toggle, feed.pump)
+    finally:
+        feed.close()
 
 
 def start_menu():
@@ -230,6 +259,16 @@ def start_menu():
                 menu.quit = True
             disp.handle(e)
             menu.key(pg, e)
+        if menu.want_calib:  # the camera screen owns the cameras and its own window: close ours, then come back
+            menu.preview.close()
+            pg.quit()
+            menu.calibrate(run_calibration)
+            menu.preview = cams_mod.Preview()
+            pg.init()
+            disp = Display(pg, (960, 720), fixed=(960, 720))
+            surf = disp.canvas
+            fonts = (pg.font.SysFont("dejavusans", 30, bold=True), pg.font.SysFont("dejavusans", 18))
+            continue
         menu.draw(pg, surf, fonts)
         disp.present()
         clock.tick(30)

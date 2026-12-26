@@ -1277,6 +1277,7 @@ def main(argv=None):
     ap.add_argument("--cell-labels", default="", metavar="TEXT", help="cell labels: one per character ('abc') or comma separated ('a,b,SPC'); default A-Z and 12 controls")
     ap.add_argument("--coarsen", default="off", metavar="LEVEL", help="pointer mode (WP7.20): coarsen the skeleton graph to this level, one local gust per cluster: N or top (anatomical levels for pose and hand, heavy-edge matching otherwise), anat:N or edge:N to force a method; off (default) = the global flux")
     ap.add_argument("--well-depth", type=float, default=0.0, help="lattice well depth (0 = readout only, the physics is unchanged; try 0.5)")
+    ap.add_argument("--calibration", default=None, metavar="FILE", help="saved camera calibration (data/calibration/*.json, from the menu's C screen or kinetic-calib); recorded for the run")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])
@@ -1292,6 +1293,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.tui and not args.telemetry:
         args.telemetry = 7077
+    if args.calibration:
+        print(f"calibration: {args.calibration} (recorded; the fuser does not read camera poses yet)")
     from . import cameras
 
     specs = [x for x in str(args.camera).split(",") if x.strip()]

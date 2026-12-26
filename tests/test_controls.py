@@ -486,3 +486,21 @@ def test_tui_flag_from_menu_and_spawn_command(monkeypatch):
     pytest.importorskip("textual")
     assert "tmux" in telemetry.spawn_panel(7123)
     assert seen[0][:3] == ["tmux", "split-window", "-h"] and "--port 7123" in seen[0][-1]
+
+
+def test_menu_c_opens_camera_screen_and_passes_choice_and_calibration(monkeypatch, tmp_path):
+    from kineticcomputing.interface import calibview
+    from kineticcomputing.interface.cameras import Device
+    from kineticcomputing.interface.launcher import Menu
+
+    monkeypatch.setattr(calibview, "CAL_DIR", str(tmp_path))
+    m = Menu(cams=[Device(0, "A", False), Device(2, "A", True)], preview=FakePreview())
+    m.key(pg, key(pg.K_c, "c"))
+    assert m.want_calib
+
+    def select(devs):
+        (tmp_path / "x.json").write_text("{}")  # the screen saved a calibration
+        return [2, 0]
+
+    m.calibrate(select)
+    assert not m.want_calib and m.argv() == ["--preset", "hand", "--camera", "2,0", "--calibration", str(tmp_path / "x.json")]

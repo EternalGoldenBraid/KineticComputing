@@ -8,3 +8,4 @@ docs/.vitepress/cache/
 node_modules/
 data/
 .playwright-mcp/
+data/calibration/

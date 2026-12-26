@@ -16,6 +16,7 @@ dependencies = [
 kineticcomputing = "kineticcomputing:main"
 kinetic = "kineticcomputing.interface.app:main"
 kinetic-sandbox = "kineticcomputing.interface.app:main"  # old name
+kinetic-calib = "kineticcomputing.interface.calibview:main"
 kinetic-tui = "kineticcomputing.interface.tui:main"
 
 [build-system]
