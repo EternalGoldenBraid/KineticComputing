@@ -352,3 +352,28 @@ def test_handprints_stamp_in_world_coordinates_fade_and_cap():
     p.on = False
     p.add(9.0, q, [(0, xy)])
     assert len(p.items) == 3
+
+
+def test_hand_diag_window_speed_and_force_split_by_slot():
+    from kineticcomputing.interface.gust import gust_force
+    from kineticcomputing.interface.handdiag import HandDiag
+
+    class St:
+        def __init__(self, t, x, ok):
+            self.t, self.X, self.m = t, np.broadcast_to(np.array([[x, 0.0, 0.0]]), (2, 21, 3)).copy(), np.array([np.ones(21), ok * np.ones(21)])
+
+    d = HandDiag(window=1.0)
+    for k in range(40):
+        d.observe(St(k / 20, 0.1 * k / 20, 1.0 if k % 2 else 0.0))  # slot 0 always seen, slot 1 every other frame
+    assert d.ok_rate(0) == 1.0 and abs(d.ok_rate(1) - 0.5) < 0.1
+    assert abs(d.speed[0] - 0.1) < 1e-6
+
+    class Tr:
+        ids = np.array([0, 1])
+        clusters = [np.array([0, 1]), np.array([21, 22])]  # cluster 0 in slot 0, cluster 1 in slot 1
+
+    p, u, r = np.array([[0.0, 0.0], [0.3, 0.0]]), np.array([[1.0, 0.0], [0.0, 2.0]]), np.array([0.1, 0.0])
+    d.set_forces(r, Tr(), p, u, 0.4, 21)
+    assert np.allclose(d.force[0], gust_force(r, p[0], u[0], 0.4)[:2]) and np.allclose(d.force[1], gust_force(r, p[1], u[1], 0.4)[:2])
+    s = d.snapshot()
+    assert np.allclose(s["force_sum"], np.round(d.force[0] + d.force[1], 3))

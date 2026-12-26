@@ -42,7 +42,7 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
 
 
 
-def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, title_font=None, timing=None):
+def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, title_font=None, timing=None, hands=()):
     m = inp.map
     x0 = surf.get_width() - W
     pg.draw.rect(surf, BG, (x0, 0, W, surf.get_height()))
@@ -72,6 +72,9 @@ def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, 
         for line in (f"frame {fr['mean_ms']:.0f} ms (p95 {fr['p95_ms']:.0f}) in ms:", "  ".join(f"{k} {mean:.1f}" for mean, k, _ in top3)):
             surf.blit(font.render(line, True, DIM), (x0 + 8, y))
             y += lh
+    for line in hands:  # per-hand detection rate, node speed and force on the sphere
+        surf.blit(font.render(T.fit(font, line, W - 16), True, DIM), (x0 + 8, y))
+        y += lh
     y += 8
     if panel is not None:
         panel.draw(pg, surf, font, x0 + 8, y, W, surf.get_height() - 4)

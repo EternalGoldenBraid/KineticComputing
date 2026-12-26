@@ -26,6 +26,7 @@ from . import theme as T
 from .profile import Profiler
 from .fist import ClutchBrake, FistState, FistTracker
 from . import gesturepanel
+from .handdiag import HandDiag
 from .canvasview import draw_canvas, reset_fonts
 from .viewmap import MODES, CameraMap, ReachCal, backdrop as map_backdrop, synthetic_frame
 from .theme import BG, DIM, TEXT as FG
@@ -260,6 +261,9 @@ def parse_coarsen(v: str):
     (`anat:N` forces them) and heavy-edge matching otherwise (`edge:N` forces it); the level 99 is the top."""
     if v == "off":
         return None
+    v = v.strip().replace(" ", ":")
+    if v in ("anat", "edge"):  # a method alone: level 2 (hand: the fingers; pose: hands and feet)
+        return v, 2
     method, _, lv = v.rpartition(":")
     return method or "auto", 99 if lv == "top" else int(lv)
 
@@ -502,6 +506,7 @@ def run(args):
             raise SystemExit(e.args[0])
     view.update(select=sel, has_select=not (args.hand_live or args.face_live))
     script = getattr(inp, "script", None)
+    hdiag = HandDiag()
     dev = hasattr(inp, "map")  # developer panel is on by default for pose inputs
     title_font = pg.font.SysFont("dejavusans", 20, bold=True)
     trial = new_trial(rng, sphere, cells)
@@ -721,13 +726,13 @@ def run(args):
         return f"reach box: centre {cmap.x:+.2f} {cmap.y:+.2f}, scale {cmap.scale:.2f}, mapping {view['mapping']}"
 
     def cmd_coarsen(a):
-        v = "".join(a).replace("anat", "anat:").replace("edge", "edge:").replace("::", ":")
+        v = "".join(a).replace("anat", "anat:").replace("edge", "edge:").replace("::", ":").rstrip(":")
         try:
             ok = bool(a) and parse_coarsen(v) is not None or v == "off"
         except ValueError:
             ok = False
         if not ok:
-            return f"usage: coarsen off|N|top|anat N|edge N   (now {view['coarsen']}; off = global flux, top = one pointer)"
+            return f"usage: coarsen off|N|top|anat [N]|edge [N]   (now {view['coarsen']}; off = global flux, top = one pointer)"
         set_view("coarsen", v)
         return f"coarsen {view['coarsen']}: " + ("global flux" if not view["pointer"] else f"{0 if gstate['p'] is None else len(gstate['p'])} pointer(s)")
 
@@ -981,6 +986,9 @@ def run(args):
                 fx.gain_mod = 1.0 + 2.0 * inp.mouth_open if view["mouth"] else 1.0
                 st_now = slots_of(inp, sel.sel)
                 cmap.mirror = st_now.mirror
+                if st_now.n_seen != hdiag.seen:
+                    hdiag.seen = st_now.n_seen
+                    hdiag.observe(st_now)
                 pos = cmap.plane(st_now.img) if cmap.mode == "absolute" and st_now.img.any() else None
                 if view["pointer"]:  # local gust: one pointer per cluster of the coarsened graph drives the carrier instead of the node injection
                     if st_now.n_seen != fx._seen:
@@ -998,6 +1006,7 @@ def run(args):
                             if gstate["tracker"] is not None:
                                 gstate["p"], gstate["u"] = gstate["tracker"](fx.nodes.reshape(-1, 3), None, fx.nodes_ok.reshape(-1), st_now.t)
                                 GU.set_flux_drive(fx, gstate["p"] if len(gstate["p"]) else None, gstate["u"], POINTER_ELL)
+                                hdiag.set_forces(sphere.r, gstate["tracker"], gstate["p"], gstate["u"], POINTER_ELL, N)
                         else:
                             gstate["p"] = None
                             GU.set_flux_drive(fx, None, gstate["u"], POINTER_ELL)
@@ -1048,7 +1057,7 @@ def run(args):
                     X, m = (st.X[k], st.m[k]) if st.X.size else (None, None)
                 theta = {k: getattr(fx, k) for k in TRIAL_THETA}
                 tlog.write(frame_record(loop, sphere.t, sphere.r, sphere.v, X, m, theta, ev,
-                                        {"select": sel.name, "tracking": "lost" if state == "lost" else "ok", "detected": raw != "lost", "clutch": round(1.0 - cb.clutch.gain, 3), "brake": round(cb.brake.gain, 3), "curl": [round(c, 3) for c in getattr(inp, "curls", (0.0, 0.0))], "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
+                                        {"select": sel.name, "tracking": "lost" if state == "lost" else "ok", "detected": raw != "lost", "clutch": round(1.0 - cb.clutch.gain, 3), "brake": round(cb.brake.gain, 3), "curl": [round(c, 3) for c in getattr(inp, "curls", (0.0, 0.0))], "hands": hdiag.snapshot(), "slots": getattr(inp, "capacity", 1) if hasattr(inp, "set_capacity") else 1},
                                         cell_fields(cells, cellp, loop, sphere, predictor.status() if has_map else None, view["reach"] or None, (gstate["p"], gstate["u"], view["coarsen"], None if gstate["labels"] is None else gstate["labels"][2]))))
             prof.add("log", time.perf_counter() - t_l)
         if not paused:
@@ -1184,7 +1193,7 @@ def run(args):
             screen.blit(font.render(toast[0], True, toast[1]), (12, size[1] - LEGEND_H - 24))
         panel.draw_cmdline(pg, screen, font, 12, size[1] - LEGEND_H - 24)
         if dev and not clean:
-            draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font, prof.stats())
+            draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font, prof.stats(), hdiag.lines())
         if panel.help:
             draw_help(pg, screen, fonts, screen.get_rect(), panel.params, panel.page)
         with prof("flip"):
