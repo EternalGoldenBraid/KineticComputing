@@ -155,7 +155,8 @@ class MultiCamHandInput(HandInput):
         self.fuser = JointFuser(21, dict(zip(self.names, self.cam_models)))
         self.online = OnlineMapping() if len(order) == 2 and order[1].cam.grey and not order[0].cam.grey else None
         self.post = None
-        self.share_ema, self.syncrun, self.sync_report = None, None, None  # :sync recorder and its last result
+        self.share_ema, self.syncrun, self.sync_report = None, None, None
+        self.aligner, self._ts = None, [None] * len(order)  # clap-sync alignment (syncalign.Aligner) once :sync has finished  # :sync recorder and its last result
         self.fusion = None  # FusionView for the live view
         self.stats = [{"new": 0.0, "conf": 0.0} for _ in order]  # per camera: share of new frames with a detection, mean confidence (moving averages)
         self._apply_trust()
@@ -205,12 +206,28 @@ class MultiCamHandInput(HandInput):
             xs = [np.full((21, 2), np.nan) if p is None else np.asarray(p.img, float)[:, :2] for p in picks]
             oks = [np.full(21, p is not None) for p in picks]
             conf = [np.full(21, 0.0 if p is None else float(p.score)) for p in picks]
+            t_fuse = t
+            if self.aligner is not None and len(xs) == 2:  # read both cameras at one instant on the reference timeline
+                for i, (wk, g, nw, p) in enumerate(zip(self.workers, got, new, picks)):
+                    if nw and p is not None:
+                        self._ts[i] = self.aligner.push(wk.cam.tag, g[1], xs[i])
+                live = [i for i, p in enumerate(picks) if p is not None and self._ts[i] is not None]
+                if live:
+                    t_fuse = min(self._ts[i] for i in live)
+                    read = self.aligner.read(t_fuse)
+                    for i in live:
+                        v = read[self.workers[i].cam.tag]
+                        if v is None:  # no sample of this camera around t_fuse (gap): treat as not seen this frame
+                            xs[i], oks[i] = np.full((21, 2), np.nan), np.full(21, False)
+                            self.ok_now[i] = False
+                        else:
+                            xs[i] = v[:, :2]
             if self.online is not None and all(self.ok_now):  # paired points in the cameras' own coordinates, one clock
-                self.online.update(t, xs[1], xs[0], oks[1], oks[0], None)
+                self.online.update(t_fuse, xs[1], xs[0], oks[1], oks[0], None)
                 if self.online.converged:
                     self.fuser.cams[self.names[1]] = Camera.from_mapping(self.online.mapping, sd=0.06, bias=0.01)
             self._apply_trust()
-            self.post = self.fuser.update(t, {n: (x, c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
+            self.post = self.fuser.update(t_fuse, {n: (x, c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
             common = []  # each camera's points in the common frame: x = A^-1 (y - b)
             for n, x, o in zip(self.names, xs, oks):
                 cm = self.fuser.cams[n]
@@ -251,6 +268,15 @@ class MultiCamHandInput(HandInput):
     @property
     def status(self) -> str:
         return f"{super().status}   {self.cams_text}"
+
+    def apply_sync(self, report: dict | None) -> None:
+        """Use a finished :sync result (syncrun report) to align the cameras; None switches the alignment off."""
+        from .syncalign import Aligner
+
+        with self._lock:
+            self.sync_report = report
+            self.aligner = None if report is None else Aligner(report, [w.cam.tag for w in self.workers], report["mic_of"])
+            self._ts = [None] * len(self.workers)
 
     def _sync_telemetry(self) -> dict:
         """sync: status text while recording; sync_report: last result; sync_claps/sync_ready for the sensing panel."""

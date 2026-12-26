@@ -138,3 +138,29 @@ def test_hand_telemetry_carries_sync_and_mapping_fields():
     t = inp.telemetry()
     assert t["sync"] == "" and t["sync_claps"] == {} and t["sync_ready"] is False
     assert "map_residual" in t and t["jump"] is False
+
+
+def test_sync_alignment_removes_the_picture_lag_between_cameras():
+    from kineticcomputing.interface.sources import Cam, MultiCamHandInput
+    from test_viewmap import _FakeWorker, _hand_img
+
+    class Result:
+        def to_ref(self, name, t):
+            return np.asarray(t, float)
+
+    def spread(report):
+        rgb, ir = _FakeWorker(Cam(0, "rgb", False)), _FakeWorker(Cam(2, "ir", True))
+        inp = MultiCamHandInput([rgb, ir], start=False)
+        inp.apply_sync(report)
+        for k in range(40):
+            t = k / 30
+            rgb.push(t, _hand_img([0.2 + 0.5 * t, 0.5]))
+            ir.push(t, _hand_img([0.2 + 0.5 * (t - 0.1), 0.5]))  # the IR picture shows the hand 0.1 s earlier
+            inp.step()
+        (_, a, ok_a), (_, b, ok_b) = inp.fusion.obs
+        assert ok_a.all() and ok_b.all()
+        return float(np.abs(a - b).max())
+
+    lag = {"result": Result(), "av_latency_s": {"0:RGB": 0.0, "2:IR": 0.1}, "mic_of": {"0:RGB": "laptop", "2:IR": "laptop"}}
+    assert spread(None) > 0.04  # 0.5/s * 0.1 s
+    assert spread(lag) < 0.005

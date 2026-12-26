@@ -830,7 +830,7 @@ def run(args):
             import sounddevice as sd
 
             mics = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
-        mc.syncrun, mc.sync_report, sync_next = SyncRun([w.cam for w in mc.workers], getattr(mc.workers[0], "t0", 0.0), mics, tap=not args.headless), None, 0.0
+        mc.syncrun, sync_next = SyncRun([w.cam for w in mc.workers], getattr(mc.workers[0], "t0", 0.0), mics, tap=not args.headless), 0.0
         return mc.syncrun.status()
 
     def sync_tick():
@@ -843,7 +843,8 @@ def run(args):
         sync_next = time.perf_counter() + 0.5
         if run.ready():
             text = run.finish()
-            mc.sync_report, mc.syncrun = run.report, None
+            mc.syncrun = None
+            mc.apply_sync(run.report)
             fb.say("toast", text, sphere.t, C_OK, dur=12.0)
         else:
             fb.say("toast", run.status(), sphere.t, C_NEUTRAL, dur=0.8)

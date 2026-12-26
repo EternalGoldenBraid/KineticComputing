@@ -91,7 +91,7 @@ class SyncRun:
             ts, ds = self.tracks[c.tag]
             lat[c.tag] = av_latency(video_claps(np.array(ts), np.array(ds)), onsets.get(self.mic_of[c.tag], []))["mean"]
         offsets = {c.tag: float(result.offset_s(self.mic_of[c.tag])) for c in self.cams}
-        self.report = {"offset_s": offsets, "av_latency_s": lat, "result": result}
+        self.report = {"offset_s": offsets, "av_latency_s": lat, "result": result, "mic_of": dict(self.mic_of)}
         parts = [f"{tag} offset {1000 * offsets[tag]:+.0f} ms" + ("" if np.isnan(lat[tag]) else f", picture trails sound {1000 * lat[tag]:+.0f} ms") for tag in offsets]
         return "sync done: " + "; ".join(parts)
 
