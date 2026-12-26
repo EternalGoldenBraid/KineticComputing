@@ -38,6 +38,9 @@ dev = [
 tui = [
     "textual>=8.2.8",
 ]
+audio = [
+    "sounddevice>=0.5.6",
+]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu", group = "diff" }

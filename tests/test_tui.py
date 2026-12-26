@@ -80,13 +80,61 @@ def test_sensing_panel_renders_telemetry_and_sends_commands():
             await pilot.pause(0.6)
             shown = str(app.query_one("#cams").render()) + str(app.query_one("#fusion").render())
             assert "0:RGB" in shown and "dark" in shown and "dominant 0:RGB" in shown
+            got = []
             await pilot.press("2")
-            await pilot.press("equals_sign")
-            await pilot.pause(0.3)
-            return await asyncio.to_thread(lambda: (wait(lambda: srv.connected) and time.sleep(0.3), srv.commands())[1])
+            await asyncio.to_thread(wait, lambda: len(got.extend(srv.commands()) or got) >= 1)
+            for _ in range(3):  # a key pressed while the list re-renders can be dropped by the pilot
+                await pilot.press("equals_sign")
+                if await asyncio.to_thread(wait, lambda: len(got.extend(srv.commands()) or got) >= 2, 0.6):
+                    break
+            await asyncio.to_thread(wait, lambda: len(got.extend(srv.commands()) or got) >= 2)
+            return got
 
     try:
         cmds = asyncio.run(go())
     finally:
         srv.close()
     assert cmds == ["source pose", "blend 0.55"]
+
+
+def test_clap_sync_run_counts_claps_then_reports_offsets():
+    from kineticcomputing.interface.sources import Cam
+    from kineticcomputing.interface.syncrun import SyncRun, pick_mic
+    from test_audio_sync import make
+
+    assert pick_mic("Webcam C930e", ["Core Array Microphone", "Webcam C930e Analog Stereo"]) == "Webcam C930e Analog Stereo"
+    assert pick_mic("Integrated Camera", ["Webcam C930e Analog Stereo"]) is None
+    cams = [Cam(0, "Integrated Camera"), Cam(2, "Webcam C930e", False)]
+    run = SyncRun(cams, 0.0, ["Webcam C930e Analog Stereo"], tap=False)
+    assert run.reference == "laptop" and run.mic_of["2:RGB"] == "Webcam C930e Analog Stereo"
+    claps = [1.0, 1.6, 2.2]
+    a, b = make(claps, 4, 0.0, 0.0, seed=1), make(claps, 4, 0.08, 0.0, seed=2, gain=0.6)
+    for name, s in (("laptop", a), ("Webcam C930e Analog Stereo", b)):
+        for i in range(0, len(s.x), 4800):
+            run.feed_audio(name, s.x[i:i + 4800], s.fs, i / s.fs)
+    t = np.arange(0, 4, 1 / 30)  # the hands meet at each clap, picture 40 ms late
+    for tag in ("0:RGB", "2:RGB"):
+        d = np.full(len(t), 0.4)
+        for c in claps:
+            d = np.minimum(d, 0.01 + 0.4 * np.abs(t - c - 0.04) / 0.2)
+        for tk, dk in zip(t, d):
+            run.feed_hands(tag, tk, [np.tile([0.5 - dk / 2, 0.5], (21, 1)), np.tile([0.5 + dk / 2, 0.5], (21, 1))])
+    assert "laptop 3/3" in run.status() and run.ready()
+    text = run.finish()
+    assert "sync done" in text and abs(run.report["offset_s"]["2:RGB"] - 0.08) < 0.002 and run.report["offset_s"]["0:RGB"] == 0.0
+    assert abs(run.report["av_latency_s"]["0:RGB"] - 0.04) < 0.02
+
+
+def test_hand_telemetry_carries_sync_and_mapping_fields():
+    from kineticcomputing.interface.sources import Cam, MultiCamHandInput
+    from test_viewmap import _FakeWorker, _hand_img
+
+    rgb, ir = _FakeWorker(Cam(0, "rgb", False)), _FakeWorker(Cam(2, "ir", True))
+    inp = MultiCamHandInput([rgb, ir], start=False)
+    for k in range(5):
+        rgb.push(k / 30, _hand_img([0.5, 0.5]))
+        ir.push(k / 30, _hand_img([0.52, 0.5]))
+        inp.step()
+    t = inp.telemetry()
+    assert set(t["sync"]) >= {"claps", "offset_s", "ready", "active"} and t["sync"]["active"] is False
+    assert "map_residual" in t and t["jump"] is False

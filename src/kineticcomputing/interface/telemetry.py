@@ -30,16 +30,26 @@ class TelemetryServer:
             threading.Thread(target=self._read, args=(c,), daemon=True).start()
 
     def _read(self, c):
-        try:
-            for line in c.makefile("r"):
+        # publish() puts a short send timeout on the shared socket, so recv must survive timeouts (a makefile reader would die on the first one)
+        buf = b""
+        while not self._stop:
+            try:
+                data = c.recv(4096)
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            if not data:
+                return
+            buf += data
+            *lines, buf = buf.split(b"\n")
+            for line in lines:
                 try:
                     cmd = json.loads(line).get("cmd")
-                except ValueError:
+                except (ValueError, AttributeError):
                     continue
                 if isinstance(cmd, str) and cmd.strip():
                     self._cmds.put(cmd.strip().lstrip(":"))
-        except OSError:
-            pass
 
     @property
     def connected(self) -> int:

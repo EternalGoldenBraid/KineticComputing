@@ -25,7 +25,7 @@ from .physics import Field, Sphere, Trial, UniformField, WellField
 from . import theme as T
 from .profile import Profiler
 from .fist import ClutchBrake, FistState, FistTracker
-from .canvasview import draw_canvas
+from .canvasview import draw_canvas, reset_fonts
 from .viewmap import MODES, CameraMap, ReachCal, backdrop as map_backdrop, synthetic_frame
 from .theme import BG, DIM, TEXT as FG
 
@@ -616,9 +616,33 @@ def run(args):
             fb.say("toast", "new cue", sphere.t)
         return True
 
-    def mode_text(_):
+    def view_mode() -> str:
+        return "canvas" if cvm is not None else "plane" if view["pointer"] else "sphere"
+
+    def mode_text(a):
+        if a:
+            return cmd_mode(a)
         t, _, d = mode_info(args, inp, clock.get_fps())
-        return f"{t}: {d}"
+        return f"view {view_mode()} (:mode sphere|plane|canvas)  input {t}: {d}"
+
+    def cmd_mode(a):
+        """:mode sphere|plane|canvas switches the view live: global flux, pointer mode on the cells, or the viewport onto the canvas."""
+        nonlocal cvm
+        if a[0] not in ("sphere", "plane", "canvas"):
+            return f"usage: mode sphere|plane|canvas   (now {view_mode()})"
+        if a[0] == "canvas" and cvm is None:
+            from .canvasview import CanvasMode
+
+            cvm, cvm_seen[0] = CanvasMode(args.seed), -1
+            view["cvm"] = cvm
+        elif a[0] != "canvas" and cvm is not None:
+            cvm = None
+            view.pop("cvm", None)
+        if a[0] != "canvas":
+            set_view("coarsen", "top" if a[0] == "plane" else "off")
+        panel.params = build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop)
+        panel.sel = 0
+        return f"view {a[0]}"
 
     actions = {n: (lambda a, n=n: act(n) or "") for n in ("recal", "reset", "cue", "pause", "quit", "graph", "calibrate")}
     actions["mode"] = mode_text
@@ -766,6 +790,46 @@ def run(args):
             return "usage: cameras INDEX[,INDEX]   (known: " + ", ".join(d.tag for d in inp.devices) + f"; now {cams_label(inp.cams)})"
         return do_switch(cams=picks) if picks else "usage: cameras INDEX[,INDEX]"
 
+    sync_next = 0.0
+
+    def cmd_sync(a):
+        """:sync starts a clap sync (clap three times); :sync cancel stops it. The result is kept on the input (sync_report)."""
+        nonlocal sync_next
+        mc = getattr(inp, "inner", inp)
+        if not hasattr(mc, "syncrun"):
+            return "sync needs the hand source with cameras"
+        if a and a[0] == "cancel":
+            if mc.syncrun is not None:
+                mc.syncrun.close()
+                mc.syncrun = None
+            return "sync cancelled"
+        if mc.syncrun is not None:
+            return mc.syncrun.status()
+        from .syncrun import SyncRun
+
+        mics = []
+        if not args.headless:
+            import sounddevice as sd
+
+            mics = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
+        mc.syncrun, mc.sync_report, sync_next = SyncRun([w.cam for w in mc.workers], getattr(mc.workers[0], "t0", 0.0), mics, tap=not args.headless), None, 0.0
+        return mc.syncrun.status()
+
+    def sync_tick():
+        """Twice a second while syncing: show the claps seen; at three claps per stream fit and show the offsets."""
+        nonlocal sync_next
+        mc = getattr(inp, "inner", inp)
+        run = getattr(mc, "syncrun", None)
+        if run is None or time.perf_counter() < sync_next:
+            return
+        sync_next = time.perf_counter() + 0.5
+        if run.ready():
+            text = run.finish()
+            mc.sync_report, mc.syncrun = run.report, None
+            fb.say("toast", text, sphere.t, C_OK, dur=12.0)
+        else:
+            fb.say("toast", run.status(), sphere.t, C_NEUTRAL, dur=0.8)
+
     def cmd_blend(a):
         if not isinstance(inp, SwitchInput) or not inp.two_cameras:
             return "blend needs two cameras on the hand source"
@@ -775,7 +839,7 @@ def run(args):
             return f"usage: blend W   (0 = first camera, 1 = second; now {inp.w:.2f})"
         return f"camera trust {inp.w:.2f} (0 = RGB, 1 = IR)"
 
-    actions.update(source=cmd_source, cameras=cmd_cameras, blend=cmd_blend)
+    actions.update(sync=cmd_sync, source=cmd_source, cameras=cmd_cameras, blend=cmd_blend)
     if isinstance(inp, SwitchInput):
         opts = {label_: c for c in subsets(inp.devices) for label_ in [cams_label(c)]}
         view["switch"] = {"source": lambda: inp.source, "sources": SOURCES, "cams": lambda: cams_label(inp.cams), "cam_choices": tuple(opts), "go": do_switch, "opts": opts,
@@ -822,6 +886,7 @@ def run(args):
             who, _, span = part.partition(":")
             lo, _, hi = span.partition("-")
             held[who] = float(lo) <= sphere.t < float(hi)
+        sync_tick()
         if tele is not None:  # sensing panel: commands in through the `:` table, numbers out at 10 Hz
             for text in tele.commands():
                 name_, *a_ = text.split()
@@ -829,7 +894,7 @@ def run(args):
                 fb.say("toast", tele_reply, sphere.t, dur=2.0)
             if time.perf_counter() >= tele_next:
                 tele_next = time.perf_counter() + 0.1
-                tele.publish({"telemetry": {**(inp.telemetry() if hasattr(inp, "telemetry") else {}), "fps": round(clock.get_fps(), 1), "fusion": view["fusion"]}, "reply": tele_reply})
+                tele.publish({"telemetry": {**(inp.telemetry() if hasattr(inp, "telemetry") else {}), "fps": round(clock.get_fps(), 1), "fusion": view["fusion"], "mode": view_mode()}, "reply": tele_reply})
         while cmds_at and sphere.t >= cmds_at[0][0]:  # --cmd-at: panel commands at sim times, for headless runs
             _, text = cmds_at.pop(0)
             name_, *a_ = text.split()
@@ -1116,6 +1181,7 @@ def run(args):
     if hasattr(inp, "close"):
         inp.close()
     pg.quit()
+    reset_fonts()
     return loop.results or log, time.perf_counter() - t_wall
 
 
@@ -1146,7 +1212,9 @@ def main(argv=None):
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--hold", default="", metavar="SPEC", help="scripted key holds for headless runs: clutch:1.0-2.0,brake:3.0-4.0 (the [ and ] stand-ins for the left and right fist)")
-    ap.add_argument("--canvas", action="store_true", help="WP7.22: the screen is a viewport onto a large synthetic canvas of hex cells (words, letters); hand motion pans, rotates and zooms it with inertia; :gesture rec|stop|play|list|match; keys , . rotate and - = zoom")
+    ap.add_argument("--mode", choices=("sphere", "plane", "canvas"), default="sphere", help="view mode: sphere = the global flux pushes the sphere over the lattice; plane = pointer mode, the hand is a pointer on the hex cells (same as --coarsen top); canvas = the screen is a viewport onto a large canvas, hand motion pans, rotates and zooms it (:mode switches live)")
+    ap.add_argument("--source", choices=("hand", "pose", "face"), default=None, help="live input source (same as --hand-live / --pose-live / --face-live; switchable live with :source or the panel row)")
+    ap.add_argument("--canvas", action="store_true", help="same as --mode canvas. WP7.22: the screen is a viewport onto a large synthetic canvas of hex cells (words, letters); hand motion pans, rotates and zooms it with inertia; :gesture rec|stop|play|list|match; keys , . rotate and - = zoom")
     ap.add_argument("--telemetry", type=int, nargs="?", const=7077, default=0, metavar="PORT", help="publish numbers-only telemetry on localhost (default port 7077) for the separate sensing panel: uv run --group tui kinetic-tui")
     ap.add_argument("--cmd-at", default="", metavar="SPEC", help="panel commands at sim times for headless runs: '1.0=source pose;2.5=blend 0.3'")
     ap.add_argument("--clean", action="store_true", help="start with only the canvas visible (no HUD, legends or panel; H toggles, F fullscreen)")
@@ -1176,7 +1244,7 @@ def main(argv=None):
         picked = launcher.start_menu()
         if picked is None:
             return
-        argv = ["--preset", picked[0], "--camera", str(picked[1])]
+        argv = picked
     pre = ap.parse_known_args(argv)[0].preset
     if pre:
         ap.set_defaults(**launcher.PRESETS[pre][0])
@@ -1185,6 +1253,15 @@ def main(argv=None):
 
     specs = [x for x in str(args.camera).split(",") if x.strip()]
     devs = [] if all(x.strip().isdigit() for x in specs) else cameras.list_devices()
+    if args.source:
+        args.hand_live, args.pose_live, args.face_live = (args.source == k for k in ("hand", "pose", "face"))
+        args.overlay = True
+    if args.mode == "canvas":
+        args.canvas = True
+    elif args.canvas:
+        args.mode = "canvas"
+    if args.mode == "plane" and args.coarsen == "off":
+        args.coarsen = "top"
     args.cameras = [cameras.resolve(x, devs) for x in specs]
     args.camera = args.cameras[0]
     dests = {"--no-mirror": "mirror"}

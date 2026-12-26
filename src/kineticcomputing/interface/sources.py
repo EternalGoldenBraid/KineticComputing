@@ -114,6 +114,7 @@ class DemoWorker:
         self.cam, self.fps, self.mean, self.aspect = cam, 30.0, 0.15 if cam.grey else 0.4, 4 / 3
         self._tmpl, self._lock, self._last, self._stop = np.vstack([[0.0, 0.0], tmpl]), threading.Lock(), (0, 0.0, []), False
         self._rng, self._t0 = np.random.default_rng(cam.index), time.perf_counter()
+        self.t0 = self._t0
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -154,7 +155,7 @@ class MultiCamHandInput(HandInput):
         self.fuser = JointFuser(21, dict(zip(self.names, self.cam_models)))
         self.online = OnlineMapping() if len(order) == 2 and order[1].cam.grey and not order[0].cam.grey else None
         self.post = None
-        self.share_ema = None
+        self.share_ema, self.syncrun, self.sync_report = None, None, None  # :sync recorder and its last result
         self.fusion = None  # FusionView for the live view
         self.stats = [{"new": 0.0, "conf": 0.0} for _ in order]  # per camera: share of new frames with a detection, mean confidence (moving averages)
         self._apply_trust()
@@ -180,6 +181,10 @@ class MultiCamHandInput(HandInput):
             if not any(new):
                 return
             fresh = [g[2] if n else [] for g, n in zip(got, new)]
+            if self.syncrun is not None:
+                for wk, g, n, h in zip(self.workers, got, new, fresh):
+                    if n:
+                        self.syncrun.feed_hands(wk.cam.tag, g[1], [x.img for x in h if x.lm is not None and x.img is not None])
             first = next((h for h in fresh if any(x.lm is not None for x in h)), [])
             self.fist_state = self.fist.update(t, [(h.raw_handedness, h.lm) for h in first if h.lm is not None])
             c = {"Left": 0.0, "Right": 0.0}
@@ -247,6 +252,12 @@ class MultiCamHandInput(HandInput):
     def status(self) -> str:
         return f"{super().status}   {self.cams_text}"
 
+    def _sync_telemetry(self) -> dict:
+        """{claps: {stream: n}, offset_s: {camera: s}, ready, active, text} for the sensing panel (numbers and one status line)."""
+        run, rep = self.syncrun, self.sync_report
+        return {"active": run is not None, "claps": {} if run is None else run.claps(), "ready": bool(rep) or (run is not None and run.ready()),
+                "offset_s": {} if rep is None else rep["offset_s"], "av_latency_s": {} if rep is None else rep["av_latency_s"], "text": "" if run is None else run.status()}
+
     def telemetry(self) -> dict:
         """Numbers only: per camera fps, detection share, confidence, brightness; dominant camera and share; mapping state."""
         with self._lock:
@@ -256,7 +267,8 @@ class MultiCamHandInput(HandInput):
             dom = max(share, key=share.get) if share and max(share.values()) > 0 else None
             om = self.online
             return {"cams": cams, "share": share, "dominant": dom, "trust": self.w,
-                    "mapping": "none" if om is None else "converged" if om.converged else "fitting", "map_status": "" if om is None else _map_text(om.status), "offset_ms": 0.0 if om is None else round(1000 * om.status.offset_s, 1)}
+                    "mapping": "none" if om is None else "converged" if om.converged else "fitting", "map_status": "" if om is None else _map_text(om.status), "sync": self._sync_telemetry(), "map_residual": None if om is None else round(float(om.status.bias_floor), 4), "jump": False if om is None else bool(om.status.jump),
+                    "offset_ms": 0.0 if om is None else round(1000 * om.status.offset_s, 1)}
 
     def close(self):
         self._stop = True

@@ -36,7 +36,11 @@ PRESETS = {
              "webcam body, only the left foot counts (needs the foot in view)"),
 }
 
-GROUPS = ("Camera", ("hand", "pose", "face")), ("No camera", ("avatar", "people", "replay")), ("Subgraphs (camera)", ("hands+feet", "face-min", "foot"))
+MODES = {"sphere": ([], "the flux pushes the sphere"),
+         "plane": (["--coarsen", "top"], "the hand points at hex cells"),
+         "canvas": (["--canvas"], "hand pans, rotates, zooms a canvas")}
+
+GROUPS = ("Source (camera)", ("hand", "pose", "face")), ("No camera", ("avatar", "people", "replay")), ("Subgraphs (camera)", ("hands+feet", "face-min", "foot"))
 
 
 def load(path: Path = SETTINGS) -> dict:
@@ -89,6 +93,7 @@ class Menu:
 
     def __init__(self, cams=None, preview=None):
         self.names, self.sel, self.done, self.quit = list(PRESETS), 0, False, False
+        self.mode, self.picked = "sphere", []  # picked: device indices ticked with Space (at most two); empty = the highlighted one
         self.cams = cams_mod.list_devices() if cams is None else list(cams)
         self.pos = 0
         self.preview = preview or cams_mod.Preview()
@@ -97,6 +102,14 @@ class Menu:
     @property
     def camera(self) -> int:
         return self.cams[self.pos].index if self.cams else 0
+
+    @property
+    def camera_spec(self) -> str:
+        return ",".join(str(i) for i in (self.picked or [self.camera]))
+
+    def argv(self) -> list[str]:
+        """The command line this menu stands for: preset, camera(s), view mode."""
+        return ["--preset", self.choice, "--camera", self.camera_spec, *MODES[self.mode][0]]
 
     @property
     def uses_camera(self) -> bool:
@@ -114,6 +127,12 @@ class Menu:
             if self.cams:
                 step = 1 if e.key in (pg.K_l, pg.K_RIGHT) or ch == "l" else -1
                 self.pos = (self.pos + step) % len(self.cams)
+        elif e.key == pg.K_m or ch == "m":
+            names = list(MODES)
+            self.mode = names[(names.index(self.mode) + 1) % len(names)]
+        elif e.key == pg.K_SPACE and self.cams:
+            i = self.camera
+            self.picked = [x for x in self.picked if x != i] if i in self.picked else (self.picked + [i])[-2:]
         elif e.key in (pg.K_RETURN, pg.K_KP_ENTER):
             self.done = True
         elif e.key in (pg.K_ESCAPE, pg.K_q):
@@ -149,11 +168,20 @@ class Menu:
             surf.blit(font.render(n, True, T.ACCENT if on else T.TEXT), (xn, ry))
             surf.blit(font.render(T.fit(font, PRESETS[n][1], W - xd - x0), True, T.TEXT if on else T.DIM), (xd, ry))
         self.preview.show(self.cams[self.pos] if self.cams and self.uses_camera else None)
-        cy = y + 12
-        head = "CAMERA" + ("  (h / l)" if self.uses_camera else "  (not used by this preset)")
+        surf.blit(font.render("MODE  (m)", True, T.DIM), (x0, y))
+        mx = x0 + 120
+        for name in MODES:
+            on = name == self.mode
+            surf.blit(font.render(name, True, T.ACCENT if on else T.DIM), (mx, y))
+            if on:
+                pg.draw.line(surf, T.ACCENT, (mx, y + 22), (mx + font.size(name)[0], y + 22), 2)
+            mx += font.size(name)[0] + 28
+        surf.blit(font.render(T.fit(font, MODES[self.mode][1], W - mx - x0), True, T.TEXT), (mx + 8, y))
+        cy = y + 34
+        head = "CAMERA" + ("  (h / l move, Space ticks up to two)" if self.uses_camera else "  (not used by this preset)")
         surf.blit(font.render(head, True, T.DIM), (x0, cy))
         pg.draw.line(surf, T.BARK, (x0 + font.size(head)[0] + 14, cy + 10), (W - x0, cy + 10), 1)
-        box = pg.Rect(W - x0 - 292, cy + 26, 292, 164)
+        box = pg.Rect(W - x0 - 292, cy + 26, 292, 136)
         rows = max(1, min(5, (box.bottom - cy - 26) // 26))
         first = min(max(self.pos - rows + 1, 0), max(len(self.cams) - rows, 0))
         for i, d in enumerate(self.cams[first:first + rows], first):
@@ -161,11 +189,12 @@ class Menu:
             ry = cy + 30 + 26 * (i - first)
             if on:
                 pg.draw.rect(surf, T.ACCENT, (x0 - 4, ry - 2, 3, 22))
-            surf.blit(font.render(T.fit(font, d.label, box.x - xn - 24), True, T.TEXT if on else T.DIM), (xn, ry))
+            tick = "[x] " if d.index in self.picked else "[ ] "
+            surf.blit(font.render(T.fit(font, tick + d.label, box.x - xn - 24), True, T.TEXT if on else T.DIM), (xn, ry))
         if not self.cams:
             surf.blit(font.render("no capture device found", True, T.CLAY), (xn, cy + 30))
         self._draw_preview(pg, surf, font, box)
-        surf.blit(font.render(T.fit(font, "j k  move     Enter  start     h l  camera     Esc  quit      flags still override a preset", W - 2 * x0), True, T.DIM), (x0, H - 36))
+        surf.blit(font.render(T.fit(font, "j k  source   m  mode   h l  camera   Space  tick   Enter  start   Esc  quit    flags still override", W - 2 * x0), True, T.DIM), (x0, H - 36))
 
     def _draw_preview(self, pg, surf, font, box) -> None:
         pg.draw.rect(surf, T.PANEL, box)
@@ -204,4 +233,4 @@ def start_menu():
         clock.tick(30)
     menu.preview.close()
     pg.quit()
-    return None if menu.quit else (menu.choice, menu.camera)
+    return None if menu.quit else menu.argv()

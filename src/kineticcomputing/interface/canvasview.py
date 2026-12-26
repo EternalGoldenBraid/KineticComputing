@@ -101,6 +101,11 @@ class _Labels:
 _labels = {}
 
 
+def reset_fonts():
+    """Drop cached fonts: they dangle after pygame.quit()."""
+    _labels.clear()
+
+
 def viewport_corners(aspect):
     return np.array([[-aspect, -1], [aspect, -1], [aspect, 1], [-aspect, 1]], float)
 

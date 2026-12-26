@@ -443,3 +443,26 @@ def test_param_clip_numbers_follow_the_parameter_and_clip_encodes(tmp_path):
     assert peaks == sorted(peaks) and peaks[0] < peaks[-1]  # same motion, stronger push_gain, stronger force
     if shutil.which("ffmpeg"):
         assert 0 < (tmp_path / res["clip"]).stat().st_size < 500_000
+
+
+def test_start_menu_mode_and_camera_multiselect_build_the_command_line():
+    from kineticcomputing.interface.cameras import Device
+    from kineticcomputing.interface.launcher import Menu
+
+    m = Menu(cams=[Device(0, "A", False), Device(2, "A", True)], preview=FakePreview())
+    assert m.argv() == ["--preset", "hand", "--camera", "0"]
+    m.key(pg, key(pg.K_m, "m"))
+    m.key(pg, key(pg.K_m, "m"))
+    m.key(pg, key(pg.K_SPACE, " "))
+    m.key(pg, key(pg.K_l, "l"))
+    m.key(pg, key(pg.K_SPACE, " "))
+    assert m.argv() == ["--preset", "hand", "--camera", "0,2", "--canvas"]
+    m.key(pg, key(pg.K_SPACE, " "))  # unticks the highlighted one
+    assert m.camera_spec == "0"
+
+
+def test_mode_command_switches_view_live_and_flags_parse(tmp_path):
+    from kineticcomputing.interface.app import main
+
+    main(["--headless", "--preset", "avatar", "--cmd-at", "0.2=mode canvas;0.6=mode plane;1.0=mode sphere", "--seconds", "1.4", "--out", str(tmp_path)])
+    main(["--headless", "--preset", "avatar", "--mode", "canvas", "--seconds", "0.5", "--out", str(tmp_path)])
