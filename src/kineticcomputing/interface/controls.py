@@ -68,6 +68,7 @@ PARAM_DOC = {
     "predict": ("choice", "view only: where the predictor expects the sphere to go (amber, ~1 s, never a force) and the coast reference (dim sage: where it stops if the wind is not driven further)"),
     "learn": ("choice", "the predictor's online learning, independent of the substrate: on = learns from the wind it observes, frozen = keeps what it knows, off = no prediction"),
     "overlay": ("switch", "view only: camera image behind the cube"),
+    "fusion": ("switch", "view only (U): the fused hand as a graph with a 1-sigma ellipse per node, and each camera's own points in its colour, joined to the fused node by a line"),
     "graph": ("switch", "view only: draw the skeleton and the nodes that count"),
 }
 
@@ -196,6 +197,7 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
     P.append(Param("overlay", lambda: state["overlay"], lambda v: on_view("overlay", bool(v))))
     if mapper is not None:
         P.append(Param("graph", lambda: state["graph"], lambda v: on_view("graph", bool(v))))
+        P.append(Param("fusion", lambda: state["fusion"], lambda v: on_view("fusion", bool(v))))
     return P
 
 

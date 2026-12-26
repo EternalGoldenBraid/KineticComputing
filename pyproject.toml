@@ -16,6 +16,7 @@ dependencies = [
 kineticcomputing = "kineticcomputing:main"
 kinetic = "kineticcomputing.interface.app:main"
 kinetic-sandbox = "kineticcomputing.interface.app:main"  # old name
+kinetic-tui = "kineticcomputing.interface.tui:main"
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
@@ -33,6 +34,9 @@ dev = [
     "plotly>=7.2.0",
     "pygame>=2.6.1",
     "pytest>=9.2.0",
+]
+tui = [
+    "textual>=8.2.8",
 ]
 
 [tool.uv.sources]

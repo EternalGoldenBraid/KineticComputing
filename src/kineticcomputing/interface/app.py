@@ -330,9 +330,9 @@ def _build_live(args, pg, fist_tracker):
     def build(source, cams, w):
         if args.headless:
             if source == "hand":
-                from .hand_input import HandDemoInput
+                from .sources import DemoWorker, MultiCamHandInput
 
-                return HandDemoInput(mirror), "HAND (synthetic, headless)"
+                return MultiCamHandInput([DemoWorker(c) for c in cams], mirror, 4 / 3, fist_tracker, w), "HAND (synthetic cameras, headless)"
             if source == "face":
                 from .face_input import FaceDemoInput
 
@@ -417,6 +417,7 @@ def run(args):
     from .controlmode import Flux
     from .controls import ControlPanel, build_params, draw_help
     from .devpanel import C_BAD, C_NEUTRAL, C_OK, Feedback, TrackingGate, draw_banner, draw_dev, input_state
+    from .fusionview import draw_fusion
     from .graphview import draw_flux, draw_graph
     from .selectstate import SelectState
     from .slotstate import slots_of
@@ -432,7 +433,7 @@ def run(args):
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
             "predict": args.predict, "learn": "on", "cells": args.cells,
             "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off",
-            "clean": args.clean, "cb": None, "fist": None,
+            "clean": args.clean, "fusion": False, "cb": None, "fist": None,
             "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
     cb = ClutchBrake()
     view["cb"], view["fist"] = cb, fist_tracker
@@ -446,6 +447,12 @@ def run(args):
         view["cvm"] = cvm
     view["cmap"] = cmap
     rcal = ReachCal()
+    tele, tele_reply, tele_next = None, "", 0.0
+    if args.telemetry:
+        from .telemetry import TelemetryServer
+
+        tele = TelemetryServer(args.telemetry)
+        print(f"telemetry on 127.0.0.1:{tele.port}  (kinetic-tui --port {tele.port})")
     cmds_at = sorted((float(t_), c_.strip()) for t_, _, c_ in (x.partition("=") for x in args.cmd_at.split(";") if x.strip()))
     from . import hexgrid
 
@@ -542,6 +549,8 @@ def run(args):
         if key == "slots":
             inp.set_capacity(value)
             fb.say("toast", f"tracking {value} slot(s), restarted", sphere.t, C_NEUTRAL)
+        if key == "fusion" and value:
+            view["overlay"] = True
         if key == "graph" and value and hasattr(inp, "map"):
             view["overlay"] = True  # the graph lives in image space
         if key == "overlay" and not value:
@@ -551,6 +560,8 @@ def run(args):
         nonlocal trial, trail, paused, running
         if name == "quit":
             running = False
+        elif name == "fusion":
+            set_view("fusion", not view["fusion"])
         elif name == "graph" and hasattr(inp, "map"):
             set_view("graph", not view["graph"])
             fb.say("toast", f"graph view {'on' if view['graph'] else 'off'}", sphere.t, dur=1.5)
@@ -640,6 +651,13 @@ def run(args):
         set_view("clean", a[0] == "off")
         return f"ui {a[0]}"
 
+    def cmd_fusion(a):
+        if a and a[0] in ("on", "off"):
+            set_view("fusion", a[0] == "on")
+        elif a:
+            return "usage: fusion on|off   (U toggles; the joint posterior, covariance ellipses and each camera's points)"
+        return f"fusion view {'on' if view['fusion'] else 'off'}"
+
     def cmd_mapping(a):
         if not a or a[0] not in MODES:
             return f"usage: mapping absolute|relative   (now {view['mapping']})"
@@ -707,7 +725,7 @@ def run(args):
             return "gestures need --canvas"
         return cvm.command(a, sphere.t)
 
-    actions.update(gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
+    actions.update(fusion=cmd_fusion, gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
     from .sources import SOURCES, SwitchInput, label as cams_label, subsets
 
     def rebuild_panel():
@@ -761,7 +779,7 @@ def run(args):
         view["switch"] = {"source": lambda: inp.source, "sources": SOURCES, "cams": lambda: cams_label(inp.cams), "cam_choices": tuple(opts), "go": do_switch, "opts": opts,
                           "blend": lambda: inp.w, "set_blend": lambda v: inp.set_blend(v), "two": lambda: inp.two_cameras}
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal"}
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal", pg.K_u: "fusion"}
     if args.trials:
         trials_on(True)
     prof = Profiler(keep_all=args.profile)
@@ -802,6 +820,14 @@ def run(args):
             who, _, span = part.partition(":")
             lo, _, hi = span.partition("-")
             held[who] = float(lo) <= sphere.t < float(hi)
+        if tele is not None:  # sensing panel: commands in through the `:` table, numbers out at 10 Hz
+            for text in tele.commands():
+                name_, *a_ = text.split()
+                tele_reply = str(actions[name_](a_)) if name_ in actions else f"unknown command: {name_}"
+                fb.say("toast", tele_reply, sphere.t, dur=2.0)
+            if time.perf_counter() >= tele_next:
+                tele_next = time.perf_counter() + 0.1
+                tele.publish({"telemetry": {**(inp.telemetry() if hasattr(inp, "telemetry") else {}), "fps": round(clock.get_fps(), 1), "fusion": view["fusion"]}, "reply": tele_reply})
         while cmds_at and sphere.t >= cmds_at[0][0]:  # --cmd-at: panel commands at sim times, for headless runs
             _, text = cmds_at.pop(0)
             name_, *a_ = text.split()
@@ -973,7 +999,11 @@ def run(args):
         def graph_layers(scene):
             info["graph"] = draw_graph(pg, scene, inp, font, sel.sel if view["has_select"] else None, gstate["labels"][0] if view["pointer"] and gstate["labels"] else None, *gm, quiet=quiet)
             info["flux"] = draw_flux(pg, scene, inp, fx, font, org, quiet=quiet)
-        extra = graph_layers if view["graph"] and use_ov and hasattr(inp, "map") else None
+        def fusion_layer(scene, a=graph_layers if view["graph"] else None):
+            if a:
+                a(scene)
+            info["fusion"] = draw_fusion(pg, scene, inp, font, *gm, quiet=quiet)
+        extra = fusion_layer if view["fusion"] and absolute and use_ov and hasattr(inp, "map") else graph_layers if view["graph"] and use_ov and hasattr(inp, "map") else None
         if nodes is not None:
             dots = lambda scene, a=extra: (a(scene) if a else None, [pg.draw.circle(scene, T.SAGE, cam.project(q)[0], 3) for q in nodes])
             extra = dots
@@ -1019,7 +1049,7 @@ def run(args):
             draw(pg, screen, font, cam, sphere, trial, field, f, trail, log, mode, status, backdrop, rect,
                  title_font, extra, viz, loop, pl, inp, clean, quiet)
         if in_bars:
-            lines = [info.get("graph"), info.get("flux")] + (["heat: energy density   arrows: F, colour |F|   slice z = 0 through the sphere"] if viz is not None and viz[1] is not None else [])
+            lines = [info.get("graph"), info.get("fusion"), info.get("flux")] + (["heat: energy density   arrows: F, colour |F|   slice z = 0 through the sphere"] if viz is not None and viz[1] is not None else [])
             slots_ = [(bar_t, k) for k in range(bar_t.h // lh_bar)] + [(bar_b, k) for k in range(bar_b.h // lh_bar)]
             for line, (bar, k) in zip([x for x in lines if x], slots_):
                 screen.blit(font.render(T.fit(font, line, bar.w - 24), True, T.DIM), (bar.x + 12, bar.y + 2 + k * lh_bar))
@@ -1079,6 +1109,8 @@ def run(args):
         tlog.close()
     if wlog is not None:
         wlog.close()
+    if tele is not None:
+        tele.close()
     if hasattr(inp, "close"):
         inp.close()
     pg.quit()
@@ -1113,6 +1145,7 @@ def main(argv=None):
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--hold", default="", metavar="SPEC", help="scripted key holds for headless runs: clutch:1.0-2.0,brake:3.0-4.0 (the [ and ] stand-ins for the left and right fist)")
     ap.add_argument("--canvas", action="store_true", help="WP7.22: the screen is a viewport onto a large synthetic canvas of hex cells (words, letters); hand motion pans, rotates and zooms it with inertia; :gesture rec|stop|play|list|match; keys , . rotate and - = zoom")
+    ap.add_argument("--telemetry", type=int, nargs="?", const=7077, default=0, metavar="PORT", help="publish numbers-only telemetry on localhost (default port 7077) for the separate sensing panel: uv run --group tui kinetic-tui")
     ap.add_argument("--cmd-at", default="", metavar="SPEC", help="panel commands at sim times for headless runs: '1.0=source pose;2.5=blend 0.3'")
     ap.add_argument("--clean", action="store_true", help="start with only the canvas visible (no HUD, legends or panel; H toggles, F fullscreen)")
     ap.add_argument("--mapping", choices=MODES, default=None, help="camera image to plane: absolute = the position in the image decides (default for live inputs), relative = from the wrist at calibration")

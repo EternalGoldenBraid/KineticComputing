@@ -17,6 +17,7 @@ import numpy as np
 from .fist import FistTracker, person_hand
 from .fuse_joint import Camera, JointFuser, trust_from_blend
 from .fuse_online import OnlineMapping
+from .fusionview import FusionView
 from .hand import HandFrame
 from .hand_input import HandInput
 
@@ -64,7 +65,7 @@ class CameraWorker:
         cv2.setNumThreads(1)
         from .hand import MediaPipeHand
 
-        self.cam, self.t0, self.fps = cam, t0, 0.0
+        self.cam, self.t0, self.fps, self.mean = cam, t0, 0.0, 0.0  # mean: frame brightness 0..1 (a darkness warning; the frame itself is never kept)
         self._cap = cv2.VideoCapture(cam.index)
         if not self._cap.isOpened():
             raise SystemExit(f"cannot open camera {cam.index}")
@@ -81,6 +82,7 @@ class CameraWorker:
             if not ok:
                 break
             t = time.perf_counter() - self.t0
+            self.mean = float(img[::16, ::16].mean()) / 255.0
             hfs = self._det.detect_all(img, t)
             if prev is not None:
                 self.fps = 0.9 * self.fps + 0.1 / max(t - prev, 1e-3)
@@ -98,6 +100,47 @@ class CameraWorker:
         self._cap.release()
 
 
+def _map_text(st) -> str:
+    return f"{st.n_pairs} pairs, floor {st.bias_floor:.3f}" + (", jump" if st.jump else "") + (", frozen" if st.frozen else "")
+
+
+class DemoWorker:
+    """A synthetic camera for headless runs: a circling hand at 30 Hz. The grey (IR) camera is offset, noisier, less confident and
+    misses every third frame, like the strobe; the RGB camera sees every frame."""
+
+    def __init__(self, cam: Cam, t0: float = 0.0):
+        k = np.arange(1, 21)
+        tmpl = np.column_stack([((k - 1) // 4 - 2) * 0.012 * (1 + 0.3 * ((k - 1) % 4)), -((k - 1) % 4 + 1) * 0.03])
+        self.cam, self.fps, self.mean, self.aspect = cam, 30.0, 0.15 if cam.grey else 0.4, 4 / 3
+        self._tmpl, self._lock, self._last, self._stop = np.vstack([[0.0, 0.0], tmpl]), threading.Lock(), (0, 0.0, []), False
+        self._rng, self._t0 = np.random.default_rng(cam.index), time.perf_counter()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        n = 0
+        while not self._stop:
+            n += 1
+            t = time.perf_counter() - self._t0
+            c = np.array([0.5 + 0.15 * np.sin(0.8 * t), 0.65 + 0.1 * np.cos(0.8 * t)])
+            img = c + self._tmpl
+            if self.cam.grey:
+                img = img + np.array([0.02, -0.01]) + self._rng.normal(0, 0.006, img.shape)
+            miss = self.cam.grey and n % 3 == 0
+            hf = [] if miss else [HandFrame(t, np.column_stack([self._tmpl, np.zeros(21)]), np.ones(21), 0.0, img, "Right", False, 0, 0.6 if self.cam.grey else 0.95, "Left")]
+            with self._lock:
+                self._last = (self._last[0] + 1, t, hf)
+            time.sleep(1 / 30)
+
+    def latest(self):
+        with self._lock:
+            return self._last
+
+    def close(self):
+        self._stop = True
+        self._thread.join(timeout=2)
+
+
 class MultiCamHandInput(HandInput):
     """Hand input from one or two cameras. `step()` (a ticker thread at `rate`, or called directly in tests) combines the newest
     result of each camera into one HandFrame and pushes it. `workers` are objects with `.cam` (Cam), `.fps`, `.latest()`, `.close()`."""
@@ -111,6 +154,9 @@ class MultiCamHandInput(HandInput):
         self.fuser = JointFuser(21, dict(zip(self.names, self.cam_models)))
         self.online = OnlineMapping() if len(order) == 2 and order[1].cam.grey and not order[0].cam.grey else None
         self.post = None
+        self.share_ema = None
+        self.fusion = None  # FusionView for the live view
+        self.stats = [{"new": 0.0, "conf": 0.0} for _ in order]  # per camera: share of new frames with a detection, mean confidence (moving averages)
         self._apply_trust()
         self._seq = [0] * len(order)
         self.ok_now = [False] * len(order)
@@ -146,6 +192,11 @@ class MultiCamHandInput(HandInput):
             self.curls = (c["Left"], c["Right"])
             picks = [pointer_hand(h, self.fist_state, self.fist.mirrored) for h in fresh]
             self.ok_now = [p is not None for p in picks]
+            for st, nw, p in zip(self.stats, new, picks):
+                if nw:
+                    st["new"] += 0.05 * ((p is not None) - st["new"])
+                    if p is not None:
+                        st["conf"] += 0.1 * (float(p.score) - st["conf"])
             xs = [np.full((21, 2), np.nan) if p is None else np.asarray(p.img, float)[:, :2] for p in picks]
             oks = [np.full(21, p is not None) for p in picks]
             conf = [np.full(21, 0.0 if p is None else float(p.score)) for p in picks]
@@ -155,6 +206,13 @@ class MultiCamHandInput(HandInput):
                     self.fuser.cams[self.names[1]] = Camera.from_mapping(self.online.mapping, sd=0.06, bias=0.01)
             self._apply_trust()
             self.post = self.fuser.update(t, {n: (x, c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
+            common = []  # each camera's points in the common frame: x = A^-1 (y - b)
+            for n, x, o in zip(self.names, xs, oks):
+                cm = self.fuser.cams[n]
+                common.append((n, (x - cm.b) @ np.linalg.inv(cm.A).T, o))
+            self.fusion = FusionView(self.post, common)
+            sh = self.post.share.sum(0) / max(self.post.share.sum(), 1e-9)
+            self.share_ema = sh if self.share_ema is None else self.share_ema + 0.05 * (sh - self.share_ema)
             base = next((p for p in picks if p is not None), None)
             ok = self.post.ok
             if base is None or not ok.any():
@@ -188,6 +246,17 @@ class MultiCamHandInput(HandInput):
     @property
     def status(self) -> str:
         return f"{super().status}   {self.cams_text}"
+
+    def telemetry(self) -> dict:
+        """Numbers only: per camera fps, detection share, confidence, brightness; dominant camera and share; mapping state."""
+        with self._lock:
+            cams = [{"name": n, "fps": round(wk.fps, 1), "new": round(st["new"], 2), "conf": round(st["conf"], 2), "mean": round(float(getattr(wk, "mean", 0.0)), 2), "seen": bool(ok)}
+                    for n, wk, st, ok in zip(self.names, self.workers, self.stats, self.ok_now)]
+            share = {} if self.share_ema is None else {n: round(float(x), 2) for n, x in zip(self.names, self.share_ema)}
+            dom = max(share, key=share.get) if share and max(share.values()) > 0 else None
+            om = self.online
+            return {"cams": cams, "share": share, "dominant": dom, "trust": self.w,
+                    "mapping": "none" if om is None else "converged" if om.converged else "fitting", "map_status": "" if om is None else _map_text(om.status), "offset_ms": 0.0 if om is None else round(1000 * om.status.offset_s, 1)}
 
     def close(self):
         self._stop = True
@@ -238,6 +307,10 @@ class SwitchInput:
         self.w = float(np.clip(w, 0.0, 1.0))
         if hasattr(self.inner, "w"):
             self.inner.w = self.w
+
+    def telemetry(self) -> dict:
+        t = self.inner.telemetry() if hasattr(self.inner, "telemetry") else {}
+        return {"source": self.source, "cams_selected": [c.tag for c in self.cams], "devices": [c.tag for c in self.devices], "generation": self.generation, **t}
 
     @property
     def two_cameras(self) -> bool:
