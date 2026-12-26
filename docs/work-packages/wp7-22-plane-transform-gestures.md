@@ -27,6 +27,10 @@ clutch/brake   left fist: T_t ignored; right fist: extra damping    (WP7.21)
 saved gesture  named trajectory q(t) in transform space, stored, replayed and matched
 ```
 
+## Target for now: a virtual canvas
+
+No web page for now. The paper is a large virtual canvas and the screen is a viewport onto it: q is the viewport's pan, zoom and rotation, so the user climbs the canvas by moving the hand. The canvas holds the hex cells of [7.19](/work-packages/wp7-19-hex-cell-substrate) at several scales (letters, words, phrases), so zooming moves between levels of a token hierarchy. The cue becomes a place on the canvas. This is the same space where a phrase prior can later bias the glide toward likely next cells (compare the zooming text entry of Dasher; a reference to check, not a claim of equivalence). Saved gestures are then paths on the canvas.
+
 The sphere of 7.20 is the one-point special case (pan only). Rotation and scale come free with two or more points, which the pointer coarsening of 7.20 already provides.
 
 ## Questions
@@ -35,10 +39,10 @@ The sphere of 7.20 is the one-point special case (pan only). Rotation and scale 
 - Is the similarity enough, or does the hand's tilt need the affine family?
 - What is the rest state and the home position: a spring toward q_rest, or free glide until the clutch?
 - Gesture matching: dynamic time warping on q(t), or a learned embedding later (long-term vision).
-- The effector: a separate module that turns q into wheel, drag and pinch events for a browser. Under Wayland this needs a virtual input device. Not in scope for the first step.
+- Canvas content: a synthetic tiled canvas with hex cells at 2 to 3 zoom levels, and a cue location. A browser or OS effector (wheel, drag, pinch; Wayland needs a virtual input device) is out of scope.
 
 ## Work split
 
 - **Cairn:** `transform.py`: the Procrustes increment (with weights, dropout and the clutch), the second-order state, the coast rollout for the ghost, gesture storage and a first matcher; synthetic tests (known transforms recovered, noise, glide energy).
-- **Moss:** a paper view in the app (a textured rectangle transformed by q, the ghost of the glide, trails), gesture record, save and replay commands, HUD state.
+- **Moss:** a canvas view in the app (a large synthetic canvas, the viewport transformed by q, the ghost of the glide, trails), gesture record, save and replay commands, HUD state.
 - **Vernier:** the synthetic hand that swipes a flick and a slow drag, recovered transform error, and the glide length against the damping.
