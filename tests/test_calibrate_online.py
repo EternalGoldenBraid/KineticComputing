@@ -1,0 +1,129 @@
+import numpy as np
+
+from kineticcomputing.interface.calibrate_online import OnlineCalibrator, default_path, identity_matches, layout
+from kineticcomputing.interface.camgeom import CameraPose, intrinsics
+
+K = intrinsics(640, 480, 60)
+
+
+def rot_y(a):
+    return np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+
+
+def rot_x(a):
+    return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+
+
+# camera i sees the scene from a pose; the reference (0) is the identity
+TRUE = [CameraPose(np.eye(3), np.zeros(3), K), CameraPose(rot_y(0.3), np.array([-0.3, 0.0, 0.05]), K),
+        CameraPose(rot_y(-0.25) @ rot_x(0.1), np.array([0.35, 0.05, 0.0]), K), CameraPose(rot_x(-0.2), np.array([0.0, 0.3, 0.05]), K)]
+
+
+def stream(rng, n_frames, cams, noise=0.5, n=21):
+    base = rng.normal(0, 0.05, (n, 3))
+    for k in range(n_frames):
+        X = base + rng.normal(0, 0.03, (n, 3)) + np.array([*rng.normal(0, 0.12, 2), 0.8 + rng.normal(0, 0.12)])
+        yield float(k), {i: (TRUE[i].project(X) + rng.normal(0, noise, (n, 2)), None) for i in cams}
+
+
+def err(pose, truth):
+    ang = np.degrees(np.arccos(np.clip((np.trace(pose.R @ truth.R.T) - 1) / 2, -1, 1)))
+    u, v = pose.t / np.linalg.norm(pose.t), truth.t / np.linalg.norm(truth.t)
+    return ang, np.degrees(np.arccos(np.clip(u @ v, -1, 1)))
+
+
+def test_layouts_face_the_origin_and_are_distinct():
+    for kind in ("sphere", "square"):
+        ps = layout(kind, 5)
+        assert len(ps) == 5 and len({tuple(np.round(p.centre, 3)) for p in ps}) == 5
+        for p in ps:
+            assert np.allclose(p.R @ p.R.T, np.eye(3), atol=1e-9) and p.R[2] @ (-p.centre) > 0 or kind == "square"
+    assert np.allclose([np.linalg.norm(p.centre) for p in layout("sphere", 6, radius=2.0)], 2.0)
+
+
+def test_converges_from_placeholders_on_one_global_scale_and_adding_a_camera_keeps_the_others():
+    rng = np.random.default_rng(0)
+    oc = OnlineCalibrator([K] * 4, ref=0)
+    for i in (2, 3):
+        oc.remove_camera(i)
+    s0 = oc.state()
+    assert s0[1]["placeholder"] and s0[1]["verdict"] == "pending"
+    for t, o in stream(rng, 70, (0, 1)):
+        oc.update(t, o)
+    s1 = oc.state()[1]
+    assert s1["calibrated"] and max(err(s1["pose"], TRUE[1])) < 4, err(s1["pose"], TRUE[1])
+    pose_before = oc.state()[1]["pose"]
+    for i in (2, 3):
+        oc.add_camera(i)
+    assert oc.state()[1]["calibrated"] and oc.state()[2]["placeholder"]
+    for t, o in stream(rng, 90, (0, 1, 2, 3)):
+        oc.update(t, o)
+    st = oc.state()
+    ratios = []
+    for i in (1, 2, 3):
+        assert st[i]["calibrated"] and max(err(st[i]["pose"], TRUE[i])) < 4, (i, err(st[i]["pose"], TRUE[i]))
+        ratios.append(np.linalg.norm(st[i]["pose"].t) / np.linalg.norm(TRUE[i].t))
+    assert max(ratios) / min(ratios) < 1.25, ratios  # one global scale
+    assert max(err(pose_before, st[1]["pose"])) < 4  # camera 1 was not reset
+    assert all(st[i]["verdict"] == "agree" for i in (1, 2, 3)), {i: st[i]["reasons"] for i in (1, 2, 3)}
+
+
+def test_near_duplicate_frames_dropped_and_window_bounded():
+    rng = np.random.default_rng(1)
+    oc = OnlineCalibrator([K, K], window=20)
+    t, o = next(stream(rng, 1, (0, 1)))
+    assert oc.update(t, o) and not oc.update(t + 1, o)
+    for t, o in stream(rng, 60, (0, 1)):
+        oc.update(t, o)
+    assert len(oc.frames) <= 20
+
+
+def _fitted(rng, cams=(0, 1), n=60, **kw):
+    oc = OnlineCalibrator([K] * (max(cams) + 1), **kw)
+    for i in cams:
+        oc.set_identity(i, f"Cam {i}", 640, 480, i)
+    for t, o in stream(rng, n, cams):
+        oc.update(t, o)
+    return oc
+
+
+def test_save_load_roundtrip_and_identity_matching(tmp_path):
+    oc = _fitted(np.random.default_rng(2))
+    path = oc.save(tmp_path / "c.json", now="2026-12-26T12:00:00+00:00")
+    assert "pts" not in path.read_text() and "obs" not in path.read_text()
+    ld = OnlineCalibrator.load(path)
+    a, b = oc.state()[1], ld.state()[1]
+    assert np.allclose(a["pose"].R, b["pose"].R) and np.allclose(a["pose"].t, b["pose"].t)
+    assert b["loaded"] and b["calibrated"] and b["identity"]["label"] == "Cam 1" and b["K_source"] == "fov-guess"
+    same = [{"label": "Cam 0", "width": 640, "height": 480, "index": 0}, {"label": "Cam 1", "width": 640, "height": 480, "index": 1}]
+    assert identity_matches(ld, same) == {0: 0, 1: 1} and identity_matches(path, same[::-1]) == {0: 1, 1: 0}
+    other = [{"label": "USB cam", "width": 640, "height": 480, "index": 0}, same[1]]
+    assert identity_matches(ld, other) == {0: None, 1: 1}
+    assert identity_matches(ld, [{**same[0], "width": 1280}, same[1]])[0] is None
+    assert default_path(list(ld.identities.values()), "20261226").name.startswith("calib-cam-0")
+
+
+def test_loaded_calibration_refines_and_drift_is_detected(tmp_path):
+    path = _fitted(np.random.default_rng(3)).save(tmp_path / "c.json")
+    ok = OnlineCalibrator.load(path)
+    for t, o in stream(np.random.default_rng(4), 30, (0, 1)):
+        ok.update(t, o)
+    assert ok.drift_check() == "ok" and ok.state()[1]["calibrated"]
+    bumped = OnlineCalibrator.load(path)
+    TRUE[1] = CameraPose(rot_y(0.3) @ rot_x(0.12), TRUE[1].t, K)  # camera 1 pitched by about 7 degrees
+    try:
+        for t, o in stream(np.random.default_rng(5), 30, (0, 1)):
+            bumped.update(t, o)
+    finally:
+        TRUE[1] = CameraPose(rot_y(0.3), np.array([-0.3, 0.0, 0.05]), K)
+    assert bumped.drift_check() == "moved?"
+
+
+def test_same_device_pair_is_flagged():
+    oc = OnlineCalibrator([K, K])
+    oc.set_identity(0, "Integrated Camera", 640, 480, 0)
+    oc.set_identity(1, "Integrated Camera", 640, 480, 1)
+    for t, o in stream(np.random.default_rng(6), 40, (0, 1)):
+        oc.update(t, o)
+    st = oc.state()[1]
+    assert st["verdict"] == "disagree" and any("same device" in r for r in st["reasons"])

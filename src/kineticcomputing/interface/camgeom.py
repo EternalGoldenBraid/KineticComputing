@@ -89,12 +89,13 @@ def essential_ransac(x1, x2, thresh: float = 0.005, iters: int = 200, seed: int 
 
 def triangulate(P1, P2, x1, x2) -> np.ndarray:
     """Linear (DLT) triangulation of normalised points; P are 3x4 on normalised coordinates. -> (N,3)."""
-    out = np.empty((len(x1), 3))
-    for k in range(len(x1)):
-        A = np.stack([x1[k, 0] * P1[2] - P1[0], x1[k, 1] * P1[2] - P1[1], x2[k, 0] * P2[2] - P2[0], x2[k, 1] * P2[2] - P2[1]])
-        X = np.linalg.svd(A)[2][-1]
-        out[k] = X[:3] / X[3] if abs(X[3]) > 1e-12 else np.nan
-    return out
+    if len(x1) == 0:
+        return np.empty((0, 3))
+    A = np.stack([x1[:, 0, None] * P1[2] - P1[0], x1[:, 1, None] * P1[2] - P1[1],
+                  x2[:, 0, None] * P2[2] - P2[0], x2[:, 1, None] * P2[2] - P2[1]], 1)
+    X = np.linalg.svd(A)[2][:, -1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(np.abs(X[:, 3:]) > 1e-12, X[:, :3] / X[:, 3:], np.nan)
 
 
 def recover_pose(E, x1, x2):
@@ -106,6 +107,9 @@ def recover_pose(E, x1, x2):
         Vt[-1] *= -1
     W = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1.0]])
     P1, best = np.hstack([np.eye(3), np.zeros((3, 1))]), None
+    if len(x1) > 64:  # cheirality needs only a sample
+        sel = np.random.default_rng(0).choice(len(x1), 64, replace=False)
+        x1, x2 = x1[sel], x2[sel]
     for R in (U @ W @ Vt, U @ W.T @ Vt):
         for t in (U[:, 2], -U[:, 2]):
             X = triangulate(P1, np.hstack([R, t.reshape(3, 1)]), x1, x2)
@@ -158,7 +162,7 @@ class Calibration:
 
 
 def calibrate(K1, K2, frames, scale=None, thresh_px: float = 3.0, boot: int = 20, min_parallax_deg: float = 2.0,
-              min_planarity: float = 0.02, min_conditioning: float = 3e-3, max_rotation_sd_deg: float = 2.0, seed: int = 0, _bootstrap: bool = True) -> Calibration:
+              min_planarity: float = 0.02, min_conditioning: float = 3e-3, max_rotation_sd_deg: float = 2.0, seed: int = 0, iters: int = 200, _bootstrap: bool = True, _direct: bool = False) -> Calibration:
     """Relative pose of camera 2 w.r.t. camera 1 from matched keypoints over several frames, with a bootstrap over frames.
 
     `thresh_px` is the inlier and the "agree" threshold on the median reprojection error. The verdict is `agree` only if the pose
@@ -167,7 +171,10 @@ def calibrate(K1, K2, frames, scale=None, thresh_px: float = 3.0, boot: int = 20
     y1, y2, fi, ni = _stack(frames)
     x1, x2 = normalise(y1, K1), normalise(y2, K2)
     f = 0.5 * (K1[0, 0] + K2[0, 0])
-    E, inl = essential_ransac(x1, x2, thresh=thresh_px / f, seed=seed)
+    if _direct:  # bootstrap refit: matches are already the inliers of the main fit, so no RANSAC
+        E, inl = _eight_point(x1, x2)[0], np.ones(len(x1), bool)
+    else:
+        E, inl = essential_ransac(x1, x2, thresh=thresh_px / f, iters=iters, seed=seed)
     R, t, _ = recover_pose(E, x1[inl], x2[inl])
     P1, P2 = np.hstack([np.eye(3), np.zeros((3, 1))]), np.hstack([R, t.reshape(3, 1)])
     X = triangulate(P1, P2, x1[inl], x2[inl])
@@ -203,10 +210,14 @@ def calibrate(K1, K2, frames, scale=None, thresh_px: float = 3.0, boot: int = 20
 
     if _bootstrap and boot > 0 and len(frames) > 1:
         rng, Rs, ts = np.random.default_rng(seed + 1), [], []
-        for _ in range(boot):
+        okf = [np.zeros(len(fr[0]), bool) for fr in frames]
+        for k, n in zip(fi[inl], ni[inl]):
+            okf[k][n] = True
+        inl_frames = [(np.asarray(fr[0], float), np.asarray(fr[1], float), okf[k]) for k, fr in enumerate(frames) if okf[k].sum() >= 4]
+        for _ in range(boot if len(inl_frames) > 1 else 0):
             try:
-                c = calibrate(K1, K2, [frames[i] for i in rng.integers(0, len(frames), len(frames))], None, thresh_px, 0,
-                              seed=int(rng.integers(1 << 30)), _bootstrap=False)
+                c = calibrate(K1, K2, [inl_frames[i] for i in rng.integers(0, len(inl_frames), len(inl_frames))], None, thresh_px, 0,
+                              _bootstrap=False, _direct=True)
             except (ValueError, np.linalg.LinAlgError):
                 continue
             Rs.append(c.pose2.R), ts.append(c.pose2.t / max(np.linalg.norm(c.pose2.t), 1e-12))

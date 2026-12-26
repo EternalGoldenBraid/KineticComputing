@@ -57,3 +57,15 @@ Caveat: the essential matrix is fitted to the same points it is tested on, so a 
 ## Camera selection as the calibration view (Nicklas, 2026-12-26)
 
 Key `C` in the start menu opens camera selection, which is the camera view itself: a scene where the N detected cameras start uniformly distributed (on a square or on a sphere, a switchable layout) with no calibration. Toggling a camera on starts online calibration for it, so its frustum moves from the placeholder to its estimated pose as matches accumulate, and the verdict and uncertainty are shown per camera. Calibration is for any number of cameras (0..N), against a reference camera, not only pairs. Proposal, not implemented.
+
+### Online N-camera calibration and persistence (Cairn, 2026-12-26)
+
+`interface/calibrate_online.py`, tests in `tests/test_calibrate_online.py`.
+
+- `OnlineCalibrator(K_list, ref=0)`: `add_camera(i, K=None)`, `remove_camera(i)`, `set_identity(i, label, width, height, index)`, `set_intrinsics(i, K, source)`, `update(t, {cam: (pts_px (N,2), ok|None)}) -> kept`, `state() -> {cam: {pose, calibrated, placeholder, verdict, reasons, n_frames, reproj_px, rotation_sd_deg, direction_sd_deg, K_source, identity, loaded}}`, `layout(kind, n)`.
+- A bounded window of diverse frames (near-duplicates dropped, the most redundant frame evicted). Every few accepted frames each camera is solved against the reference with `camgeom.calibrate`, put on one scale (lowest calibrated camera has |t| = 1, or metric with `scale=`), then refined by a sparse bundle adjustment over all poses and shared 3D points. Adding a camera solves only that camera.
+- Until a camera has a pose, `state()` gives a placeholder from `layout('sphere'|'square', n)` with `placeholder=True`, `verdict='pending'`.
+- `save(path=None)` / `OnlineCalibrator.load(path)`: JSON with poses, K and its source, scale, verdicts, uncertainty, and a camera identity (label, resolution, index); no frames. Default `data/calibration/calib-<identities>-<date>.json` (gitignored). `identity_matches(saved, devices)` maps saved cameras to detected devices (same label and resolution) so a file is not applied to another setup. `drift_check()` returns `'ok'` or `'moved?'` from the live epipolar error under the loaded pose against the saved one.
+- Cameras sharing a device label with the reference are flagged `disagree` (tiny baseline).
+
+Caveats: synthetic only. Per-camera pairwise scales are tied together through shared 3D points, so scale consistency depends on enough frames where several cameras see the same nodes. The epipolar drift check cannot see a shift along the epipolar lines (a turn about the axis perpendicular to the baseline), so `'ok'` means no evidence of movement. A solve costs about a second per camera on a loaded machine (single-threaded BLAS is much faster; set `OMP_NUM_THREADS=1` in a worker process), so run `update` in a worker thread.
