@@ -308,3 +308,47 @@ def test_headless_source_switch_by_commands(tmp_path):
 
     main(["--headless", "--hand-live", "--cmd-at", "0.3=source pose;0.6=source face;0.9=source hand;1.0=cameras 1", "--seconds", "1.3", "--shots", "1.2", "--out", str(tmp_path)])
     assert (tmp_path / "kinetic_01.2s.png").exists()
+
+
+def test_gesture_panel_buttons_and_rows_share_the_command_path(tmp_path):
+    import pygame as pg
+
+    from kineticcomputing.interface import gesturepanel as gp
+    from kineticcomputing.interface.canvasview import CanvasMode
+
+    m = CanvasMode(0, store_path=tmp_path / "g.json")
+    rect = pg.Rect(0, 100, 640, 480)
+    assert "record one first" in gp.press(m, "play", 0.0)
+    for k in range(10):
+        m.update(k * 0.05, None, keys=("rot+",) if k == 0 else ())
+    assert "recording gesture g1" in gp.press(m, "rec", 0.5)
+    for k in range(10, 30):
+        m.update(k * 0.05, None, keys=("zoom+",))
+    assert "saved g1" in gp.press(m, "rec", 1.5) and m.store.names == ["g1"]
+    assert m.next_name() == "g2" and m.selected_name == "g1"
+    where = gp.layout(rect, 1)["buttons"]["play"].center
+    assert gp.hit(rect, m, where) == ("button", "play")
+    assert gp.hit(rect, m, gp.layout(rect, 1)["rows"][0].center) == ("row", 0)
+    assert gp.hit(rect, m, (630, 570)) is None
+    assert gp.press(m, "play", 2.0) == "playing g1" and m.play is not None
+    assert gp.press(m, "match", 2.0) == "match on" and m.match_on
+
+
+def test_handprints_stamp_in_world_coordinates_fade_and_cap():
+    import numpy as np
+
+    from kineticcomputing.interface.canvasview import Handprints, to_screen
+
+    p = Handprints(interval=0.3, fade=2.0, cap=3)
+    xy = np.random.default_rng(0).uniform(-0.3, 0.3, (21, 2))
+    q = np.array([0.5, -0.2, 0.3, 0.4])
+    p.add(0.0, q, [(0, xy), (1, None)])
+    p.add(0.1, q, [(0, xy)])  # inside the interval
+    assert len(p.items) == 1
+    assert np.allclose(to_screen(q, p.items[0][1]), xy)  # stored in the world: the view transform maps it back to where it was stamped
+    for k in range(1, 6):
+        p.add(0.3 * k, q, [(0, xy)])
+    assert len(p.items) == 3
+    p.on = False
+    p.add(9.0, q, [(0, xy)])
+    assert len(p.items) == 3

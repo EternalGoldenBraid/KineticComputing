@@ -25,6 +25,7 @@ from .physics import Field, Sphere, Trial, UniformField, WellField
 from . import theme as T
 from .profile import Profiler
 from .fist import ClutchBrake, FistState, FistTracker
+from . import gesturepanel
 from .canvasview import draw_canvas, reset_fonts
 from .viewmap import MODES, CameraMap, ReachCal, backdrop as map_backdrop, synthetic_frame
 from .theme import BG, DIM, TEXT as FG
@@ -33,6 +34,7 @@ C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.BERRY, T.GOLD, T.SAGE,
 GAIN = 6.0  # force magnitude for full key deflection
 
 
+GESTURE_KEYS = {120: "rec", 122: "play", 109: "match", 108: "next"}  # x z m l, canvas mode
 CANVAS_KEYS = {44: "rot+", 46: "rot-", 45: "zoom-", 61: "zoom+"}  # , . - = (pygame keycodes are the ASCII codes)
 
 def backdrop_surface(pg, img_bgr, size, mirror=False, dim=0.55):
@@ -688,6 +690,18 @@ def run(args):
             return "usage: fusion on|off   (U toggles; the joint posterior, covariance ellipses and each camera's points)"
         return f"fusion view {'on' if view['fusion'] else 'off'}"
 
+    def cmd_prints(a):
+        if cvm is None:
+            return "handprints need canvas mode (:mode canvas)"
+        p = cvm.prints
+        if a and a[0] in ("on", "off"):
+            p.on = a[0] == "on"
+            if not p.on:
+                p.clear()
+        elif a:
+            return "usage: prints on|off   (panel rows prints_interval_s, prints_fade_s)"
+        return f"handprints {'on' if p.on else 'off'}: a faint stamp of the hand skeleton every {p.interval:.2f} s, fading over {p.fade:.1f} s"
+
     def cmd_mapping(a):
         if not a or a[0] not in MODES:
             return f"usage: mapping absolute|relative   (now {view['mapping']})"
@@ -755,7 +769,7 @@ def run(args):
             return "gestures need --canvas"
         return cvm.command(a, sphere.t)
 
-    actions.update(fusion=cmd_fusion, gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
+    actions.update(prints=cmd_prints, fusion=cmd_fusion, gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
     from .sources import SOURCES, SwitchInput, label as cams_label, subsets
 
     def rebuild_panel():
@@ -853,6 +867,7 @@ def run(args):
     if args.trials:
         trials_on(True)
     prof = Profiler(keep_all=args.profile)
+    rect = pg.Rect(0, 0, 0, 0)  # the canvas rect of the previous frame, for mouse hits
     while running:
         t_ev = time.perf_counter()
         for e in pg.event.get():
@@ -878,6 +893,14 @@ def run(args):
                 held["clutch" if e.key == pg.K_LEFTBRACKET else "brake"] = e.type == pg.KEYDOWN
             if e.type in (pg.KEYDOWN, pg.KEYUP) and e.key in CANVAS_KEYS:  # canvas mode stand-ins: , . rotate, - = zoom
                 held[CANVAS_KEYS[e.key]] = e.type == pg.KEYDOWN
+            if cvm is not None and e.type == pg.KEYDOWN and e.key in GESTURE_KEYS:
+                fb.say("toast", gesturepanel.press(cvm, GESTURE_KEYS[e.key], sphere.t), sphere.t, dur=2.0)
+            if cvm is not None and not view["clean"] and e.type == pg.MOUSEBUTTONDOWN and e.button == 1:
+                h_ = gesturepanel.hit(rect, cvm, e.pos)
+                if h_ and h_[0] == "button":
+                    fb.say("toast", gesturepanel.press(cvm, h_[1], sphere.t), sphere.t, dur=2.0)
+                elif h_:
+                    cvm.selected = h_[1]
             if e.type == pg.KEYDOWN and e.key == pg.K_h:
                 set_view("clean", not view["clean"])
             if e.type == pg.KEYDOWN and e.key == pg.K_d and hasattr(inp, "map"):
@@ -927,7 +950,10 @@ def run(args):
                     xy, ok_c = (xy[keep], ok_c[keep]) if len(xy) > max(keep) else (xy[:0], ok_c[:0])
                 xy = xy * np.array([cmap.aspect, 1.0])  # isotropic units, so rotation does not shear
                 keys_c = [k for k in ("rot+", "rot-", "zoom+", "zoom-") if held[k]]
-                cvm.update(st_c.t, xy if len(xy) and ok_c.any() else None, ok_c, cb.clutch.gain, cb.brake.gain, keys_c)
+                q_c = cvm.update(st_c.t, xy if len(xy) and ok_c.any() else None, ok_c, cb.clutch.gain, cb.brake.gain, keys_c)
+                if cvm.prints.on and st_c.img.ndim == 3 and st_c.img.shape[1] == 21:  # hand skeleton stamps, from tracked nodes only
+                    P_c = cmap.plane(st_c.img) * np.array([cmap.aspect, 1.0])
+                    cvm.prints.add(st_c.t, q_c, [(s_, P_c[s_] if st_c.m[s_].mean() >= 0.5 else None) for s_ in range(len(P_c))], dim=cb.clutch.gain < 1.0)
         if rep is not None and not paused:  # play a trial log back: the logged sphere, cue and nodes replace the simulation
             rec = next(rep, None)
             if rec is None:
@@ -1125,10 +1151,10 @@ def run(args):
             for line, (bar, k) in zip([x for x in lines if x], slots_):
                 screen.blit(font.render(T.fit(font, line, bar.w - 24), True, T.DIM), (bar.x + 12, bar.y + 2 + k * lh_bar))
         if cvm is not None:
-            draw_canvas(pg, screen, rect, cvm.canvas, cvm.state.q, cvm.ghost(cb.brake.gain), cvm.hist, minimap=not clean)
+            draw_canvas(pg, screen, rect, cvm.canvas, cvm.state.q, cvm.ghost(cb.brake.gain), cvm.hist, minimap=not clean, prints=cvm.prints, now=sphere.t)
             if not clean:
-                hud = cvm.status + (f"   match {', '.join(f'{n} {d:.2f}' for n, d in cvm.matched[:2])}" if cvm.matched and sphere.t - cvm.matched_t < 4 else "")
-                screen.blit(font.render(T.fit(font, hud, rect.w - 190), True, T.TEXT, T.PANEL), (rect.x + 8, rect.y + 6))
+                screen.blit(font.render(T.fit(font, cvm.status, rect.w - 190), True, T.TEXT, T.PANEL), (rect.x + 8, rect.y + 6))
+                gesturepanel.draw(pg, screen, font, rect, cvm, sphere.t)
             else:
                 screen.blit(font.render(f"cue {cvm.canvas.cue_text}", True, T.TEXT, T.PANEL), (rect.x + 8, rect.y + 6))
         draw_fist_flags(pg, screen, font, rect, cb.clutch.gain < 1.0, cb.brake.gain > 0.0, clean)

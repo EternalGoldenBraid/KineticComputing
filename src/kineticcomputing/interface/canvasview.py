@@ -110,7 +110,7 @@ def viewport_corners(aspect):
     return np.array([[-aspect, -1], [aspect, -1], [aspect, 1], [-aspect, 1]], float)
 
 
-def draw_canvas(pg, surf, rect, canvas: Canvas, q, ghost=None, trail=(), font=None, minimap=True, trail_world=()):
+def draw_canvas(pg, surf, rect, canvas: Canvas, q, ghost=None, trail=(), font=None, minimap=True, trail_world=(), prints=None, now=0.0):
     """Draws the canvas in `rect` of surf. q is the current transform, ghost the transform after the glide, trail the past view centres
     (world coordinates). Returns nothing."""
     lab = _labels.setdefault(id(pg), _Labels(pg))
@@ -149,6 +149,8 @@ def draw_canvas(pg, surf, rect, canvas: Canvas, q, ghost=None, trail=(), font=No
     for k, c in enumerate(trail):
         p = px(to_screen(q, np.asarray(c)[None]))[0]
         pg.draw.circle(sub, T.lerp(T.FAINT, T.SAGE, (k + 1) / len(trail)), p, 2)
+    if prints is not None:
+        prints.draw(pg, sub, px, q, now)
     if minimap:
         mw = max(120, w // 5)
         mh = round(mw * HALF[1] / HALF[0])
@@ -168,6 +170,51 @@ def draw_canvas(pg, surf, rect, canvas: Canvas, q, ghost=None, trail=(), font=No
         pg.draw.circle(sub, T.BERRY, mp(canvas.letters[canvas.cue][None])[0], 3)
         sub.set_clip(old)
         pg.draw.rect(sub, T.BARK, m, 1)
+
+
+class Handprints:
+    """Faint stamps of the tracked hand skeleton in canvas-world coordinates (they move with pan, zoom and rotation), from
+    skeleton nodes only. `add(t, q, slot_xy, dim)` stamps when `interval` has passed; stamps fade over `fade` seconds."""
+
+    HUES = (T.SAGE, T.ACCENT)  # one per hand slot
+
+    def __init__(self, interval: float = 0.3, fade: float = 4.0, cap: int = 24, on: bool = True):
+        self.interval, self.fade, self.cap, self.on = interval, fade, cap, on
+        self.items = deque()  # (t, world pts (N,2), slot, dim)
+        self.last = -1e9
+
+    def add(self, t, q, slots_xy, dim=False):
+        """slots_xy: list of (slot, pts (21,2) in screen-plane units, or None when that hand is missing)."""
+        if not self.on or t - self.last < self.interval:
+            return
+        stamped = False
+        for slot, xy in slots_xy:
+            if xy is not None and len(xy) == 21:
+                self.items.append((t, to_world(q, np.asarray(xy, float)), slot, dim))
+                stamped = True
+        if stamped:
+            self.last = t
+        while len(self.items) > self.cap:
+            self.items.popleft()
+
+    def clear(self):
+        self.items.clear()
+
+    def draw(self, pg, sub, px, q, now):
+        if not self.on:
+            return
+        from .graph import HAND21
+
+        while self.items and now - self.items[0][0] > self.fade:
+            self.items.popleft()
+        for t, W, slot, dim in self.items:
+            a = (1.0 - (now - t) / self.fade) * (0.35 if dim else 0.7)
+            col = T.lerp(T.BG, self.HUES[slot % 2], max(a, 0.0))
+            P = px(to_screen(q, W))
+            for i, j in HAND21.edges:
+                pg.draw.line(sub, col, P[i], P[j], 1)
+            for p in P:
+                pg.draw.circle(sub, col, p, 2)
 
 
 class CanvasMode:
@@ -191,6 +238,23 @@ class CanvasMode:
         self.play = None  # (t0, t, q) while a stored gesture plays
         self.match_on, self.matched, self.matched_t, self._active = False, [], -9.0, False
         self.last = None
+        self.prints = Handprints()
+        self.selected = 0  # index into store.names for the panel and Play
+
+    @property
+    def selected_name(self) -> str:
+        names = self.store.names
+        return names[min(self.selected, len(names) - 1)] if names else ""
+
+    def select(self, d: int) -> None:
+        n = len(self.store.names)
+        self.selected = (self.selected + d) % n if n else 0
+
+    def next_name(self) -> str:
+        taken, k = set(self.store.names), 1
+        while f"g{k}" in taken:
+            k += 1
+        return f"g{k}"
 
     def _deadband(self, r):
         a = np.abs(r)
@@ -273,6 +337,7 @@ class CanvasMode:
             self.store.add(n, np.array(t) - t[0], q)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.store.save(self.path)
+            self.selected = self.store.names.index(n) if n in self.store.names else self.selected
             return f"saved {n} ({len(t)} samples) to {self.path}"
         if sub == "play" and name:
             items = [(tt, qq) for nn, tt, qq in self.store.items if nn == name]
