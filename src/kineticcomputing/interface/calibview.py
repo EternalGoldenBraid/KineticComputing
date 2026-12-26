@@ -5,10 +5,10 @@ verdict and an uncertainty per camera. Landmarks and numbers only: no camera fra
     chosen = run_camera_select(devices)       # list of device indices; the launcher calls this (key C)
     uv run python -m kineticcomputing.interface.calibview --demo    # synthetic cameras, no hardware
 
-The geometry comes from an object with the `OnlineCalibrator` interface (Cairn, `calibrate_online.py`):
+The geometry comes from `CairnCalibrator`, an adapter around Cairn's `calibrate_online.OnlineCalibrator`, or any object with this interface:
     add(tag) / remove(tag) / update(t, {tag: (pts (N, 2), ok (N,))}) / state() -> {tag: CamState-like} / layout(kind, n) -> (n, 3)
 A state is a dict or object with: pose (camgeom.CameraPose or None), verdict ("uncalibrated" | "calibrating" | "agree" | "disagree"),
-rotation_sd_deg, reproj_px, n_matches. Missing fields are shown as "-". Until that module lands `FakeCalibrator` stands in."""
+rotation_sd_deg, reproj_px, n_matches. Missing fields are shown as "-". `FakeCalibrator` stands in for demos and tests. Saving and loading need `save(path)`, `load(path)`, `drift_check()` on the calibrator; the adapter has none yet, so the save keys say so."""
 
 import argparse
 import json
@@ -19,7 +19,7 @@ import numpy as np
 
 from . import theme as T
 
-VERDICT_COLOUR = {"uncalibrated": T.DIM, "calibrating": T.ACCENT, "agree": T.SAGE, "disagree": T.CLAY}
+VERDICT_COLOUR = {"uncalibrated": T.DIM, "reference": T.SAGE, "calibrating": T.ACCENT, "agree": T.SAGE, "disagree": T.CLAY}
 LAYOUTS = ("grid", "sphere")
 FRUSTUM_DEPTH, FRUSTUM_HALF = 0.5, 0.18  # frustum drawn this far along the view axis, half-width at the far plane (scene units)
 SMOOTH_S = 0.6  # time constant of the move from the placeholder to the estimated pose
@@ -140,6 +140,52 @@ def list_saved(directory=CAL_DIR, devices=(), matcher=None) -> list[dict]:
         except (OSError, ValueError, AttributeError):
             out.append({"path": str(f), "date": "-", "cameras": [], "verdict": "unreadable", "match": False})
     return out
+
+
+class CairnCalibrator:
+    """Adapter from `calibrate_online.OnlineCalibrator` (integer camera positions, pixel points) to the tag-and-normalised-points interface of
+    this view. The first camera toggled on becomes the reference (the world frame). Pixel size per tag from `sizes` (default 640x480); the
+    intrinsics are the field-of-view guess for that size."""
+
+    def __init__(self, devices, sizes=None, hfov_deg=60.0):
+        from .calibrate_online import OnlineCalibrator
+        from .camgeom import intrinsics
+
+        self.devices, self.sizes = list(devices), dict(sizes or {})
+        self.k = {d.tag: i for i, d in enumerate(self.devices)}
+        self.size = {d.tag: self.sizes.get(d.tag, (640, 480)) for d in self.devices}
+        self.cal = OnlineCalibrator([intrinsics(*self.size[d.tag], hfov_deg) for d in self.devices], ref=0)
+        self.cal.active = set()
+        self.on = []
+
+    def layout(self, kind, n):
+        poses = self.cal.layout("square" if kind == "grid" else "sphere", n)
+        return np.array([p.centre for p in poses])
+
+    def add(self, tag):
+        if tag not in self.on:
+            if not self.on:
+                self.cal.ref = self.k[tag]
+            self.on.append(tag)
+            self.cal.add_camera(self.k[tag])
+
+    def remove(self, tag):
+        if tag in self.on:
+            self.on.remove(tag)
+            self.cal.remove_camera(self.k[tag])
+            if self.on and self.k[tag] == self.cal.ref:
+                self.cal.ref = self.k[self.on[0]]  # the world frame moves to the next camera; poses re-solve against it
+
+    def update(self, t, obs):
+        self.cal.update(t, {self.k[tag]: (np.asarray(pts, float) * self.size[tag], ok) for tag, (pts, ok) in obs.items() if tag in self.on})
+
+    def state(self):
+        names = {i: tag for tag, i in self.k.items()}
+        out = {}
+        for i, st in self.cal.state().items():
+            v = {"pending": "calibrating" if st["n_frames"] else "uncalibrated"}.get(st["verdict"], st["verdict"])
+            out[names[i]] = {"pose": st["pose"], "verdict": v, "rotation_sd_deg": st["rotation_sd_deg"], "reproj_px": st["reproj_px"], "n_matches": st["n_frames"], "reasons": st["reasons"]}
+        return out
 
 
 def _get(s, key, default=None):
@@ -431,13 +477,7 @@ def main(argv=None):
     from . import cameras
 
     devs = [Cam(d.index, d.name, d.grey) for d in cameras.list_devices()]
-    try:
-        from .calibrate_online import OnlineCalibrator
-
-        cal = OnlineCalibrator()
-    except ImportError:
-        cal = FakeCalibrator()
-        print("calibrate_online not available yet: the geometry shown is a stand-in")
+    cal = CairnCalibrator(devs)
     feed = LiveFeed(cal)
     try:
         print(run_camera_select(devs, cal, feed.on_toggle, feed.pump))

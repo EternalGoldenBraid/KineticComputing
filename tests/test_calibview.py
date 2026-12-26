@@ -98,3 +98,27 @@ def test_exit_autosaves_toggled_calibration(tmp_path):
     pg.event.post(pg.event.Event(pg.KEYDOWN, key=pg.K_RETURN))
     assert cv.run_camera_select(devs(), frames=5, cal_dir=str(tmp_path)) == [0]
     assert len(list(tmp_path.glob("*.json"))) == 1
+
+
+def test_cairn_adapter_converges_to_true_pose_in_the_view():
+    from kineticcomputing.interface import camgeom as cg
+
+    d = devs(2)
+    cal = cv.CairnCalibrator(d)
+    sel = cv.CameraSelect(d, cal, cal_dir="/nonexistent")
+    sel.toggle(0)
+    sel.toggle(1)
+    # a hand-sized rigid point cloud seen by camera 0 (the reference) and camera 1, 0.3 m to the side and turned 10 degrees
+    rng = np.random.default_rng(1)
+    K = cg.intrinsics(640, 480)
+    R = np.array([[np.cos(.17), 0, np.sin(.17)], [0, 1, 0], [-np.sin(.17), 0, np.cos(.17)]])
+    p0, p1 = cg.CameraPose(np.eye(3), np.zeros(3), K), cg.CameraPose(R, np.array([-0.3, 0, 0.02]), K)
+    for _ in range(40):
+        X = rng.normal(0, 0.06, (21, 3)) * [1, 1, 2] + [rng.uniform(-.2, .2), rng.uniform(-.1, .1), rng.uniform(.4, .8)]
+        sel.cal.update(0.0, {"0:RGB": (p0.project(X) / [640, 480], np.ones(21, bool)), "2:IR": (p1.project(X) / [640, 480], np.ones(21, bool))})
+    tg = sel.step(0.1)
+    st = sel.cal.state()
+    assert st["0:RGB"]["verdict"] == "reference" and st["2:IR"]["verdict"] in ("agree", "disagree", "calibrating")
+    est = cv.pose_of(st["2:IR"])[0]
+    assert np.allclose(est / np.linalg.norm(est), p1.centre / np.linalg.norm(p1.centre), atol=0.15)  # baseline direction, scale is free
+    assert tg["2:IR"][2]["n_matches"] > 5
