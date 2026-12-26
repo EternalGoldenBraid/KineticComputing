@@ -46,3 +46,16 @@ The sphere of 7.20 is the one-point special case (pan only). Rotation and scale 
 - **Cairn:** `transform.py`: the Procrustes increment (with weights, dropout and the clutch), the second-order state, the coast rollout for the ghost, gesture storage and a first matcher; synthetic tests (known transforms recovered, noise, glide energy).
 - **Moss:** a canvas view in the app (a large synthetic canvas, the viewport transformed by q, the ghost of the glide, trails), gesture record, save and replay commands, HUD state.
 - **Vernier:** the synthetic hand that swipes a flick and a slow drag, recovered transform error, and the glide length against the damping.
+
+## Model (Cairn, 2026-12-26, synthetic tests only)
+
+`src/kineticcomputing/interface/transform.py`, `tests/test_transform.py`. Proposal status; nothing is wired into the app.
+
+- `increment(x_prev, x_now, w, ok)` returns `Increment(t, log_s, theta, full, n)`: weighted Procrustes with scale, closed form about the weighted centroids. Pan is the centroid displacement of the points valid in both frames (so it depends on which points dropped out; rotation and scale are unaffected). One valid point or an RMS spread below `min_spread` (0.01) falls back to pan only (`full=False`). Noise limits: a small spread amplifies noise into rotation, hence the fallback.
+- `PaperState(mass, gamma, kappa, k, gamma_brake, q_rest)`: q = (tx, ty, log s, theta), `M v' = kappa * rate - Gamma v - K (q - q_rest)`, semi-implicit step as the wind substrate. The input is the increment rate, so a flick gives an impulse; the glide after a single-frame flick is kappa v0 dt / (gamma (1 + gamma dt)) (tested to 1e-3), i.e. halves when gamma doubles. K = 0 is the free glide (default), K > 0 returns the paper to `q_rest`. With kappa = gamma the paper follows a steady hand at the hand's speed.
+- `step(dt, rate, pointer_gain, brake_gain)`: pointer_gain 0 (the left-fist clutch of `fist.ClutchBrake`) ignores the hand, the paper still glides; brake_gain adds brake_gain * gamma_brake to the damping. `PaperTracker.update(t, x, w, ok, pointer_gain, brake_gain)` chains points, increment and state; a lost hand gives no input and the paper glides.
+- `coast(state, h, dt, brake_gain)`: (q (h, 4), v (h, 4)) of the glide with no input, from a copy: the ghost.
+- `GestureStore.add/save/load`: named (t, q) trajectories as json, no frames. `match(traj, store, scale, relative, band)`: DTW on the trajectory relative to its start (position invariant), at most 48 points, distance divided by n + m, nearest first. Tested: a slower, eased, offset, noisy swipe ranks the stored right-swipe first at under 0.3 of the next distance; a scaled twist matches the twist.
+
+Open: the rotation/scale pivot (view choice), velocity shaping (a dead zone like the gust's) is not applied, the DTW has no rejection threshold yet (the caller compares distances), no affine family.
+
