@@ -136,5 +136,5 @@ def test_hand_telemetry_carries_sync_and_mapping_fields():
         ir.push(k / 30, _hand_img([0.52, 0.5]))
         inp.step()
     t = inp.telemetry()
-    assert set(t["sync"]) >= {"claps", "offset_s", "ready", "active"} and t["sync"]["active"] is False
+    assert t["sync"] == "" and t["sync_claps"] == {} and t["sync_ready"] is False
     assert "map_residual" in t and t["jump"] is False

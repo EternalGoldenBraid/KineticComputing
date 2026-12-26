@@ -253,10 +253,10 @@ class MultiCamHandInput(HandInput):
         return f"{super().status}   {self.cams_text}"
 
     def _sync_telemetry(self) -> dict:
-        """{claps: {stream: n}, offset_s: {camera: s}, ready, active, text} for the sensing panel (numbers and one status line)."""
+        """sync: status text while recording; sync_report: last result; sync_claps/sync_ready for the sensing panel."""
         run, rep = self.syncrun, self.sync_report
-        return {"active": run is not None, "claps": {} if run is None else run.claps(), "ready": bool(rep) or (run is not None and run.ready()),
-                "offset_s": {} if rep is None else rep["offset_s"], "av_latency_s": {} if rep is None else rep["av_latency_s"], "text": "" if run is None else run.status()}
+        return {"sync": "" if run is None else run.status(), "sync_claps": {} if run is None else run.claps(), "sync_ready": bool(rep) or (run is not None and run.ready()),
+                "sync_report": None if rep is None else {"offset_s": rep["offset_s"], "av_latency_s": rep["av_latency_s"]}}
 
     def telemetry(self) -> dict:
         """Numbers only: per camera fps, detection share, confidence, brightness; dominant camera and share; mapping state."""
@@ -267,7 +267,7 @@ class MultiCamHandInput(HandInput):
             dom = max(share, key=share.get) if share and max(share.values()) > 0 else None
             om = self.online
             return {"cams": cams, "share": share, "dominant": dom, "trust": self.w,
-                    "mapping": "none" if om is None else "converged" if om.converged else "fitting", "map_status": "" if om is None else _map_text(om.status), "sync": self._sync_telemetry(), "map_residual": None if om is None else round(float(om.status.bias_floor), 4), "jump": False if om is None else bool(om.status.jump),
+                    "mapping": "none" if om is None else "converged" if om.converged else "fitting", "map_status": "" if om is None else _map_text(om.status), **self._sync_telemetry(), "map_residual": None if om is None else round(float(om.status.bias_floor), 4), "jump": False if om is None else bool(om.status.jump),
                     "offset_ms": 0.0 if om is None else round(1000 * om.status.offset_s, 1)}
 
     def close(self):
