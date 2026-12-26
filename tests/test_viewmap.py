@@ -138,12 +138,84 @@ def test_held_clutch_and_brake_are_logged_and_the_no_fist_run_is_unchanged(tmp_p
     assert [r["X"] for r in base[:20]] == [r["X"] for r in held[:20]]  # before any fist the run is identical
 
 
-def test_paper_quad_pan_scale_rotate():
-    from kineticcomputing.interface import paperview as pv
 
-    base = pv.quad((0, 0, 0, 0))
-    assert np.allclose(pv.quad((0.2, -0.1, 0, 0)), base + (0.2, -0.1))
-    assert np.allclose(pv.quad((0, 0, np.log(2), 0)), 2 * base)
-    r = pv.quad((0, 0, 0, np.pi / 2))
-    assert np.allclose(np.linalg.norm(r, axis=1), np.linalg.norm(base, axis=1))
-    assert not np.allclose(r, base)
+def _hand_stream(cv, pts0, move, n=30, dt=1 / 30, t0=0.0, **kw):
+    """Feed n frames of two points moved by `move(k)` (n, 2) offsets; returns q."""
+    for k in range(n):
+        q = cv.update(t0 + k * dt, np.asarray(pts0) + move(k), **kw)
+    return q
+
+
+def test_canvas_world_screen_roundtrip_and_levels():
+    from kineticcomputing.interface import canvasview as cvw
+
+    q = np.array([0.3, -0.2, 0.5, 0.7])
+    p = np.array([[0.4, 0.1], [-1.0, 0.8]])
+    assert np.allclose(cvw.to_world(q, cvw.to_screen(q, p)), p)
+    assert cvw.level_name([0, 0, np.log(0.3), 0]) == "words" and cvw.level_name([0, 0, np.log(2), 0]) == "letters"
+
+
+def test_canvas_hand_pans_rotates_zooms_and_glides(tmp_path):
+    from kineticcomputing.interface import canvasview as cvw
+
+    pts = np.array([[-0.2, 0.0], [0.2, 0.0]])
+    cv = cvw.CanvasMode(store_path=tmp_path / "g.json", deadband=0.0)
+    q = _hand_stream(cv, pts, lambda k: np.array([0.01 * k, 0.0]))
+    assert q[0] > 0.1 and abs(q[1]) < 1e-9 and abs(q[3]) < 1e-9  # a pan to the right, no rotation or zoom
+    v = cv.state.v.copy()
+    q2 = _hand_stream(cv, pts, lambda k: np.array([0.3, 0.0]), n=5, t0=1.0)  # the hand stops: the canvas keeps gliding, slowing down
+    assert q2[0] > q[0] and np.linalg.norm(cv.state.v) < np.linalg.norm(v)
+    cv = cvw.CanvasMode(store_path=tmp_path / "g.json", deadband=0.0)
+    ang = lambda k: 0.01 * k
+    spin = lambda k: (pts @ np.array([[np.cos(ang(k)), np.sin(ang(k))], [-np.sin(ang(k)), np.cos(ang(k))]])) - pts
+    assert _hand_stream(cv, pts, spin)[3] > 0.05  # points turning by +theta turn the canvas the same way
+    cv = cvw.CanvasMode(store_path=tmp_path / "g.json", deadband=0.0)
+    assert _hand_stream(cv, pts, lambda k: pts * 0.01 * k)[2] > 0.05  # points spreading apart zoom in
+
+
+def test_canvas_deadband_clutch_and_lost_hand(tmp_path):
+    from kineticcomputing.interface import canvasview as cvw
+
+    pts = np.array([[0.0, 0.0]])
+    jit = lambda k: np.array([0.0004 * (-1) ** k, 0.0])
+    cv = cvw.CanvasMode(store_path=tmp_path / "g.json", deadband=0.05)
+    assert np.abs(_hand_stream(cv, pts, jit, n=60)).max() < 1e-3  # jitter does not creep the canvas
+    cv = cvw.CanvasMode(store_path=tmp_path / "g.json", deadband=0.0)
+    assert np.abs(_hand_stream(cv, pts, lambda k: np.array([0.01 * k, 0]), pointer_gain=0.0)).max() == 0.0  # clutched: ignored
+    cv = cvw.CanvasMode(store_path=tmp_path / "g.json", deadband=0.0)
+    _hand_stream(cv, pts, lambda k: np.array([0.01 * k, 0]))
+    x0 = cv.state.q[0]
+    cv.update(2.0, None)  # the hand is lost: no input, still gliding
+    cv.update(2.1, None)
+    assert cv.state.q[0] > x0
+    assert cv.ghost()[0] > cv.state.q[0]  # the ghost is ahead along the glide
+
+
+def test_canvas_gestures_record_play_list_match(tmp_path):
+    from kineticcomputing.interface import canvasview as cvw
+
+    path = tmp_path / "g.json"
+    cv = cvw.CanvasMode(store_path=path, deadband=0.0)
+    pts = np.array([[0.0, 0.0]])
+    assert "recording" in cv.command(["rec", "swipe"], 0.0)
+    _hand_stream(cv, pts, lambda k: np.array([0.01 * k, 0]))
+    assert "saved" in cv.command(["stop"], 1.0) and path.exists()
+    assert "swipe" in cv.command(["list"], 1.0)
+    assert "swipe" in cvw.CanvasMode(store_path=path).command(["list"], 0.0)  # persisted
+    cv2 = cvw.CanvasMode(store_path=path, deadband=0.0)
+    cv2.command(["play", "swipe"], 0.0)
+    cv2.update(0.0, None)
+    q = cv2.update(0.5, None)
+    assert q[0] > 0.0 and cv2.play is not None  # replays the recorded q(t)
+    cv3 = cvw.CanvasMode(store_path=path, deadband=0.0)
+    cv3.command(["match", "on"], 0.0)
+    _hand_stream(cv3, pts, lambda k: np.array([0.01 * k, 0]), n=40)
+    _hand_stream(cv3, pts, lambda k: np.array([0.0, 0.0]), n=150, t0=2.0)  # settle: the gesture ends and is matched
+    assert cv3.matched and cv3.matched[0][0] == "swipe"
+
+
+def test_canvas_headless_run_draws_and_moves(tmp_path):
+    from kineticcomputing.interface.app import main
+
+    main(["--headless", "--preset", "avatar", "--canvas", "--avatar-script", "right:0.3-1.0", "--hold", "zoom+:0.2-0.6", "--seconds", "1.2", "--shots", "1.0", "--out", str(tmp_path)])
+    assert (tmp_path / "kinetic_01.0s.png").exists()

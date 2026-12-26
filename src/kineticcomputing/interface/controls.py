@@ -17,7 +17,7 @@ HELP = [
     ("Sphere", [("arrows", "x / y force"), ("W / S", "avatar: raise / lower both hands"), ("Space", "reset sphere to centre, restart trial"),
                 ("R", "new cue (skips the trial in trial mode)"), ("P", "pause"), ("T", "cue trials on / off"), ("N", "skip trial")]),
     ("View", [("V", "camera backdrop on / off"), ("G", "graph view (skeleton)"),
-              ("D", "dev panel on / off"), ("F / F11", "fullscreen with the clean view (canvas only); again to return"), ("[ / ]", "hold: clutch (left-fist stand-in) / brake (right-fist stand-in)"), ("H", "hide / show the HUD, legends and panel"), ("Esc", "leave fullscreen, then quit"), ("C", "recalibrate: hold the hand at rest")]),
+              ("D", "dev panel on / off"), ("F / F11", "fullscreen with the clean view (canvas only); again to return"), ("[ / ]", "hold: clutch (left-fist stand-in) / brake (right-fist stand-in)"), (", . - =", "--canvas: hold to rotate / zoom the canvas"), ("H", "hide / show the HUD, legends and panel"), ("Esc", "leave fullscreen, then quit"), ("C", "recalibrate: hold the hand at rest")]),
     ("Panel", [("Tab or `", "focus the panel / the sphere keys"), ("j / k", "next / previous parameter"), ("h / l", "decrease / increase"), ("H / L", "coarse step")]),
     ("Command line", [(":set push_gain 8", "set a parameter by name"), (":recal :cue :pause :calibrate", "same as the keys"),
                       (":help push_gain", "what a parameter does"), (":trial start 5|stop|skip", "cue trials, logged to data/trials/"),
@@ -52,6 +52,9 @@ PARAM_DOC = {
     "brake_damping": ("1/s", "right fist (or hold ]): extra damping on the sphere while held, on top of the damping row"),
     "fist_on": ("curl 0 to 1", "a hand counts as a fist once its finger curl stays above this; above fist_off"),
     "fist_off": ("curl 0 to 1", "a fist is released once the curl stays below this; below fist_on"),
+    "canvas_deadband": ("1/s", "canvas mode: hand speed (per transform component) below this is ignored, so jitter does not creep the canvas"),
+    "canvas_gamma": ("1/s", "canvas mode: damping of the glide, and the input gain with it (steady hand speed = canvas speed); lower = a flick glides further"),
+    "canvas_horizon_s": ("s", "canvas mode: how far ahead the amber ghost viewport shows the glide"),
     "mapping": ("mode", "camera image to plane: absolute = where the hand is in the image is where the pointer is in the plane (default for live input); relative = from the wrist at calibration. The skeleton, pointers, force and the camera backdrop all use the same map"),
     "reach_scale": ("zoom", "absolute mapping: 1 = the whole image spans the plane box; above 1 a smaller hand motion reaches further. B sets it by holding the hand at the 4 extremes"),
     "reach_x": ("plane", "absolute mapping: plane offset of the image centre, right (mirrored view: the image moves with it)"),
@@ -163,6 +166,10 @@ def build_params(mapper, state: dict, recalibrate: Callable, on_view: Callable, 
               Param("brake_damping", lambda: cb.gamma_brake, lambda v: setattr(cb, "gamma_brake", max(v, 0.0)), 0.5, 0.0, 20.0),
               Param("fist_on", lambda: hs[0].on, set_on, 0.05, 0.2, 1.0),
               Param("fist_off", lambda: hs[0].off, set_off, 0.05, 0.0, 0.9)]
+    if (cv := state.get("cvm")) is not None:
+        P += [Param("canvas_deadband", lambda: cv.deadband, lambda v: setattr(cv, "deadband", max(v, 0.0)), 0.005, 0.0, 0.3),
+              Param("canvas_gamma", lambda: float(cv.state.gamma), lambda v: (setattr(cv.state, "gamma", max(v, 0.2)), setattr(cv.state, "kappa", max(v, 0.2))), 0.5, 0.2, 20.0),
+              Param("canvas_horizon_s", lambda: cv.horizon, lambda v: setattr(cv, "horizon", max(v, 0.1)), 0.1, 0.1, 3.0)]
     if (cm := state.get("cmap")) is not None and mapper is not None:
         live = lambda: cm.mode == "absolute"
         P += [Param("mapping", lambda: state["mapping"], lambda v: on_view("mapping", v), choices=("absolute", "relative")),

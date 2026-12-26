@@ -25,12 +25,15 @@ from .physics import Field, Sphere, Trial, UniformField, WellField
 from . import theme as T
 from .profile import Profiler
 from .fist import ClutchBrake, FistState, FistTracker
+from .canvasview import draw_canvas
 from .viewmap import MODES, CameraMap, ReachCal, backdrop as map_backdrop, synthetic_frame
 from .theme import BG, DIM, TEXT as FG
 
 C_SPHERE, C_TARGET, C_FORCE, C_TRAIL, C_FIELD = T.MIST, T.BERRY, T.GOLD, T.SAGE, T.LILAC
 GAIN = 6.0  # force magnitude for full key deflection
 
+
+CANVAS_KEYS = {44: "rot+", 46: "rot-", 45: "zoom-", 61: "zoom+"}  # , . - = (pygame keycodes are the ASCII codes)
 
 def backdrop_surface(pg, img_bgr, size, mirror=False, dim=0.55):
     """Camera image as a dimmed pygame surface scaled to the window."""
@@ -371,8 +374,14 @@ def run(args):
             "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
     cb = ClutchBrake()
     view["cb"], view["fist"] = cb, fist_tracker
-    held = {"clutch": False, "brake": False}  # keyboard stand-ins: hold [ = left fist (clutch), ] = right fist (brake)
+    held = {"clutch": False, "brake": False, "rot+": False, "rot-": False, "zoom+": False, "zoom-": False}  # keyboard stand-ins: hold [ = left fist (clutch), ] = right fist (brake)
     cmap = CameraMap(mirror=not args.no_mirror, mode=view["mapping"])
+    cvm, cvm_seen = None, [-1]
+    if args.canvas:
+        from .canvasview import CanvasMode
+
+        cvm = CanvasMode(args.seed)
+        view["cvm"] = cvm
     view["cmap"] = cmap
     rcal = ReachCal()
     from . import hexgrid
@@ -630,7 +639,12 @@ def run(args):
             return f"usage: trial start [N] | stop | skip   ({loop.hud() or 'off'})"
         return loop.hud() or "trials off"
 
-    actions.update(select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
+    def cmd_gesture(a):
+        if cvm is None:
+            return "gestures need --canvas"
+        return cvm.command(a, sphere.t)
+
+    actions.update(gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
     keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal"}
     if args.trials:
@@ -659,6 +673,8 @@ def run(args):
                 set_view("clean", disp.fullscreen)
             if e.type in (pg.KEYDOWN, pg.KEYUP) and e.key in (pg.K_LEFTBRACKET, pg.K_RIGHTBRACKET):
                 held["clutch" if e.key == pg.K_LEFTBRACKET else "brake"] = e.type == pg.KEYDOWN
+            if e.type in (pg.KEYDOWN, pg.KEYUP) and e.key in CANVAS_KEYS:  # canvas mode stand-ins: , . rotate, - = zoom
+                held[CANVAS_KEYS[e.key]] = e.type == pg.KEYDOWN
             if e.type == pg.KEYDOWN and e.key == pg.K_h:
                 set_view("clean", not view["clean"])
             if e.type == pg.KEYDOWN and e.key == pg.K_d and hasattr(inp, "map"):
@@ -681,6 +697,21 @@ def run(args):
             n_steps, acc = int(acc / sphere.dt), acc % sphere.dt
         prof.add("input", time.perf_counter() - t_ev - prof.cur.get("wait", 0.0))
         has_map = hasattr(inp, "map")
+        if cvm is not None and has_map and not paused:
+            st_c = slots_of(inp, sel.sel)
+            if st_c.n_seen != cvm_seen[0]:  # one transform update per new pose sample
+                cvm_seen[0] = st_c.n_seen
+                cmap.mirror = st_c.mirror
+                xy = cmap.plane(st_c.img)[0] if cmap.mode == "absolute" and st_c.img.any() else st_c.X[0][:, :2] if len(st_c.X) else np.zeros((0, 2))
+                ok_c = st_c.m[0] >= 0.5 if len(st_c.m) else np.zeros(0, bool)
+                if args.pose_avatar or args.pose_live:  # the wrists are the points: both for the body, the moving one for the avatar
+                    from .pose import L_WRIST, R_WRIST
+
+                    keep = [R_WRIST] if args.pose_avatar else [L_WRIST, R_WRIST]
+                    xy, ok_c = (xy[keep], ok_c[keep]) if len(xy) > max(keep) else (xy[:0], ok_c[:0])
+                xy = xy * np.array([cmap.aspect, 1.0])  # isotropic units, so rotation does not shear
+                keys_c = [k for k in ("rot+", "rot-", "zoom+", "zoom-") if held[k]]
+                cvm.update(st_c.t, xy if len(xy) and ok_c.any() else None, ok_c, cb.clutch.gain, cb.brake.gain, keys_c)
         if rep is not None and not paused:  # play a trial log back: the logged sphere, cue and nodes replace the simulation
             rec = next(rep, None)
             if rec is None:
@@ -873,6 +904,13 @@ def run(args):
             slots_ = [(bar_t, k) for k in range(bar_t.h // lh_bar)] + [(bar_b, k) for k in range(bar_b.h // lh_bar)]
             for line, (bar, k) in zip([x for x in lines if x], slots_):
                 screen.blit(font.render(T.fit(font, line, bar.w - 24), True, T.DIM), (bar.x + 12, bar.y + 2 + k * lh_bar))
+        if cvm is not None:
+            draw_canvas(pg, screen, rect, cvm.canvas, cvm.state.q, cvm.ghost(cb.brake.gain), cvm.hist, minimap=not clean)
+            if not clean:
+                hud = cvm.status + (f"   match {', '.join(f'{n} {d:.2f}' for n, d in cvm.matched[:2])}" if cvm.matched and sphere.t - cvm.matched_t < 4 else "")
+                screen.blit(font.render(T.fit(font, hud, rect.w - 190), True, T.TEXT, T.PANEL), (rect.x + 8, rect.y + 6))
+            else:
+                screen.blit(font.render(f"cue {cvm.canvas.cue_text}", True, T.TEXT, T.PANEL), (rect.x + 8, rect.y + 6))
         draw_fist_flags(pg, screen, font, rect, cb.clutch.gain < 1.0, cb.brake.gain > 0.0, clean)
         if calib.active:
             rem = calib.remaining(sphere.t)
@@ -955,6 +993,7 @@ def main(argv=None):
     ap.add_argument("--people-demo", action="store_true", help="no camera: two virtual bodies, the second enters at 1.5 s and leaves at 5 s (script: see --avatar-script)")
     ap.add_argument("--pose-replay", default="", help="pose log path, or 'scripted' for the built-in test motion")
     ap.add_argument("--hold", default="", metavar="SPEC", help="scripted key holds for headless runs: clutch:1.0-2.0,brake:3.0-4.0 (the [ and ] stand-ins for the left and right fist)")
+    ap.add_argument("--canvas", action="store_true", help="WP7.22: the screen is a viewport onto a large synthetic canvas of hex cells (words, letters); hand motion pans, rotates and zooms it with inertia; :gesture rec|stop|play|list|match; keys , . rotate and - = zoom")
     ap.add_argument("--clean", action="store_true", help="start with only the canvas visible (no HUD, legends or panel; H toggles, F fullscreen)")
     ap.add_argument("--mapping", choices=MODES, default=None, help="camera image to plane: absolute = the position in the image decides (default for live inputs), relative = from the wrist at calibration")
     ap.add_argument("--overlay", action="store_true", help="start in the camera-backdrop view (V toggles); the image is the plane z = 0")
