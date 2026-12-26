@@ -8,6 +8,8 @@ joint-fusion shares; the online-mapping state. Controls send the app's own `:` c
 two), and the camera trust."""
 
 import argparse
+import time
+from collections import deque
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -17,6 +19,13 @@ from textual.widgets import Footer, Header, SelectionList, Static
 from .telemetry import PORT, TelemetryClient
 
 SOURCES = ("hand", "pose", "face")
+HISTORY = 60  # samples of share history (about 6 s at the redraw rate)
+STALE = 1.5  # s without a new telemetry message before the panel says the app is gone
+TICKS = "▁▂▃▄▅▆▇█"
+
+
+def spark(xs) -> str:
+    return "".join(TICKS[round(max(0.0, min(1.0, x)) * (len(TICKS) - 1))] for x in xs)
 
 
 def bar(x: float, width: int = 12) -> str:
@@ -39,7 +48,7 @@ def render_cameras(t: dict) -> Text:
     return out
 
 
-def render_fusion(t: dict) -> Text:
+def render_fusion(t: dict, hist: dict | None = None) -> Text:
     out = Text()
     share = t.get("share", {})
     if not share:
@@ -47,21 +56,42 @@ def render_fusion(t: dict) -> Text:
         return out
     out.append(f"dominant {t.get('dominant') or '-'}   trust {t.get('trust', 0.5):.2f}  (0 = {next(iter(share))}, 1 = {list(share)[-1]})\n")
     for name, v in share.items():
-        out.append(f"  {name:<10}{bar(v, 16)} {v:>4.0%}\n")
+        out.append(f"  {name:<10}{bar(v, 16)} {v:>4.0%}")
+        out.append(f"  {spark(hist[name])}\n" if hist and hist.get(name) else "\n", style="dim")
     out.append(f"mapping {t.get('mapping', '-')}  {t.get('map_status', '')}\n", style="green" if t.get("mapping") == "converged" else "yellow")
+    return out
+
+
+def render_sync(t: dict) -> Text:
+    out = Text()
+    run, rep = t.get("sync"), t.get("sync_report")
+    if run:
+        out.append(run + "\n", style="yellow")
+    elif rep:
+        offs = "  ".join(f"{k} {1000 * v:+.1f} ms" for k, v in rep.get("offset_s", {}).items())
+        lat = "  ".join(f"{k} {1000 * v:.0f} ms" for k, v in rep.get("av_latency_s", {}).items())
+        out.append(f"last sync: offsets {offs}\n", style="green")
+        out.append(f"           video behind audio {lat or '-'}\n", style="dim")
+    else:
+        out.append("sync: not run (press s, then clap three times)\n", style="dim")
+    if t.get("mapping") not in (None, "none"):
+        out.append(f"camera time offset {t.get('offset_ms', 0.0):+.1f} ms\n", style="dim")
     return out
 
 
 class Sensing(App):
     TITLE = "Kinetic sensing"
-    CSS = "#left { width: 56; } #cams, #fusion, #msg { border: round $primary 50%; padding: 0 1; } #msg { height: 3; } SelectionList { height: auto; max-height: 8; border: round $primary 50%; }"
+    CSS = "#left { width: 56; } #cams, #fusion, #sync, #msg { border: round $primary 50%; padding: 0 1; } #msg { height: 3; } SelectionList { height: auto; max-height: 8; border: round $primary 50%; }"
     BINDINGS = [("q", "quit", "quit"), ("1", "source('hand')", "hand"), ("2", "source('pose')", "pose"), ("3", "source('face')", "face"),
-                ("minus", "blend(-0.05)", "trust -"), ("equals_sign", "blend(0.05)", "trust +"), ("f", "fusion", "fusion view"), ("c", "cmd('recal')", "recalibrate")]
+                ("minus", "blend(-0.05)", "trust -"), ("equals_sign", "blend(0.05)", "trust +"), ("f", "fusion", "fusion view"), ("c", "cmd('recal')", "recalibrate"), ("s", "cmd('sync')", "sync (clap 3x)"), ("S", "cmd('sync cancel')", "cancel sync")]
 
     def __init__(self, port: int = PORT):
         super().__init__()
         self.port, self.client, self.devices, self.known = port, None, (), []
         self.blend, self.fusion_on = 0.5, False
+        self.hist: dict[str, deque] = {}
+        self.last_drawn = None
+        self.last_msg, self.last_seen = None, 0.0
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -69,6 +99,7 @@ class Sensing(App):
             with Vertical(id="left"):
                 yield Static(id="cams")
                 yield Static(id="fusion")
+                yield Static(id="sync")
                 yield Static("", id="msg")
             with Vertical():
                 yield Static("cameras (space toggles, at most two)", classes="dim")
@@ -80,16 +111,27 @@ class Sensing(App):
             self.client = TelemetryClient(self.port)
         except OSError:
             self.query_one("#msg", Static).update(f"no app on port {self.port}: start it with --telemetry")
-        self.set_interval(0.2, self.refresh_view)  # redraw at about the telemetry rate
+        self.set_interval(0.1, self.refresh_view)  # redraw throttled to 10 Hz
 
     def refresh_view(self) -> None:
         msg = self.client.poll() if self.client else None
-        if not msg:
+        now = time.monotonic()
+        if msg is not None and msg is not self.last_msg:  # a new message object: the app is alive
+            self.last_msg, self.last_seen = msg, now
+        if not msg or now - self.last_seen > STALE:
+            if self.client:
+                self.query_one("#msg", Static).update("no app: telemetry is not arriving (start it with --telemetry)")
             return
+        if msg is self.last_drawn:
+            return
+        self.last_drawn = msg
         t = msg["telemetry"]
+        for n, v in t.get("share", {}).items():
+            self.hist.setdefault(n, deque(maxlen=HISTORY)).append(v)
         self.blend, self.fusion_on, self.known = t.get("trust", self.blend), t.get("fusion", False), t.get("cams_selected", [])
         self.query_one("#cams", Static).update(render_cameras(t))
-        self.query_one("#fusion", Static).update(render_fusion(t))
+        self.query_one("#fusion", Static).update(render_fusion(t, self.hist))
+        self.query_one("#sync", Static).update(render_sync(t))
         if msg.get("reply"):
             self.query_one("#msg", Static).update(msg["reply"])
         devs = tuple(t.get("devices", ()))
