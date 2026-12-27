@@ -75,5 +75,6 @@ Status lives on each page; the tree groups children by status. Finished packages
 | 7.23 | Sensing TUI and live fusion view | Separate terminal panel for camera, source and fusion state, plus a live view of the jointly estimated pose graph with camera projections. | proposed | [7.23](/work-packages/wp7-23-sensing-tui) |
 | 7.24 | Clap sync and audio separation | Webcam microphones: clap sync gives all cameras one clock (offset and rate); later, direction of arrival and source separation as an extra observation. | proposed | [7.24](/work-packages/wp7-24-audio-sync) |
 | 7.25 | Camera calibration debug view | A view that shows camera calibration and matching, with the cameras placed by their extrinsics; reprojection error as the check that two real cameras agree. | proposed | [7.25](/work-packages/wp7-25-calibration-debug) |
+| 7.26 | Multi-camera calibration | Calibrate the cameras then fuse in 3D: the moving hand as an articulated target, up-to-scale geometry, uncertainty and accuracy evidence visible. | proposed | [7.26](/work-packages/wp7-26-camera-calibration) |
 
 The vision constraint holds throughout: the computer presents the directional cue, the human invents the movement ([vision](/vision)). Learned intent is never claimed from synthetic data.
