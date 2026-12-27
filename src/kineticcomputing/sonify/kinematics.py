@@ -46,6 +46,13 @@ VOICE_PRESETS: dict[str, tuple[int, ...]] = {
     "all33": ALL_NODE_INDICES,
 }
 
+SPECTRAL_PRESETS: dict[str, tuple[float, float]] = {
+    "mid": (110.0, 880.0),
+    "bass": (30.0, 880.0),
+    "sub-wide": (5.0, 2000.0),
+    "wide": (20.0, 4000.0),
+}
+
 
 def _smoothing_alpha(cutoff: float | np.ndarray, dt: float) -> float | np.ndarray:
     tau = 1.0 / (2.0 * np.pi * np.maximum(cutoff, 1e-6))
@@ -75,6 +82,8 @@ class KinematicTracker:
         beta: float = 2.0,
         d_cutoff: float = 2.5,
         max_dt: float = 0.25,
+        coast_max_s: float = 0.35,
+        coast_decay_hz: float = 4.0,
     ) -> None:
         if n_nodes < 1:
             raise ValueError(f"n_nodes must be >= 1, got {n_nodes}")
@@ -83,15 +92,57 @@ class KinematicTracker:
         self.beta = float(beta)
         self.d_cutoff = float(d_cutoff)
         self.max_dt = float(max_dt)
+        self.coast_max_s = max(0.0, float(coast_max_s))
+        self.coast_decay_hz = max(1e-3, float(coast_decay_hz))
         self.reset()
 
     def reset(self) -> None:
         self._t: float | None = None
         self._seen = np.zeros(self.n_nodes, dtype=bool)
+        self._last_seen_t = np.full(self.n_nodes, -np.inf, dtype=np.float64)
         self._x = np.zeros((self.n_nodes, 3), dtype=np.float64)
         self._v = np.zeros((self.n_nodes, 3), dtype=np.float64)
         self._a = np.zeros((self.n_nodes, 3), dtype=np.float64)
         self._j = np.zeros((self.n_nodes, 3), dtype=np.float64)
+
+    def _rollout(self, dt: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Damped kinematic prediction over dt >= 0 (bounded integral of exp(-gamma * s))."""
+        if dt <= 0.0:
+            return self._x.copy(), self._v.copy(), self._a.copy(), self._j.copy()
+        gamma = self.coast_decay_hz
+        decay = float(np.exp(-gamma * dt))
+        dt_eff = (1.0 - decay) / gamma
+        x_p = self._x + self._v * dt_eff + 0.5 * self._a * (dt_eff * dt_eff)
+        v_p = self._v * decay
+        a_p = self._a * decay
+        j_p = self._j * decay
+        return x_p, v_p, a_p, j_p
+
+    def predict(self, t: float) -> KinematicState:
+        """Predict pose graph state at time `t` between pose captures without altering anchor state."""
+        t = float(t)
+        if self._t is None:
+            zeros = np.zeros((self.n_nodes, 3), dtype=np.float64)
+            z1 = np.zeros(self.n_nodes, dtype=np.float64)
+            return KinematicState(t=t, x=zeros, v=zeros.copy(), a=zeros.copy(), j=zeros.copy(), speed=z1, accel=z1.copy(), jerk=z1.copy(), ok=np.zeros(self.n_nodes, dtype=bool))
+        dt = max(0.0, t - self._t)
+        x_p, v_p, a_p, j_p = self._rollout(dt)
+        alive = self._seen & ((t - self._last_seen_t) <= self.coast_max_s)
+        x_out = np.where(alive[:, None], x_p, 0.0)
+        v_out = np.where(alive[:, None], v_p, 0.0)
+        a_out = np.where(alive[:, None], a_p, 0.0)
+        j_out = np.where(alive[:, None], j_p, 0.0)
+        return KinematicState(
+            t=t,
+            x=x_out,
+            v=v_out,
+            a=a_out,
+            j=j_out,
+            speed=np.linalg.norm(v_out, axis=-1),
+            accel=np.linalg.norm(a_out, axis=-1),
+            jerk=np.linalg.norm(j_out, axis=-1),
+            ok=alive,
+        )
 
     def update(self, t: float, X: np.ndarray, ok: np.ndarray) -> KinematicState:
         t = float(t)
@@ -112,6 +163,7 @@ class KinematicTracker:
             self._a.fill(0.0)
             self._j.fill(0.0)
             self._seen = ok_arr.copy()
+            self._last_seen_t = np.where(ok_arr, t, -np.inf)
             self._t = t
             return self._snapshot(t, ok_arr)
 
@@ -143,6 +195,7 @@ class KinematicTracker:
         self._v = v_next
         self._a = a_next
         self._j = j_next
+        self._last_seen_t = np.where(ok_arr, t, -np.inf)
         self._seen = ok_arr.copy()
         self._t = t
         return self._snapshot(t, ok_arr)

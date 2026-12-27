@@ -120,6 +120,11 @@ def test_sonify_controller_keyboard_bindings():
     assert ctrl.pitch_cfg.quant_strength == 0.0
     assert ctrl.handle_key(pg.K_v, "v", 0) is True
     assert ctrl.voice_preset == "upper7"
+    assert ctrl.handle_key(pg.K_b, "b", 0) is True
+    assert ctrl.spectral_preset == "bass"
+    assert ctrl.handle_key(pg.K_b, "b", 0) is True
+    assert ctrl.spectral_preset == "sub-wide"
+    assert ctrl.pitch_cfg.f_min == 5.0
     decay0 = ctrl.bank.reverb_decay
     assert ctrl.handle_key(pg.K_r, "R", pg.KMOD_SHIFT) is True
     assert ctrl.bank.reverb_decay == round(min(0.9, decay0 + 0.05), 2)
@@ -140,3 +145,12 @@ def test_headless_screenshot_cli_produces_valid_png(tmp_path: Path, monkeypatch)
     assert len(data) > 1000
     # Valid PNG magic header
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_list_devices_cli_exits_zero(capsys):
+    rc = main(["--list-devices"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "RGB cameras:" in out
+    assert "Audio output devices:" in out
+

@@ -8,8 +8,23 @@ import numpy as np
 
 _DEFAULT_DELAY_MS: tuple[float, ...] = (53.0, 79.0, 113.0, 151.0)
 _MAX_DECAY = 0.92
-_MIN_FREQ_HZ = 20.0
+_MIN_FREQ_HZ = 0.5
 _GAIN_ZERO_EPS = 1e-6
+
+
+def list_output_devices() -> list[tuple[int, str, int]]:
+    """Return available audio output devices as (index, name, default_samplerate)."""
+    try:
+        import sounddevice as sd
+
+        devices = sd.query_devices()
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[tuple[int, str, int]] = []
+    for idx, dev in enumerate(devices):
+        if int(dev.get("max_output_channels", 0)) > 0:
+            out.append((idx, str(dev.get("name", f"Device {idx}")), int(dev.get("default_samplerate", 48000))))
+    return out
 
 
 class SimpleReverb:
@@ -262,6 +277,21 @@ class AudioEngine:
         self.device = device
         self.error: str | None = None
         self._stream = None
+
+    @property
+    def device_name(self) -> str:
+        if self.device is None:
+            return "default"
+        for idx, name, _sr in list_output_devices():
+            if idx == self.device:
+                return name
+        return f"dev {self.device}"
+
+    def switch_device(self, device: int | None) -> bool:
+        """Switch output device live (stops current stream and starts on the new device)."""
+        self.stop()
+        self.device = device
+        return self.start()
 
     def start(self) -> bool:
         if self._stream is not None:

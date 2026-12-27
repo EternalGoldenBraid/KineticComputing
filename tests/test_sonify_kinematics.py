@@ -194,3 +194,44 @@ def test_active_nodes_masking_zeroes_inactive_voices() -> None:
     assert gains_masked[1] > 0.0 and gains_masked[3] > 0.0
     assert gains_masked[0] == 0.0 and gains_masked[2] == 0.0 and gains_masked[4] == 0.0
     np.testing.assert_allclose(gains_masked[[1, 3]], gains_all[[1, 3]])
+
+
+def test_stateful_prediction_between_captures_and_brief_dropout() -> None:
+    """Observations at 10 Hz queried at 60 Hz should coast smoothly between captures and decay if captures stop."""
+    tracker = KinematicTracker(n_nodes=2, coast_max_s=0.35, coast_decay_hz=4.0)
+    ok_all = np.array([True, True])
+
+    # Feed 10 Hz observations of smooth motion along +x
+    for k in range(10):
+        t = k * 0.1
+        X = np.array([[0.5 * t * t, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        s_obs = tracker.update(t, X, ok_all)
+
+    # Between captures (at 60 Hz sub-steps): position advances smoothly and stays ok=True
+    xs = [s_obs.x[0, 0]]
+    accels = [s_obs.accel[0]]
+    for sub in range(1, 6):
+        s_pred = tracker.predict(0.9 + sub / 60.0)
+        assert s_pred.ok[0]
+        xs.append(s_pred.x[0, 0])
+        accels.append(s_pred.accel[0])
+    assert all(xs[i + 1] > xs[i] for i in range(len(xs) - 1))
+    assert all(accels[i + 1] < accels[i] for i in range(len(accels) - 1))
+
+    # Past coast_max_s with no captures: node drops out cleanly to ok=False, zero derivatives
+    s_stale = tracker.predict(0.9 + 0.5)
+    assert not s_stale.ok[0]
+    assert s_stale.accel[0] == 0.0
+
+
+def test_sub_audible_spectral_range_allows_below_20hz() -> None:
+    tracker = KinematicTracker(n_nodes=1)
+    ok = np.array([True])
+    for step in range(25):
+        t = step / 60.0
+        state = tracker.update(t, np.array([[0.15 * t * t, 0.0, 0.0]]), ok)
+    cfg = PitchConfig(f_min=5.0, f_max=2000.0, accel_ref=4.0, still_threshold=0.05)
+    freqs, gains = map_kinematics_to_voices(state, cfg)
+    assert gains[0] > 0.0
+    assert 5.0 <= freqs[0] < 20.0
+

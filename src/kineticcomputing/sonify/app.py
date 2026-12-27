@@ -19,15 +19,27 @@ from kineticcomputing.sonify.kinematics import (
     KinematicState,
     KinematicTracker,
     PitchConfig,
+    SPECTRAL_PRESETS,
     VOICE_PRESETS,
     map_kinematics_to_voices,
 )
-from kineticcomputing.sonify.synth import AudioEngine, VoiceBank
+from kineticcomputing.sonify.synth import AudioEngine, VoiceBank, list_output_devices
 
 WIDTH = 960
 HEIGHT = 540
 MODES: tuple[str, ...] = ("continuous", "edo", "harmonic")
 VOICE_PRESET_ORDER: tuple[str, ...] = ("major13", "upper7", "all33")
+SPECTRAL_PRESET_ORDER: tuple[str, ...] = ("mid", "bass", "sub-wide", "wide")
+
+
+def list_rgb_cameras() -> list[tuple[int, str]]:
+    """Return available non-grey RGB camera devices as (index, name)."""
+    try:
+        from kineticcomputing.interface import cameras
+
+        return [(d.index, d.name) for d in cameras.list_devices() if not d.grey]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _smoothstep5(u: float) -> float:
@@ -206,19 +218,27 @@ class LivePoseSource:
         self._last_X = np.zeros((MP_POSE33.n, 3), dtype=float)
         self._last_ok = np.zeros(MP_POSE33.n, dtype=bool)
 
-    def sample(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+    def sample_observation(self, t: float) -> tuple[np.ndarray, np.ndarray] | None:
+        """Return (X, ok) only when a new camera capture has arrived; None between captures."""
         del t
         seq, _wt, gmap = self._worker.latest_graphs()
-        if seq != self._last_seq:
-            self._last_seq = seq
-            poses = gmap.get("mp_pose33") or []
-            if poses:
-                pts, ok, _score = max(poses, key=lambda p: p[2])
-                self._last_X, self._last_ok = normalise_pose2d(
-                    pts, ok, aspect=self._worker.aspect, mirror=self.mirror
-                )
-            else:
-                self._last_ok = np.zeros(MP_POSE33.n, dtype=bool)
+        if seq == self._last_seq:
+            return None
+        self._last_seq = seq
+        poses = gmap.get("mp_pose33") or []
+        if poses:
+            pts, ok, _score = max(poses, key=lambda p: p[2])
+            self._last_X, self._last_ok = normalise_pose2d(
+                pts, ok, aspect=self._worker.aspect, mirror=self.mirror
+            )
+        else:
+            self._last_ok = np.zeros(MP_POSE33.n, dtype=bool)
+        return self._last_X.copy(), self._last_ok.copy()
+
+    def sample(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+        obs = self.sample_observation(t)
+        if obs is not None:
+            return obs
         return self._last_X.copy(), self._last_ok.copy()
 
     def close(self) -> None:
@@ -234,6 +254,7 @@ class SonifyController:
         pitch_cfg: PitchConfig | None = None,
         bank: VoiceBank | None = None,
         voice_preset: str = "major13",
+        spectral_preset: str = "mid",
         muted: bool = False,
         paused: bool = False,
     ):
@@ -242,20 +263,17 @@ class SonifyController:
         self.bank = bank if bank is not None else VoiceBank(MP_POSE33.n)
         if voice_preset not in VOICE_PRESETS:
             raise ValueError(f"Unknown voice_preset {voice_preset!r}; expected one of {tuple(VOICE_PRESETS)}")
+        if spectral_preset not in SPECTRAL_PRESETS:
+            raise ValueError(f"Unknown spectral_preset {spectral_preset!r}; expected one of {tuple(SPECTRAL_PRESETS)}")
         self.voice_preset = voice_preset
+        self.spectral_preset = spectral_preset
         self.muted = bool(muted)
         self.paused = bool(paused)
         self._last_state: KinematicState | None = None
         self._last_freqs = np.full(MP_POSE33.n, self.pitch_cfg.f_min, dtype=float)
         self._last_gains = np.zeros(MP_POSE33.n, dtype=float)
 
-    def step(self, t: float, X: np.ndarray, ok: np.ndarray) -> tuple[KinematicState, np.ndarray, np.ndarray]:
-        if self.paused and self._last_state is not None:
-            zeros = np.zeros(MP_POSE33.n, dtype=float)
-            self.bank.set_targets(self._last_freqs, zeros)
-            return self._last_state, self._last_freqs.copy(), zeros
-
-        state = self.tracker.update(t, X, ok)
+    def _apply_state(self, state: KinematicState) -> tuple[KinematicState, np.ndarray, np.ndarray]:
         active = VOICE_PRESETS[self.voice_preset]
         freqs, gains = map_kinematics_to_voices(state, self.pitch_cfg, active_nodes=active)
         out_gains = np.zeros_like(gains) if self.muted else gains
@@ -264,6 +282,30 @@ class SonifyController:
         self._last_freqs = freqs.copy()
         self._last_gains = out_gains.copy()
         return state, freqs, out_gains
+
+    def step(self, t: float, X: np.ndarray, ok: np.ndarray) -> tuple[KinematicState, np.ndarray, np.ndarray]:
+        if self.paused and self._last_state is not None:
+            zeros = np.zeros(MP_POSE33.n, dtype=float)
+            self.bank.set_targets(self._last_freqs, zeros)
+            return self._last_state, self._last_freqs.copy(), zeros
+        state = self.tracker.update(t, X, ok)
+        return self._apply_state(state)
+
+    def predict(self, t: float) -> tuple[KinematicState, np.ndarray, np.ndarray]:
+        """Advance pose graph and voices smoothly between camera pose captures."""
+        if self.paused and self._last_state is not None:
+            zeros = np.zeros(MP_POSE33.n, dtype=float)
+            self.bank.set_targets(self._last_freqs, zeros)
+            return self._last_state, self._last_freqs.copy(), zeros
+        state = self.tracker.predict(t)
+        return self._apply_state(state)
+
+    def cycle_spectral(self) -> str:
+        idx = SPECTRAL_PRESET_ORDER.index(self.spectral_preset) if self.spectral_preset in SPECTRAL_PRESET_ORDER else -1
+        self.spectral_preset = SPECTRAL_PRESET_ORDER[(idx + 1) % len(SPECTRAL_PRESET_ORDER)]
+        f_min, f_max = SPECTRAL_PRESETS[self.spectral_preset]
+        self.pitch_cfg = replace(self.pitch_cfg, f_min=f_min, f_max=f_max)
+        return self.spectral_preset
 
     def cycle_mode(self) -> str:
         idx = MODES.index(self.pitch_cfg.mode) if self.pitch_cfg.mode in MODES else -1
@@ -316,6 +358,9 @@ class SonifyController:
             return True
         if key == pg.K_v:
             self.cycle_voices()
+            return True
+        if key == pg.K_b:
+            self.cycle_spectral()
             return True
         if key == pg.K_r:
             self.step_reverb_decay(0.05 if (unicode == "R" or shift) else -0.05)
@@ -491,10 +536,11 @@ class SonifyViewer:
 
         # Badges row
         src_col = T.MIST if source_label == "SYNTHETIC" else T.SAGE
-        aud_col = T.SAGE if audio_status == "AUDIO ON" else (T.ACCENT if audio_status == "MUTED" else T.DIM)
+        aud_col = T.SAGE if audio_status.startswith("AUDIO") else (T.ACCENT if audio_status == "MUTED" else T.DIM)
         bx = x0
         for label, col in ((source_label, src_col), (audio_status, aud_col)):
-            ts = self.font_mono.render(label, True, col)
+            max_pill_w = max(80, x0 + w - bx - 14)
+            ts = self.font_mono.render(T.fit(self.font_mono, label, max_pill_w), True, col)
             pill = pg.Rect(bx, y, ts.get_width() + 14, 22)
             pg.draw.rect(surf, T.RAISED, pill, border_radius=5)
             pg.draw.rect(surf, col, pill, width=1, border_radius=5)
@@ -504,9 +550,10 @@ class SonifyViewer:
 
         # Runtime parameters (2x2 cards)
         cfg = controller.pitch_cfg
+        band_lbl = f"{cfg.f_min:.0f}-{cfg.f_max:.0f} Hz"
         cards = (
-            ("MODE", _mode_label(cfg), T.ACCENT, None),
-            ("QUANT", f"{cfg.quant_strength:.2f}", T.MIST, cfg.quant_strength),
+            ("MODE", f"{_mode_label(cfg)} · q={cfg.quant_strength:.1f}", T.ACCENT, cfg.quant_strength),
+            ("BAND", f"{controller.spectral_preset} ({band_lbl})", T.MIST, None),
             ("VOICES", f"{controller.voice_preset} ({len(VOICE_PRESETS[controller.voice_preset])})", T.SAGE, None),
             ("REVERB", f"{controller.bank.reverb_decay:.2f}", T.GOLD, controller.bank.reverb_decay / 0.9),
         )
@@ -562,8 +609,8 @@ class SonifyViewer:
         # Footer with key bindings
         fy = rect.bottom - 38
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "M mode · [/] K-EDO · Q/q quant"
-        f2 = "V voices · R/r reverb · Space mute · Esc quit"
+        f1 = "M mode · [/] K-EDO · Q/q quant · B band"
+        f2 = "V voices · R/r reverb · C cam · A audio · Space mute"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
         surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
 
@@ -596,14 +643,46 @@ def _build_parser() -> argparse.ArgumentParser:
     src = p.add_mutually_exclusive_group()
     src.add_argument("--synthetic", action="store_true", help="use synthetic Urdhva Hastasana pose generator")
     src.add_argument("--camera", type=int, default=None, help="use live webcam at given index (default: try 0, fallback synthetic)")
+    p.add_argument("--audio-device", type=int, default=None, help="sounddevice output device index (see --list-devices)")
+    p.add_argument("--list-devices", action="store_true", help="list available RGB cameras and audio output devices and exit")
     p.add_argument("--no-audio", action="store_true", help="run without opening an audio output stream")
     p.add_argument("--screenshot", type=str, default=None, help="render frames headlessly, save PNG to path, and exit")
     p.add_argument("--frames", type=int, default=45, help="number of frames to step before saving --screenshot (default: 45)")
     return p
 
 
+def _print_devices() -> None:
+    print("RGB cameras:")
+    cams = list_rgb_cameras()
+    if cams:
+        for idx, name in cams:
+            print(f"  [{idx}] {name}")
+    else:
+        print("  (none detected)")
+    print("Audio output devices:")
+    outs = list_output_devices()
+    if outs:
+        for idx, name, sr in outs:
+            print(f"  [{idx}] {name} ({sr} Hz)")
+    else:
+        print("  (none detected)")
+
+
+def _audio_badge(controller: SonifyController, engine: AudioEngine | None, audio_ok: bool) -> str:
+    if controller.muted:
+        return "MUTED"
+    if not audio_ok or engine is None:
+        return "NO AUDIO"
+    name = engine.device_name
+    return f"AUDIO: {name}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if args.list_devices:
+        _print_devices()
+        return 0
+
     headless = args.screenshot is not None
     use_synthetic = bool(args.synthetic or (headless and args.camera is None))
 
@@ -613,10 +692,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     engine: AudioEngine | None = None
     audio_ok = False
     if not args.no_audio and not headless:
-        engine = AudioEngine(controller.bank)
+        engine = AudioEngine(controller.bank, device=args.audio_device)
         audio_ok = bool(engine.start())
         if not audio_ok and engine.error:
             print(f"[kinetic-sonify] audio unavailable: {engine.error}", file=sys.stderr)
+
+    # Runtime device lists for C (camera) and A (audio output) cycling
+    cam_choices: list[int | None] = [idx for idx, _name in list_rgb_cameras()] + [None]
+    audio_choices: list[int | None] = [None] + [idx for idx, _name, _sr in list_output_devices()]
 
     viewer = SonifyViewer(headless=headless)
     try:
@@ -632,7 +715,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 X, ok = source.sample(t)
                 state, freqs, gains = controller.step(t, X, ok)
             phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
-            audio_status = "MUTED" if controller.muted else ("AUDIO ON" if audio_ok else "NO AUDIO")
+            audio_status = _audio_badge(controller, engine, audio_ok)
             assert state is not None
             viewer.draw(controller, state, freqs, gains, source.label, audio_status, phase_text=phase_txt)
             viewer.save_png(args.screenshot)
@@ -649,14 +732,32 @@ def main(argv: Sequence[str] | None = None) -> int:
                 elif ev.type == pg.KEYDOWN:
                     if ev.key == pg.K_ESCAPE:
                         running = False
+                    elif ev.key == pg.K_c:
+                        cur_cam = source.camera_index if isinstance(source, LivePoseSource) else None
+                        c_idx = cam_choices.index(cur_cam) if cur_cam in cam_choices else -1
+                        nxt = cam_choices[(c_idx + 1) % len(cam_choices)]
+                        source.close()
+                        controller.tracker.reset()
+                        source = _open_source(synthetic=(nxt is None), camera=nxt)
+                    elif ev.key == pg.K_a and engine is not None and audio_choices:
+                        a_idx = audio_choices.index(engine.device) if engine.device in audio_choices else -1
+                        nxt_dev = audio_choices[(a_idx + 1) % len(audio_choices)]
+                        audio_ok = engine.switch_device(nxt_dev)
                     else:
                         controller.handle_key(ev.key, getattr(ev, "unicode", ""), getattr(ev, "mod", 0))
 
             t = time.perf_counter() - t0
-            X, ok = source.sample(t)
-            state, freqs, gains = controller.step(t, X, ok)
+            if isinstance(source, LivePoseSource):
+                obs = source.sample_observation(t)
+                if obs is not None:
+                    state, freqs, gains = controller.step(t, obs[0], obs[1])
+                else:
+                    state, freqs, gains = controller.predict(t)
+            else:
+                X, ok = source.sample(t)
+                state, freqs, gains = controller.step(t, X, ok)
             phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
-            audio_status = "MUTED" if controller.muted else ("AUDIO ON" if audio_ok else "NO AUDIO")
+            audio_status = _audio_badge(controller, engine, audio_ok)
             viewer.draw(controller, state, freqs, gains, source.label, audio_status, phase_text=phase_txt)
             viewer.flip()
             clock.tick(30)
