@@ -608,6 +608,12 @@ def run(args):
             set_view("fusion", not view["fusion"])
         elif name == "calib":
             set_view("calib", not view["calib"] and hasattr(inp, "ensure_pane"))
+        elif name in ("proof", "proofview"):
+            mc = getattr(inp, "inner", inp)
+            if view["calib"] and hasattr(mc, "toggle_proof"):
+                fb.say("toast", mc.toggle_proof() if name == "proof" else mc.cycle_proof_view(), sphere.t, dur=2.0)
+            else:
+                fb.say("toast", "proof panel: open the calibration pane first (Y)", sphere.t, C_BAD, dur=2.0)
         elif name == "graph" and hasattr(inp, "map"):
             set_view("graph", not view["graph"])
             fb.say("toast", f"graph view {'on' if view['graph'] else 'off'}", sphere.t, dur=1.5)
@@ -726,8 +732,11 @@ def run(args):
             return "calib needs the hand input with cameras (:source hand)"
         if a and a[0] in ("on", "off"):
             set_view("calib", a[0] == "on")
+        elif a and a[0] in ("proof", "view", "feed") and view["calib"]:
+            mc = getattr(inp, "inner", inp)
+            return {"proof": mc.toggle_proof, "view": mc.cycle_proof_view, "feed": mc.toggle_feed}[a[0]]()
         elif a:
-            return "usage: calib on|off   (Y toggles; camera poses in 3D, per-camera health and reprojection)"
+            return "usage: calib on|off|proof|view|feed   (Y toggles the pane; [ proof panel, ] its view; camera poses in 3D, per-camera health and reprojection)"
         return f"calibration pane {'on' if view['calib'] else 'off'}; fusion {getattr(inp, 'fusion_mode', 'n/a')}"
 
     def cmd_fusion(a):
@@ -911,7 +920,7 @@ def run(args):
         view["switch"] = {"source": lambda: inp.source, "sources": SOURCES, "cams": lambda: cams_label(inp.cams), "cam_choices": tuple(opts), "go": do_switch, "opts": opts,
                           "blend": lambda: inp.w, "set_blend": lambda v: inp.set_blend(v), "two": lambda: inp.two_cameras}
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal", pg.K_u: "fusion", pg.K_y: "calib"}
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal", pg.K_u: "fusion", pg.K_y: "calib", pg.K_LEFTBRACKET: "proof", pg.K_RIGHTBRACKET: "proofview"}
     if args.trials:
         trials_on(True)
     prof = Profiler(keep_all=args.profile)
@@ -1235,7 +1244,11 @@ def run(args):
             fb.say("toast", panel.msg, sphere.t, dur=3.0)
             panel.msg = ""
         if not clean and (toast := fb.get("toast", sphere.t)) is not None:
-            screen.blit(font.render(toast[0], True, toast[1]), (12, size[1] - LEGEND_H - 24))
+            lines = wrap2(font, toast[0], rect.w - 16)  # a long answer wraps upward instead of running off the canvas
+            if len(lines) > 1:  # the second line crosses the status row: back it so both stay legible
+                pg.draw.rect(screen, (24, 30, 28), (6, size[1] - LEGEND_H - 24 - 18 * (len(lines) - 1) - 2, rect.w - 10, 18 * len(lines) + 2))
+            for k_, ln in enumerate(lines):
+                screen.blit(font.render(ln, True, toast[1]), (12, size[1] - LEGEND_H - 24 - 18 * (len(lines) - 1 - k_)))
         panel.draw_cmdline(pg, screen, font, 12, size[1] - LEGEND_H - 24)
         if dev and not clean:
             draw_dev(pg, screen, font, inp, f, fps, panel, (mode[0], mode[1]), draw_pill, title_font, prof.stats(), hdiag.lines())

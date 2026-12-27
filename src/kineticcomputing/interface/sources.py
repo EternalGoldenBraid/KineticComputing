@@ -66,6 +66,7 @@ class CameraWorker:
         cv2.setNumThreads(1)
         from .hand import MediaPipeHand
 
+        self.want_thumb, self._thumb = False, None  # the pane's thumbnail (a small copy, on screen only) is made only while it is shown
         self.cam, self.t0, self.fps, self.mean = cam, t0, 0.0, 0.0  # mean: frame brightness 0..1 (a darkness warning; the frame itself is never kept)
         self._cap = cv2.VideoCapture(cam.index)
         if not self._cap.isOpened():
@@ -84,6 +85,8 @@ class CameraWorker:
                 break
             t = time.perf_counter() - self.t0
             self.mean = float(img[::16, ::16].mean()) / 255.0
+            if self.want_thumb:
+                self._thumb = img[::8, ::8, ::-1].copy()
             hfs = self._det.detect_all(img, t)
             if prev is not None:
                 self.fps = 0.9 * self.fps + 0.1 / max(t - prev, 1e-3)
@@ -94,6 +97,9 @@ class CameraWorker:
     def latest(self):
         with self._lock:
             return self._last
+
+    def latest_frame(self):
+        return self._thumb
 
     def close(self):
         self._stop = True
@@ -160,7 +166,7 @@ class MultiCamHandInput(HandInput):
         self.aligner, self._ts = None, [None] * len(order)  # clap-sync alignment (syncalign.Aligner) once :sync has finished  # :sync recorder and its last result
         self.fusion = None  # FusionView for the live view
         self.f3, self.f3_sizes, self.post3, self.fusion_mode, self.fusion_note = None, None, None, "2D (uncalibrated)", ""
-        self.pane = None  # CalibPane, created by `ensure_pane`
+        self.pane, self.calibration_path, self._pose_tick = None, None, 0  # CalibPane (made by `ensure_pane`); the file the 3D fuser was loaded from
         self.stats = [{"new": 0.0, "conf": 0.0} for _ in order]  # per camera: share of new frames with a detection, mean confidence (moving averages)
         self._apply_trust()
         self._seq = [0] * len(order)
@@ -244,6 +250,7 @@ class MultiCamHandInput(HandInput):
                 ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
                 ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
             if self.pane is not None:
+                self._sync_poses()
                 from .calibpane import Obs
 
                 self.pane.feed(t_fuse, {n: Obs(x, o, float(c.mean())) if p is not None else None for n, x, o, c, p in zip(self.names, xs, oks, conf, picks)})
@@ -263,6 +270,7 @@ class MultiCamHandInput(HandInput):
         f3, sizes, text = load_fuser3d(path, [w.cam for w in self.workers])
         with self._lock:
             self.f3, self.f3_sizes, self.post3 = f3, sizes, None
+            self.calibration_path = str(path) if f3 is not None else None
             self.fusion_mode, self.fusion_note = ("3D (calibrated)", text) if f3 is not None else ("2D (uncalibrated)", text)
         return text
 
@@ -274,11 +282,51 @@ class MultiCamHandInput(HandInput):
         with self._lock:
             if self.pane is None:
                 devs = [w.cam for w in self.workers]
-                cal = CairnCalibrator(devs)
+                cal = CairnCalibrator(devs, sizes=self.f3_sizes)
+                if self.calibration_path:
+                    try:
+                        cal.load(self.calibration_path)  # the pane refines the loaded poses instead of starting from nothing
+                    except (OSError, ValueError, KeyError) as e:
+                        self.fusion_note = f"pane starts uncalibrated: {e}"
                 self.pane = CalibPane(devs, cal)
+                self.pane.frames_fn = self._frames
                 for k in range(len(devs)):
                     self.pane.sel.toggle(k)
             return self.pane
+
+    def _frames(self):
+        """Thumbnails for the pane's camera boxes: drawn on screen only, never stored or written."""
+        for w in self.workers:
+            w.want_thumb = True
+        return {w.cam.tag: f for w in self.workers if (f := getattr(w, "latest_frame", lambda: None)()) is not None}
+
+    def toggle_proof(self) -> str:
+        with self._lock:
+            if self.pane is None:
+                return "open the calibration pane first"
+            self.pane.sel.proof_on = not self.pane.sel.proof_on
+            if self.pane.sel.proof_on:
+                self.pane.toggle_feed(True)
+            return "proof panel " + ("on" if self.pane.sel.proof_on else "off")
+
+    def cycle_proof_view(self) -> str:
+        with self._lock:
+            return "no pane" if self.pane is None else "proof view: " + self.pane.proof.cycle_view()
+
+    def toggle_feed(self) -> str:
+        with self._lock:
+            return "no pane" if self.pane is None else "camera thumbnails " + ("on" if self.pane.toggle_feed() else "off")
+
+    def _sync_poses(self):
+        """After the pane's calibrator has refined a pose, hand it to the 3D fuser (its state lives in the reference frame, so no restart)."""
+        self._pose_tick += 1
+        if self.f3 is None or self.pane is None or self._pose_tick % 15:
+            return
+        st = self.pane.sel.cal.state()
+        for tag in self.names:
+            s = st.get(tag)
+            if s and s.get("pose") is not None and s.get("verdict") in ("agree", "reference", "disagree") and tag in self.f3.cams:
+                self.f3.set_pose(tag, s["pose"])
 
     def drop_pane(self):
         with self._lock:

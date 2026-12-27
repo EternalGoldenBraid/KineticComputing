@@ -220,3 +220,56 @@ def test_telemetry_server_binds_a_free_port_when_the_requested_one_is_taken():
             TelemetryServer(first.port)
     finally:
         first.close(), second.close()
+
+
+def test_proof_keys_frames_loaded_pane_calibrator_and_pose_updates_without_restart(ui, monkeypatch):
+    """Calibrate in the camera screen, save, launch (3D fuser), then: Y opens the pane, `[` the proof panel, `]` cycles its view, the pane
+    reads thumbnails through frames_fn, its calibrator starts from the loaded file and refined poses reach the fuser through set_pose."""
+    from kineticcomputing.interface.fuse3d import Fuser3D
+
+    poses, orig = [], Fuser3D.set_pose
+    monkeypatch.setattr(Fuser3D, "set_pose", lambda self, cam, pose: (poses.append(cam), orig(self, cam, pose))[1])
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("2")
+        yield from ui.until(lambda: ui.state()["camera_select"]["verdicts"].get("2:IR") == "agree", 900, "agreement")
+        ui.press("s"); yield 3
+        ui.press("return")
+        yield from ui.until(lambda: ui.screen == "start_menu", 60, "the menu")
+        ui.press("return")
+        yield from ui.until(lambda: "3D (calibrated)" in ui.hud, 400, "the 3D fuser")
+        mc = ui.inp.inner
+        ui.press("y")
+        yield from ui.until(lambda: mc.pane is not None, 60, "the pane")
+        seen["loaded"] = [k for k, s in mc.pane.sel.cal.state().items() if s["pose"] is not None]
+        seen["frames_fn"] = mc.pane.frames_fn is not None
+        ui.press("["); yield 3
+        seen["proof"] = mc.pane.sel.proof_on
+        v0 = mc.pane.proof.view
+        ui.press("]"); yield 3
+        seen["view_changed"] = mc.pane.proof.view != v0
+        yield from ui.until(lambda: len(poses) >= 2, 300, "set_pose after refinement")
+        ui.command("calib feed"); yield 20
+        ui.shot("proof_in_app")
+        seen["mode"] = ui.hud
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["frames_fn"] and seen["proof"] and seen["view_changed"] and len(seen["loaded"]) == 2
+    assert "fusion: 3D (calibrated)" in seen["mode"] and len(poses) >= 2
+
+
+def test_long_command_answers_wrap_instead_of_running_off_the_canvas(ui):
+    def scenario(ui):
+        yield from _ready(ui)
+        ui.command("mode canvas"); yield 5
+        ui.command("prints on"); yield 3
+        ui.shot("wrapped_toast")
+        ui.quit()
+
+    ui.run(lambda: app.main(TWO_CAMERAS), scenario)
