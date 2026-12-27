@@ -55,3 +55,7 @@ Recently resolved (2026-12-27): `a293b20` (Cairn: deduplicated verdict reasons, 
 ## Privacy contract
 
 Live camera frames exist only as small in-memory RGB copies for on-screen thumbnail blitting; they are never written to disk, logged, or sent over telemetry. Calibration JSON, `.sync`, and intrinsics files store numbers only. UI driver tests use synthetic capture by default, and with `KINETIC_REAL_CAMERAS=1` every rect in `calibview.FEED_RECTS` is blanked before saving any screenshot.
+
+## Reprojection-error plot (status, 2026-12-27)
+
+`calibproof.ReprojPlot`: one line per camera, mean landmark-to-reprojection distance in px, a fixed 30 s window (bounded in time and in samples), y axis to a 1-2-5 ceiling, x axis "seconds ago", legend with the latest value per camera. It sits in the proof panel (`T`) on the `C` screen and in the in-app pane's proof panel (it is skipped when less than 120 px remain below the depth line). It is a consistency measure between cameras, not accuracy against ground truth. Synthetic only; the plot was checked by pixel tests (nothing drawn outside its rect, each camera's colour present, lower error plots lower), not by eye. Open: in-app pane wiring with Moss, and a taller pane so it fits.

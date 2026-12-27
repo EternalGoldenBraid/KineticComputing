@@ -106,6 +106,7 @@ class CalibPane:
                 d = d[o.ok & np.isfinite(d)]
                 r = float(np.mean(d)) if len(d) else np.nan
             self.health.update(tag, t, o, r)
+            self.proof.reproj.add(tag, t, r)
         for tag in self.sel.on:
             if tag not in have:
                 self.health.update(tag, t, None)

@@ -121,3 +121,47 @@ def test_setting_a_baseline_drops_history_taken_in_the_old_unit():
     assert len(pane.proof.bones.hist) == 3 and len(pane.proof.unc.depth) == 3
     pane.sel.set_baseline("c1 0.3 180")
     assert len(pane.proof.bones.hist) == 0 and len(pane.proof.unc.depth) == 0 and np.isnan(pane.proof.unc.first_depth)
+
+
+def test_reproj_plot_is_bounded_in_time_and_count_and_axis_is_one_two_five():
+    from kineticcomputing.interface.calibproof import ReprojPlot, nice_ceiling
+
+    p = ReprojPlot(window=10.0, maxlen=50)
+    for k in range(400):
+        p.add("a", k * 0.1, 3.0 + np.sin(k))
+        p.add("b", k * 0.1, 0.2)
+    assert all(len(d) <= 50 and d[-1][0] - d[0][0] <= 10.0 for d in p.data.values())
+    assert [nice_ceiling(v) for v in (0.0, 1.2, 3.0, 7.0, 12.0)] == [1.0, 2.0, 5.0, 10.0, 20.0]
+    assert p.ymax() == 5.0 and p.order == ["a", "b"]
+
+
+def test_reproj_plot_draws_inside_its_rect_with_each_camera_in_its_colour():
+    from kineticcomputing.interface.calibproof import ReprojPlot
+
+    pg.init()
+    p = ReprojPlot(window=10.0)
+    for k in range(120):
+        p.add("0:RGB", k * 0.1, 1.0 + 0.5 * np.sin(k / 5))
+        p.add("2:IR", k * 0.1, 3.0 + 0.5 * np.cos(k / 5))
+    surf = pg.Surface((400, 260))
+    surf.fill((1, 2, 3))
+    r = pg.Rect(50, 40, 300, 140)
+    p.draw(pg, surf, r, pg.font.Font(None, 18), colours=((255, 0, 0), (0, 255, 0)))
+    a = pg.surfarray.array3d(surf)
+    outside = np.ones(a.shape[:2], bool)
+    outside[r.x:r.right, r.y:r.bottom + 1] = False
+    assert (a[outside] == (1, 2, 3)).all()  # nothing outside the rect
+    red = ((a == (255, 0, 0)).all(2)).sum()
+    green = ((a == (0, 255, 0)).all(2)).sum()
+    assert red > 200 and green > 200  # both lines drawn
+    ys_red = np.where((a == (255, 0, 0)).all(2))[1]
+    ys_green = np.where((a == (0, 255, 0)).all(2))[1]
+    assert ys_red.mean() > ys_green.mean()  # 0:RGB (smaller error) sits lower than 2:IR
+
+
+def test_pane_feeds_reprojection_error_per_camera():
+    pane = CalibPane([Dev(0), Dev(1)], Cal())
+    pane.sel.toggle(0); pane.sel.toggle(1)
+    for k in range(5):
+        pane.feed(0.1 * k, {"c0": obs(POSES[0]), "c1": obs(POSES[1])})
+    assert pane.proof.reproj.order == ["c0", "c1"] and len(pane.proof.reproj.data["c0"]) == 5

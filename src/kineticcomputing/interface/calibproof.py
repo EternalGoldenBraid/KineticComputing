@@ -209,12 +209,85 @@ def _line(pg, surf, rect, vals, col, lo=None, hi=None):
         pg.draw.lines(surf, col, False, list(zip(xs[ok], ys[ok])), 2)
 
 
+def nice_ceiling(v: float, floor: float = 1.0) -> float:
+    """The smallest 1-2-5 step value at or above `v` (at least `floor`), for an axis end."""
+    v = max(float(v), floor)
+    e = 10.0 ** np.floor(np.log10(v))
+    return next(m * e for m in (1, 2, 5, 10) if m * e >= v - 1e-12)
+
+
+class ReprojPlot:
+    """Reprojection error (px) per camera over a fixed time window: bounded (`window` s and `maxlen` samples per camera), one line per camera.
+    The error is the mean distance between each detected landmark and the reprojection of the fused 3D point; it is a consistency measure of
+    the cameras with each other, not an accuracy against ground truth."""
+
+    def __init__(self, window: float = 30.0, maxlen: int = 900):
+        self.window, self.maxlen, self.data, self.order = float(window), maxlen, {}, []
+
+    def add(self, tag, t: float, px: float) -> None:
+        if tag not in self.data:
+            self.data[tag] = deque(maxlen=self.maxlen)
+            self.order.append(tag)
+        d = self.data[tag]
+        d.append((float(t), float(px)))
+        while d and d[0][0] < t - self.window:
+            d.popleft()
+
+    def reset(self) -> None:
+        self.data, self.order = {}, []
+
+    def latest(self) -> float:
+        return max((d[-1][0] for d in self.data.values() if d), default=np.nan)
+
+    def ymax(self) -> float:
+        v = [p for d in self.data.values() for _, p in d if np.isfinite(p)]
+        return nice_ceiling(max(v) if v else 1.0)
+
+    def draw(self, pg, surf, rect, font, colours=None) -> None:
+        """Axes in px (y, 0 to a 1-2-5 ceiling) and seconds before now (x, -window to now); the legend shows each camera's latest value."""
+        rect = pg.Rect(rect)
+        colours = colours or (T.ACCENT, T.SAGE, T.GOLD, T.CLAY, T.MIST, T.BERRY)
+        lab = font.size("00.0")[0] + 6
+        legend_h = 16
+        plot = pg.Rect(rect.x + lab, rect.y + legend_h, rect.w - lab - 4, rect.h - legend_h - 30)
+        if plot.w < 20 or plot.h < 12:
+            return
+        pg.draw.rect(surf, T.BG, plot)
+        pg.draw.rect(surf, T.BARK, plot, 1)
+        top, now = self.ymax(), self.latest()
+        for frac in (0.0, 0.5, 1.0):
+            yy = plot.bottom - int(frac * plot.h)
+            pg.draw.line(surf, T.BARK, (plot.x, yy), (plot.right, yy), 1)
+            txt = font.render(f"{frac * top:g}", True, T.DIM)
+            surf.blit(txt, (plot.x - txt.get_width() - 3, min(max(yy - 6, rect.y), plot.bottom - 10)))
+        for k, frac in enumerate((0.0, 0.5, 1.0)):
+            xx = plot.x + int(frac * plot.w)
+            txt = font.render("now" if frac == 1.0 else f"-{(1 - frac) * self.window:g} s", True, T.DIM)
+            surf.blit(txt, (min(max(xx - txt.get_width() // 2, plot.x), plot.right - txt.get_width()), plot.bottom + 3))
+        surf.blit(font.render("seconds ago", True, T.DIM), (plot.centerx - font.size("seconds ago")[0] // 2, plot.bottom + 15))
+        x = rect.x + 2
+        prev = surf.get_clip()
+        for k, tag in enumerate(self.order):
+            col, d = colours[k % len(colours)], self.data[tag]
+            pts = [(plot.x + (1 + (t - now) / self.window) * plot.w, plot.bottom - min(p / top, 1.0) * plot.h) for t, p in d if np.isfinite(p) and t >= now - self.window]
+            surf.set_clip(plot.clip(prev))
+            if len(pts) > 1:
+                pg.draw.lines(surf, col, False, pts, 2)
+            surf.set_clip(prev)
+            last = next((p for _, p in reversed(d) if np.isfinite(p)), None)
+            txt = font.render(f"{tag} {'-' if last is None else f'{last:.1f}'} px", True, col)
+            if x + txt.get_width() > rect.right:
+                break
+            surf.blit(txt, (x, rect.y))
+            x += txt.get_width() + 12
+
+
 class ProofPanel:
     """State and drawing of the proof panel: uncertainty timeline, baseline ground truth, bone consistency, K sources, unprojection errors."""
 
     def __init__(self):
         self.view = "both"
-        self.unc, self.bones = UncertaintyTrack(), BoneStats()
+        self.unc, self.bones, self.reproj = UncertaintyTrack(), BoneStats(), ReprojPlot()
         self.baseline_in = None  # (tag, metres, angle or None) entered by the user
         self.unproj_err, self.k_source, self.unit_m = {}, {}, None
         self.truth = {}  # tag -> OnlineCalibrator.ground_truth_check() row for the entered baseline
@@ -249,6 +322,11 @@ class ProofPanel:
         say(f"depth sd  start {'-' if np.isnan(d0) else f'{d0:.3f}'} -> now {'-' if np.isnan(dn) else f'{dn:.3f}'}   cov trace {self.unc.first_trace:.2g} -> {self.unc.trace_now():.2g}", T.TEXT)
         _line(pg, surf, pg.Rect(x, y, w, 34), self.unc.depth, T.SAGE)
         y += 38
+        if self.reproj.order and rect.bottom - y >= 120:
+            say("reprojection error per camera (px, mean over landmarks)", T.TEXT)
+            _h = min(110, rect.bottom - y - 60)
+            self.reproj.draw(pg, surf, pg.Rect(x, y, w, max(_h, 80)), font)
+            y += max(_h, 80) + 4
         say(WARNING, T.CLAY)
         if self.unproj_err:
             say("unprojection error  " + "  ".join(f"{k} {v:.3f}" for k, v in self.unproj_err.items()), T.DIM)

@@ -221,6 +221,7 @@ def test_f_proof_panel_unprojection_uncertainty_baseline_and_bones(ui):
         seen["unproj"] = dict(ui.select.proof.unproj_err)
         seen["depth"] = (ui.select.proof.unc.first_depth, ui.select.proof.unc.now())
         seen["bones"] = len(ui.select.proof.bones.hist)
+        seen["reproj"] = {t: len(d) for t, d in ui.select.proof.reproj.data.items()}
         ui.shot("proof_both")
         ui.press("u"); yield 3
         ui.press("u"); yield 5
@@ -235,6 +236,7 @@ def test_f_proof_panel_unprojection_uncertainty_baseline_and_bones(ui):
     ui.run(lambda: app.main([]), scenario)
     assert seen["typing"] == "2 0.06 0" and seen["baseline"][1:] == (0.06, 0.0)
     assert seen["unproj"] and seen["bones"] > 5 and seen["view"] == "unprojection"
+    assert set(seen["reproj"]) == {"0:RGB", "2:IR"} and min(seen["reproj"].values()) > 20  # the live reprojection plot has data per camera
     assert all(np.isfinite(seen["depth"])) and "not implemented" in seen["k"]
 
 

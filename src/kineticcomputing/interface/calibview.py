@@ -317,7 +317,7 @@ class CameraSelect:
         if hasattr(self.cal, "set_known_baseline"):
             direction = {0.0: (1.0, 0.0, 0.0), 180.0: (-1.0, 0.0, 0.0)}.get(ang)  # only sideways baselines have a direction without a sign ambiguity
             self.cal.set_known_baseline(tag, m, direction)
-        self.proof.bones.reset(); self.proof.unc.reset()  # samples from before the baseline are in another unit
+        self.proof.bones.reset(); self.proof.unc.reset(); self.proof.reproj.reset()  # samples from before the baseline are in another unit
         self.proof_on = True
         self.message = f"baseline to {tag}: {m:.3f} m" + ("" if ang is None else f" at {ang:.0f} deg")
         return self.message
