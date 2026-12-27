@@ -68,6 +68,11 @@ def test_sonify_tui_mounts_navigates_tabs_and_adjusts_controls() -> None:
             app._tick()
             assert app.audio_engine.bank is app.ctrl.bank
 
+            # Global G hotkey cycles graph directly from any tab
+            prev_graph = app.ctrl.graph
+            await pilot.press("g")
+            assert app.ctrl.graph != prev_graph
+
     asyncio.run(_run())
 
 

@@ -1330,10 +1330,10 @@ class SonifyViewer:
                 pg.draw.rect(surf, fcol, pg.Rect(track.left, track.top, fw, track.height), border_radius=4)
             y += row_h
 
-        # Minimal display footer (all DJ configuration lives in the TUI)
+        # Minimal display footer (full config lives in TUI; quick performance keys still active)
         fy = rect.bottom - 22
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "Config: TUI · F fullscreen · I image · Esc quit"
+        f1 = "G graph · F1-F5 scene · Spc mute · F full · I img · Esc quit"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
 
     def flip(self) -> None:

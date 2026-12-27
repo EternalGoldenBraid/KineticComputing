@@ -538,6 +538,7 @@ class SonifyTUI(App):
         Binding("h,left,minus", "nudge_down", "Decrease", show=False),
         Binding("enter", "activate_row", "Toggle/Cycle", show=False),
         Binding("space", "toggle_mute", "Mute"),
+        Binding("g", "cycle_graph", "Graph"),
         Binding("p", "toggle_pause", "Freeze diffusion"),
         Binding("c", "drain_energy", "Calm/drain"),
         Binding("left_square_bracket", "vol_down", "Vol -", show=False),
@@ -994,7 +995,7 @@ class SonifyTUI(App):
         bar_w.update(
             Text(
                 f"{self.source_label} · {self.ctrl.graph} · {self.audio_label}   "
-                f"[F1-F5] scene  [[/]] vol  [Spc] mute  [P] freeze  [C] calm  [Tab] tab  [q] quit"
+                f"[F1-F5] scene  [G] grp  [[/]] vol  [Spc] mute  [P] freeze  [C] calm  [Tab] tab  [q] quit"
             )
         )
 
@@ -1070,6 +1071,11 @@ class SonifyTUI(App):
 
     def action_scene(self, name: str) -> None:
         self.ctrl.apply_scene(name)
+        self._render_all()
+
+    def action_cycle_graph(self) -> None:
+        self.ctrl.cycle_graph()
+        self._sync_source_graph()
         self._render_all()
 
 
