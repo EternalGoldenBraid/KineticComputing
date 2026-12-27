@@ -554,7 +554,7 @@ class OnlineCalibrator:
                 wait = self._not_yet(inf["n_frames"], c)
                 if wait:  # too little evidence to call agree or disagree
                     st["verdict"] = "calibrating"
-                    reasons = reasons + wait
+                    reasons = reasons + [w for w in wait if not any(k in w and k in r for k in ("planar", "arallax", "otation") for r in reasons)]
             elif i in self._saved:
                 sv = self._saved[i]
                 reasons = list(sv["reasons"]) + ["loaded from file, refining"]
@@ -594,7 +594,11 @@ class OnlineCalibrator:
         doc = {"version": 1, "saved": stamp, "ref": self.ref,
                "scale": {"known": bool(self.scale), "anchor_cam": anchor,
                          "anchor_norm": None if anchor is None else float(np.linalg.norm(st[anchor]["pose"].t))},
-               "cameras": cams}
+               "cameras": cams,
+               "known": {str(i): {"distance": k["distance"], "direction": None if k["direction"] is None else _num(k["direction"]),
+                                  "pose": None if k["pose"] is None else {"R": _num(k["pose"].R), "t": _num(k["pose"].t)}}
+                         for i, k in self.known.items()},
+               "bones": {"edges": [list(e) for e in self.bones], "known": [[a, b, v] for (a, b), v in self.bone_known.items()]}}
         path = Path(path) if path else default_path(list(self.identities.values()) or [{}], stamp[:10].replace("-", ""))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(doc, indent=1, allow_nan=False))
@@ -624,6 +628,11 @@ class OnlineCalibrator:
                             "epipolar_px": v.get("epipolar_px"),
                             "rotation_sd_deg": nan if u["rotation_sd_deg"] is None else u["rotation_sd_deg"],
                             "direction_sd_deg": nan if u["direction_sd_deg"] is None else u["direction_sd_deg"]}
+        for k, v in doc.get("known", {}).items():  # entered geometry (older files have none)
+            pose = None if v["pose"] is None else CameraPose(np.array(v["pose"]["R"]), np.array(v["pose"]["t"]), oc.K[int(k)])
+            oc.known[int(k)] = {"distance": v["distance"], "direction": None if v["direction"] is None else np.array(v["direction"]), "pose": pose}
+        if doc.get("bones"):
+            oc.set_bones([tuple(e) for e in doc["bones"]["edges"]], {(a, c): v for a, c, v in doc["bones"]["known"]})
         return oc
 
     def _epipolar_px(self, i):

@@ -233,3 +233,17 @@ def test_verdict_stays_calibrating_until_enough_frames_and_non_planar():
         assert early["verdict"] == "calibrating"
     final = oc.state()[1]
     assert final["verdict"] in ("agree", "disagree") and final["n_frames"] >= 30
+
+
+def test_known_entries_persist_and_reasons_are_not_duplicated(tmp_path):
+    oc = OnlineCalibrator([K, K])
+    oc.set_known_baseline(1, 0.3, direction=TRUE[1].centre)
+    oc.set_bones(EDGES, known={(0, 1): 0.05})
+    for t, o in stream(np.random.default_rng(0), 40, (0, 1)):
+        oc.update(t, o)
+        for r in (oc.state()[1]["reasons"],):
+            assert len([x for x in r if "planar" in x]) <= 1 and len([x for x in r if "otation" in x and "spread" in x or "unstable" in x]) <= 1
+    path = oc.save(tmp_path / "c.json")
+    back = OnlineCalibrator.load(path)
+    assert back.known[1]["distance"] == 0.3 and np.allclose(back.known[1]["direction"], TRUE[1].centre / np.linalg.norm(TRUE[1].centre))
+    assert back.bones == EDGES and back.bone_known == {(0, 1): 0.05}
