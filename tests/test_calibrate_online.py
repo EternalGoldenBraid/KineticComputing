@@ -258,3 +258,26 @@ def test_entering_a_baseline_rescales_existing_poses_immediately():
     oc.set_known_pose(1, TRUE[1])
     gt = oc.ground_truth_check()[1]
     assert np.allclose(oc.state()[1]["pose"].t, TRUE[1].t) and gt["rotation_err_deg"] < 4
+
+
+def test_tracks_of_two_skeletons_share_bones_per_skeleton_and_do_not_mix():
+    rng = np.random.default_rng(4)
+    oc = OnlineCalibrator([K, K], window=40)
+    chain = [(i, i + 1) for i in range(7)]
+    oc.register_skeleton("hand", chain + [(0, 4)])
+    oc.register_skeleton("body", [(0, 1), (1, 2), (2, 3)], sigma=[0.05, np.inf, 0.05])  # one deformable edge excluded
+    hand = np.array([[np.cos(a) * 0.08, np.sin(a) * 0.08, 0.02 * (k % 3)] for k, a in enumerate(np.linspace(0, 5, 8))])
+    body = np.array([[0, 0, 0], [0.0, 0.3, 0], [0.25, 0.45, 0.05], [0.3, 0.7, 0.0]])
+    for k in range(60):
+        R = rot_y(rng.uniform(-0.7, 0.7)) @ rot_x(rng.uniform(-0.7, 0.7))
+        for tid, sk, base, n in ((0, "hand", hand, 8), (1, "hand", hand + 0.0, 8), (2, "body", body, 4)):
+            X = base @ R.T + np.array([*rng.normal(0, 0.15, 2), 0.9 + rng.normal(0, 0.12)]) + (0.15 if tid == 1 else 0)
+            oc.update_track(float(k), tid, sk, {i: (TRUE[i].project(X) + rng.normal(0, 0.5, (n, 2)), None) for i in (0, 1)})
+    st = oc.state()[1]
+    assert st["calibrated"] and max(err(st["pose"], TRUE[1])) < 4
+    rep = oc.bone_report()["bones"]
+    assert ("body", 0, 1) in rep and ("body", 1, 2) not in rep and ("hand", 0, 1) in rep
+    ratio = rep[("body", 0, 1)]["length"] / rep[("body", 2, 3)]["length"]  # the scale is free, the ratio is not
+    assert abs(ratio / (0.3 / np.linalg.norm(body[2] - body[3])) - 1) < 0.15
+    assert oc.points3d(skeleton="body").shape[1] == 4 and oc.points3d(skeleton="hand").shape[1] == 8
+    assert oc.purge_track(2) > 0 and oc.points3d(skeleton="body").shape[0] == 0

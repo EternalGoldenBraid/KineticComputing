@@ -118,7 +118,7 @@ class OnlineCalibrator:
         self.refine_focal, self.focal_prior, self.focal_weak_rel, self.bone_px = refine_focal, focal_prior, focal_weak_rel, bone_px
         self.min_verdict_frames = min_verdict_frames
         self.known, self._est, self._focal, self._node_px = {}, {}, {}, {}
-        self.bones, self.bone_known, self._bones = [], {}, {}
+        self.skeletons, self._bones = {}, {}  # name -> {edges, sigma (relative bone-length sd; inf excludes), known {(a, b): metres}}
         self.active = set(self.K)
         self.frames, self._next_id, self._accepted = [], 0, 0
         self.bg_frames, self._next_bg = [], -1  # static background pseudo-frames (negative ids), never hand frames
@@ -163,14 +163,46 @@ class OnlineCalibrator:
         self.known[cam] = {"distance": float(np.linalg.norm(pose.t)), "direction": pose.centre / np.linalg.norm(pose.centre), "pose": pose}
         self._apply_known()
 
+    DEFAULT = "default"
+
+    def register_skeleton(self, name: str, edges, sigma=None, known=None) -> None:
+        """A pose graph (hand, body, face, ...) whose bones have constant length shared by every frame and track of that skeleton in
+        the bundle adjustment. Node ids are local to the skeleton. sigma: relative bone-length sd per edge (scalar, sequence or None
+        for 0.05); inf or a negative value excludes a deformable edge (jaw, brow, spine). known: {(a, b): metres} fixes the scale
+        independently of any baseline."""
+        edges = [tuple(map(int, e)) for e in edges]
+        sg = np.full(len(edges), 0.05) if sigma is None else np.broadcast_to(np.asarray(sigma, float), (len(edges),)).copy()
+        self.skeletons[name] = {"edges": edges, "sigma": sg, "known": {tuple(map(int, k)): float(v) for k, v in (known or {}).items()}}
+
     def set_bones(self, edges, known=None) -> None:
-        """Bones (pairs of node ids) of constant length shared by every frame in the bundle adjustment. known: {(a, b): metres}
-        fixes the scale (a hand span or a measured segment) independently of any baseline."""
-        self.bones = [tuple(map(int, e)) for e in edges]
-        self.bone_known = {tuple(map(int, k)): float(v) for k, v in (known or {}).items()}
+        """Bones of the default skeleton (see `register_skeleton`); known: {(a, b): metres} fixes the scale (a hand span)."""
+        self.register_skeleton(self.DEFAULT, edges, None, known)
+
+    @property
+    def bones(self) -> list:
+        return list(self.skeletons.get(self.DEFAULT, {}).get("edges", []))
+
+    @property
+    def bone_known(self) -> dict:
+        return dict(self.skeletons.get(self.DEFAULT, {}).get("known", {}))
+
+    def _bone_list(self) -> list:
+        """Flat [(skeleton, a, b, sigma, known metres | None)] of every bone that takes part in the fit."""
+        return [(n, a, b, float(sg), sk["known"].get((a, b))) for n, sk in self.skeletons.items()
+                for (a, b), sg in zip(sk["edges"], sk["sigma"]) if np.isfinite(sg) and sg > 0]
+
+    @staticmethod
+    def _bkey(skel, a, b):
+        return (a, b) if skel == OnlineCalibrator.DEFAULT else (skel, a, b)
+
+    def purge_track(self, track_id) -> int:
+        """Drop the frames of a track whose association was revised; returns how many were removed."""
+        n = len(self.frames)
+        self.frames = [f for f in self.frames if f.get("track") != track_id]
+        return n - len(self.frames)
 
     def _apply_known(self):
-        scale_cam = None if self.bone_known else next((i for i in sorted(self.known) if i in self._pose), None)
+        scale_cam = None if any(b[4] for b in self._bone_list()) else next((i for i in sorted(self.known) if i in self._pose), None)
         if scale_cam is not None:
             s = self.known[scale_cam]["distance"] / max(np.linalg.norm(self._pose[scale_cam].t), 1e-12)
             for i, p in list(self._pose.items()):
@@ -195,7 +227,7 @@ class OnlineCalibrator:
                 continue
             t = est.centre / max(np.linalg.norm(est.centre), 1e-12)  # direction convention: the camera centre in the reference frame
             row = {"direction_err_deg": None, "rotation_err_deg": None, "baseline_err": None,
-                   "scale_from": "bones" if self.bone_known else f"camera {self._scale_cam}" if getattr(self, "_scale_cam", None) is not None else None}
+                   "scale_from": "bones" if any(b[4] for b in self._bone_list()) else f"camera {self._scale_cam}" if getattr(self, "_scale_cam", None) is not None else None}
             if k["direction"] is not None:
                 row["direction_err_deg"] = float(np.degrees(np.arccos(np.clip(t @ k["direction"], -1, 1))))
             if k["pose"] is not None:
@@ -206,24 +238,29 @@ class OnlineCalibrator:
         return out
 
     # skeleton consistency
-    def points3d(self, cams=None) -> np.ndarray:
+    def _skel_frames(self, skeleton):
+        return [f for f in self.frames if f.get("skel", self.DEFAULT) == skeleton]
+
+    def points3d(self, cams=None, skeleton: str = DEFAULT) -> np.ndarray:
         """(T, N, 3) multi-view triangulation of every retained frame with the current poses; NaN where fewer than two cameras saw a node."""
         cams = [i for i in (cams or sorted(self._pose | {self.ref: None})) if i in self.active and (i == self.ref or i in self._pose)]
         poses = {i: (CameraPose(np.eye(3), np.zeros(3), self.K[i]) if i == self.ref else self._pose[i]) for i in cams}
-        n = max((len(f["obs"][i][0]) for f in self.frames for i in f["obs"]), default=0)
-        out = np.full((len(self.frames), n, 3), np.nan)
-        for t, f in enumerate(self.frames):
+        frames = self._skel_frames(skeleton)
+        n = max((len(f["obs"][i][0]) for f in frames for i in f["obs"]), default=0)
+        out = np.full((len(frames), n, 3), np.nan)
+        for t, f in enumerate(frames):
             for k in range(n):
                 cs = [i for i in cams if i in f["obs"] and f["obs"][i][1][k]]
                 if len(cs) >= 2:
                     out[t, k] = _triangulate_n([poses[i] for i in cs], [normalise(f["obs"][i][0][k][None], self.K[i])[0] for i in cs])
         return out
 
-    def bone_stats(self, edges=None) -> list:
+    def bone_stats(self, edges=None, skeleton: str = DEFAULT) -> list:
         """Triangulated bone length per bone over the retained frames: mean, sd, cv, n. A wrong calibration stretches bones with motion."""
         from .fuse3d import bone_stats
 
-        return bone_stats(self.points3d(), edges if edges is not None else self.bones)
+        sk = self.skeletons.get(skeleton, {"edges": []})
+        return bone_stats(self.points3d(skeleton=skeleton), edges if edges is not None else sk["edges"])
 
     def bone_report(self) -> dict:
         """Bone lengths estimated inside the bundle adjustment ({bone: {length, sd (over frames), n, known}}) and the per-node median
@@ -242,29 +279,34 @@ class OnlineCalibrator:
         self.active.discard(i)
 
     # data
-    def _novelty(self, pts, ok):
+    def _novelty(self, pts, ok, skel=DEFAULT):
         best = np.inf
-        for f in self.frames:
+        for f in self._skel_frames(skel):
             q, qo = f["obs"][self.ref]
             m = ok & qo
             if m.sum() >= 4:
                 best = min(best, float(np.mean(np.linalg.norm(pts[m] - q[m], axis=1))))
         return best
 
-    def _evict(self):
-        n = len(self.frames)
+    def _evict(self, skel=DEFAULT):
+        fr = self._skel_frames(skel)
+        n = len(fr)
         nn = np.full(n, np.inf)
         for a in range(n):
-            pa, oa = self.frames[a]["obs"][self.ref]
+            pa, oa = fr[a]["obs"][self.ref]
             for b in range(a + 1, n):
-                pb, ob = self.frames[b]["obs"][self.ref]
+                pb, ob = fr[b]["obs"][self.ref]
                 m = oa & ob
                 if m.sum() >= 4:
                     d = float(np.mean(np.linalg.norm(pa[m] - pb[m], axis=1)))
                     nn[a], nn[b] = min(nn[a], d), min(nn[b], d)
-        self.frames.pop(int(np.argmin(nn)))
+        self.frames.remove(fr[int(np.argmin(nn))])
 
-    def update(self, t: float, obs: dict) -> bool:
+    def update_track(self, t: float, track_id, skeleton: str, obs: dict) -> bool:
+        """One tick of one associated track of a registered skeleton (hand, body, face, ...): {cam: (uv (N, 2) px, ok (N,))}."""
+        return self.update(t, obs, skeleton=skeleton, track=track_id)
+
+    def update(self, t: float, obs: dict, skeleton: str = DEFAULT, track=None) -> bool:
         """Offer one synchronised set of matches. Returns True if the frame was kept. May re-solve and refine."""
         clean = {}
         for i, (pts, ok) in obs.items():
@@ -275,11 +317,11 @@ class OnlineCalibrator:
             clean[i] = (p, o & np.all(np.isfinite(p), 1))
         if self.ref not in clean or len(clean) < 2 or clean[self.ref][1].sum() < 4:
             return False
-        if self.frames and self._novelty(*clean[self.ref]) < self.min_div:
+        if self._skel_frames(skeleton) and self._novelty(*clean[self.ref], skeleton) < self.min_div:
             return False
-        if len(self.frames) >= self.window:
-            self._evict()
-        self.frames.append({"id": self._next_id, "t": t, "obs": clean})
+        if len(self._skel_frames(skeleton)) >= self.window:
+            self._evict(skeleton)
+        self.frames.append({"id": self._next_id, "t": t, "obs": clean, "skel": skeleton, "track": track})
         self._next_id += 1
         self._accepted += 1
         for i in clean:
@@ -416,16 +458,22 @@ class OnlineCalibrator:
         nm, npt, nc = len(movers), len(data), len(cams)
         # bones shared by every frame: rows (point a, point b, bone index) where both ends were triangulated in the same frame
         index = {k: j for j, (k, _) in enumerate(data)}
-        brow = [(index[(f, a)], index[(f, b)], e) for (f, a), j in index.items() if f >= 0 for e, (aa, bb) in enumerate(self.bones)
-                if aa == a for b in [bb] if (f, b) in index]
+        bl = self._bone_list()
+        skel_of = {f["id"]: f.get("skel", self.DEFAULT) for f in self.frames}
+        by_node = {}
+        for e, (sk, a, b, _, _) in enumerate(bl):
+            by_node.setdefault((sk, a), []).append((e, b))
+        brow = [(index[(f, a)], index[(f, b)], e) for (f, a), j in index.items() if f >= 0 for e, b in by_node.get((skel_of.get(f), a), [])
+                if (f, b) in index]
         brow = np.array(brow, int).reshape(-1, 3)
-        nb = len(self.bones) if len(brow) else 0
+        nb = len(bl) if len(brow) else 0
+        bw = np.array([0.05 / bl[e][3] for e in brow[:, 2]]) if nb else np.zeros(0)  # weight relative to the default sigma
         used = sorted(set(brow[:, 2])) if nb else []
-        L0 = np.full(len(self.bones), np.nan)
+        L0 = np.full(len(bl), np.nan)
         for e in used:
             r = brow[brow[:, 2] == e]
             L0[e] = np.median(np.linalg.norm(X0[r[:, 0]] - X0[r[:, 1]], axis=1))
-        known = {e: self.bone_known[self.bones[e]] for e in used if self.bones[e] in self.bone_known}
+        known = {e: bl[e][4] for e in used if bl[e][4]}
         if known:  # fix the scale from the known bones before the fit: points and translations scale together
             s = float(np.median([known[e] / L0[e] for e in known]))
             X0, L0 = X0 * s, L0 * s
@@ -434,7 +482,7 @@ class OnlineCalibrator:
         fit_scale = not self.scale and not known
         pidx = {i: 6 * k for k, i in enumerate(movers)}
         o_pt, o_f, o_L = 6 * nm, 6 * nm + 3 * npt, 6 * nm + 3 * npt + (nc if self.refine_focal else 0)
-        npar = o_L + (len(self.bones) if nb else 0)
+        npar = o_L + (len(bl) if nb else 0)
         nobs = sum(len(o) for _, o in data)
         nres = 2 * nobs + int(fit_scale) + (nc if self.refine_focal else 0) + (len(brow) + len(known) if nb else 0)
         sp = lil_matrix((nres, npar), dtype=int)
@@ -497,7 +545,7 @@ class OnlineCalibrator:
             if nb:
                 Lb = x[o_L:]
                 d = np.linalg.norm(Xs[brow[:, 0]] - Xs[brow[:, 1]], axis=1)
-                out.append(self.bone_px * (d / np.maximum(Lb[brow[:, 2]], 1e-6) - 1))
+                out.append(self.bone_px * bw * (d / np.maximum(Lb[brow[:, 2]], 1e-6) - 1))
                 if len(ke):
                     out.append(1e3 * (Lb[ke] / kv - 1))
             return np.concatenate(out)
@@ -515,7 +563,7 @@ class OnlineCalibrator:
             e = pix[cam_of == k]
             if len(e):
                 self._joint[i] = float(np.median(e))
-        nodes = np.array([k[1] if k[0] >= 0 else -1 for k, o in data for _ in o])  # background points are not hand nodes
+        nodes = np.array([k[1] if k[0] >= 0 and skel_of.get(k[0]) == self.DEFAULT else -1 for k, o in data for _ in o])  # default skeleton only
         self._node_px = {int(n): float(np.median(pix[nodes == n])) for n in np.unique(nodes) if n >= 0}
         if self.refine_focal:
             self._refine_focal_result(sol, res, nobs, cams, o_f)
@@ -525,8 +573,8 @@ class OnlineCalibrator:
             for e in used:
                 rr = brow[brow[:, 2] == e]
                 d = np.linalg.norm(Xs[rr[:, 0]] - Xs[rr[:, 1]], axis=1)
-                self._bones[self.bones[e]] = {"length": float(sol.x[o_L + e]), "sd": float(d.std()), "n": int(len(d)),
-                                              "known": self.bones[e] in self.bone_known}
+                self._bones[self._bkey(*bl[e][:3])] = {"length": float(sol.x[o_L + e]), "sd": float(d.std()), "n": int(len(d)),
+                                                       "known": bool(bl[e][4])}
 
     def _refine_focal_result(self, sol, res, nobs, cams, o_f):
         """Focal sd from the fit's Jacobian (sigma from the robust pixel residual); a large relative sd means weakly determined."""
@@ -633,7 +681,8 @@ class OnlineCalibrator:
                "known": {str(i): {"distance": k["distance"], "direction": None if k["direction"] is None else _num(k["direction"]),
                                   "pose": None if k["pose"] is None else {"R": _num(k["pose"].R), "t": _num(k["pose"].t)}}
                          for i, k in self.known.items()},
-               "bones": {"edges": [list(e) for e in self.bones], "known": [[a, b, v] for (a, b), v in self.bone_known.items()]}}
+               "skeletons": {n: {"edges": [list(e) for e in sk["edges"]], "sigma": [None if not np.isfinite(g) else float(g) for g in sk["sigma"]],
+                                 "known": [[a, b, v] for (a, b), v in sk["known"].items()]} for n, sk in self.skeletons.items()}}
         path = Path(path) if path else default_path(list(self.identities.values()) or [{}], stamp[:10].replace("-", ""))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(doc, indent=1, allow_nan=False))
@@ -666,7 +715,9 @@ class OnlineCalibrator:
         for k, v in doc.get("known", {}).items():  # entered geometry (older files have none)
             pose = None if v["pose"] is None else CameraPose(np.array(v["pose"]["R"]), np.array(v["pose"]["t"]), oc.K[int(k)])
             oc.known[int(k)] = {"distance": v["distance"], "direction": None if v["direction"] is None else np.array(v["direction"]), "pose": pose}
-        if doc.get("bones"):
+        for n, sk in doc.get("skeletons", {}).items():
+            oc.register_skeleton(n, sk["edges"], [np.inf if g is None else g for g in sk["sigma"]], {(a, c): v for a, c, v in sk["known"]})
+        if doc.get("bones"):  # files written before skeletons existed
             oc.set_bones([tuple(e) for e in doc["bones"]["edges"]], {(a, c): v for a, c, v in doc["bones"]["known"]})
         return oc
 
