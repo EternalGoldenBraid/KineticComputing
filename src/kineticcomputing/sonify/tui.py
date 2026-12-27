@@ -43,6 +43,7 @@ from kineticcomputing.sonify.app import (
     SyntheticPoseSource,
     _open_source,
     _print_devices,
+    list_rgb_cameras,
 )
 from kineticcomputing.sonify.kinematics import (
     GRAPH_NAMES,
@@ -73,8 +74,8 @@ DEFAULT_APPS: tuple[ManagedApp, ...] = (
     ManagedApp(
         "sonify-visual",
         "Sonify Visual",
-        ("-m", "kineticcomputing.sonify.app", "--no-audio"),
-        "Fullscreen-capable pose & spectrogram projector window (audio stays in TUI).",
+        ("-m", "kineticcomputing.sonify.app"),
+        "Fullscreen-capable pose & spectrogram projector window.",
     ),
     ManagedApp(
         "kinetic-pose",
@@ -577,6 +578,14 @@ class SonifyTUI(App):
         self._available_outputs: list[tuple[int | None, str]] = [(None, "default output")] + [
             (idx, f"[{idx}] {name}") for idx, name, _sr in list_output_devices()
         ]
+        cams = list_rgb_cameras()
+        self._camera_choices: list[str] = [f"cam {idx}: {name[:14]}" for idx, name in cams] + ["synthetic"]
+        self._camera_map: dict[str, int | None] = {f"cam {idx}: {name[:14]}": idx for idx, name in cams}
+        self._camera_map["synthetic"] = None
+        if not synthetic and camera not in [idx for idx, _ in cams]:
+            lbl = f"cam {camera}"
+            self._camera_choices.insert(0, lbl)
+            self._camera_map[lbl] = camera
         self.launcher = ProcessLauncher(DEFAULT_APPS)
 
         pitch_cfg = PitchConfig(
@@ -593,7 +602,12 @@ class SonifyTUI(App):
         )
         if scene is not None:
             self.ctrl.apply_scene(scene)
-        self.controls = build_sonify_controls() + self._build_output_controls() + self._build_app_controls()
+        self.controls = (
+            self._build_camera_control()
+            + build_sonify_controls()
+            + self._build_output_controls()
+            + self._build_app_controls()
+        )
         self.tab_idx = 0
         self.row_idx = 0
 
@@ -644,8 +658,15 @@ class SonifyTUI(App):
                 if bool(v):
                     if not self.use_synthetic:
                         self._yield_camera_to_child()
-                    extra = ("--synthetic",) if (k == "sonify-visual" and self.use_synthetic) else ()
-                    self.launcher.start(k, extra_args=extra)
+                    extra_list: list[str] = []
+                    if k == "sonify-visual":
+                        if self.use_synthetic:
+                            extra_list.append("--synthetic")
+                        else:
+                            extra_list.extend(["--camera", str(self.camera_index)])
+                        if self.no_audio:
+                            extra_list.append("--no-audio")
+                    self.launcher.start(k, extra_args=tuple(extra_list))
                 else:
                     self.launcher.stop(k)
                     if not self.use_synthetic and self.launcher.running_count() == 0:
@@ -691,6 +712,55 @@ class SonifyTUI(App):
             )
         return tuple(out)
 
+    def _build_camera_control(self) -> tuple[Control, ...]:
+        """Live camera / synthetic source selector in the People tab."""
+        def _current_label(_c) -> str:
+            if self.use_synthetic:
+                return "synthetic"
+            for lbl, idx in self._camera_map.items():
+                if idx == self.camera_index:
+                    return lbl
+            return self._camera_choices[0]
+
+        def _set_cam(_c, lbl: str) -> None:
+            self.select_camera(self._camera_map.get(lbl))
+
+        return (
+            Control(
+                "camera",
+                "people",
+                0,
+                max(0, len(self._camera_choices) - 1),
+                _current_label,
+                _set_cam,
+                choices=tuple(self._camera_choices),
+                description="Switch live webcam or synthetic pose source on the fly.",
+            ),
+        )
+
+    def select_camera(self, cam_index: int | None) -> None:
+        """Switch active pose source between a webcam index and synthetic mode live."""
+        if hasattr(self.source, "close"):
+            try:
+                self.source.close()
+            except Exception:
+                pass
+        self._camera_yielded = False
+        if cam_index is None:
+            self.use_synthetic = True
+            self.source = SyntheticPoseSource(graph=self.ctrl.graph, max_people=self.ctrl.max_people)
+            self.source_label = "synthetic"
+        else:
+            self.use_synthetic = False
+            self.camera_index = int(cam_index)
+            with _silence_native_stderr():
+                self.source = _open_source(
+                    synthetic=False, camera=self.camera_index, graph=self.ctrl.graph, max_people=self.ctrl.max_people
+                )
+            self.source_label = (
+                "synthetic" if isinstance(self.source, SyntheticPoseSource) else f"cam:{self.camera_index}"
+            )
+
     def toggle_audio_device(self, dev_id: int | None, enabled: bool) -> None:
         if enabled and dev_id not in self.selected_audio_devices:
             self.selected_audio_devices.append(dev_id)
@@ -698,6 +768,8 @@ class SonifyTUI(App):
             self.selected_audio_devices.remove(dev_id)
         if self.audio_engine is not None and not self.no_audio:
             ok = self.audio_engine.set_devices(self.selected_audio_devices)
+            if ok:
+                self.selected_audio_devices = list(self.audio_engine.devices)
             self.audio_label = f"audio:{self.audio_engine.device_name}" if ok else "audio:off"
 
     def on_mount(self) -> None:
@@ -771,8 +843,8 @@ class SonifyTUI(App):
         if getattr(self.source, "max_people", 1) != self.ctrl.max_people:
             if hasattr(self.source, "set_max_people"):
                 self.source.set_max_people(self.ctrl.max_people)
-            if self.audio_engine is not None:
-                self.audio_engine.bank = self.ctrl.bank
+        if self.audio_engine is not None and self.audio_engine.bank is not self.ctrl.bank:
+            self.audio_engine.bank = self.ctrl.bank
 
     def _tick(self) -> None:
         self._sync_source_graph()

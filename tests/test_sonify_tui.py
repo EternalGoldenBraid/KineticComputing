@@ -50,6 +50,24 @@ def test_sonify_tui_mounts_navigates_tabs_and_adjusts_controls() -> None:
             assert app.tab_idx == 5
             assert len(app._active_tab_controls()) >= 4
 
+            # People tab (4) includes the live camera selector
+            await pilot.press("4")
+            assert app.tab_idx == 3
+            people_names = [c.name for c in app._active_tab_controls()]
+            assert "camera" in people_names
+
+            # Switching to F4 (hand-harp) updates audio_engine.bank on tick
+            class _FakeEngine:
+                bank = app.ctrl.bank
+
+                def stop(self) -> None:
+                    pass
+
+            app.audio_engine = _FakeEngine()
+            await pilot.press("f4")
+            app._tick()
+            assert app.audio_engine.bank is app.ctrl.bank
+
     asyncio.run(_run())
 
 

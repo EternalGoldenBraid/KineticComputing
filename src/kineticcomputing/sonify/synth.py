@@ -303,7 +303,7 @@ class VoiceBank:
         self._sr = int(sr)
         self._max_freq = self._sr * 0.45
         self._slew_samples = slew_ms * self._sr / 1000.0
-        self._norm_scale = float(1.0 / np.sqrt(self._n_voices))
+        self._norm_scale = float(1.0 / np.sqrt(min(self._n_voices, 16)))
 
         self._lock = threading.Lock()
         self._timbre = str(timbre)
@@ -622,7 +622,7 @@ class AudioEngine:
         try:
             import sounddevice as sd
 
-            sec_queues: list[deque[np.ndarray]] = [deque(maxlen=4) for _ in self.devices[1:]]
+            sec_queues: list[deque[np.ndarray]] = []
 
             def _primary_cb(outdata, frames, _time_info, _status) -> None:
                 buf = self.bank.render(frames)
@@ -642,22 +642,43 @@ class AudioEngine:
                 return _sec_cb
 
             opened = []
-            for idx, dev in enumerate(self.devices):
-                cb = _primary_cb if idx == 0 else _make_sec_cb(sec_queues[idx - 1])
-                stream = sd.OutputStream(
-                    samplerate=self.bank.sr,
-                    blocksize=self.blocksize,
-                    device=dev,
-                    channels=1,
-                    dtype="float32",
-                    callback=cb,
-                )
-                stream.start()
-                opened.append(stream)
+            active_devs: list[int | None] = []
+            errors: list[str] = []
+            for dev in self.devices:
+                is_primary = len(opened) == 0
+                if is_primary:
+                    cb = _primary_cb
+                else:
+                    q: deque[np.ndarray] = deque(maxlen=4)
+                    sec_queues.append(q)
+                    cb = _make_sec_cb(q)
+                try:
+                    stream = sd.OutputStream(
+                        samplerate=self.bank.sr,
+                        blocksize=self.blocksize,
+                        device=dev,
+                        channels=1,
+                        dtype="float32",
+                        callback=cb,
+                    )
+                    stream.start()
+                    opened.append(stream)
+                    active_devs.append(dev)
+                except Exception as dev_exc:  # noqa: BLE001
+                    if not is_primary and sec_queues:
+                        sec_queues.pop()
+                    errors.append(f"{dev}: {dev_exc}")
+
+            if not opened:
+                self.error = "; ".join(errors) if errors else "no audio devices opened"
+                self.stop()
+                return False
 
             self._streams = opened
             self._stream = opened[0]
-            self.error = None
+            self.devices = active_devs
+            self.device = active_devs[0]
+            self.error = "; ".join(errors) if errors else None
             return True
         except Exception as exc:  # noqa: BLE001
             self.error = str(exc)
