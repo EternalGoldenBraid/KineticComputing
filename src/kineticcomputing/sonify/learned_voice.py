@@ -64,6 +64,46 @@ _BEAT16_NEUTRAL = np.array(
 )
 
 
+# Per-joint motion delta gains calibrated to BEAT's pos_std (torso/head std ~7-9mm, hands ~80-100mm)
+_JOINT_DELTA_GAIN = np.array(
+    [
+        0.00,  # 0  Hips (origin)
+        0.25,  # 1  Spine
+        0.25,  # 2  Spine1
+        0.30,  # 3  Spine2
+        0.30,  # 4  Spine3
+        0.30,  # 5  Neck
+        0.30,  # 6  Neck1
+        0.35,  # 7  Head
+        0.30,  # 8  RightShoulder
+        0.45,  # 9  RightArm
+        0.60,  # 10 RightForeArm
+        0.65,  # 11 RightHand
+        0.30,  # 12 LeftShoulder
+        0.45,  # 13 LeftArm
+        0.60,  # 14 LeftForeArm
+        0.65,  # 15 LeftHand
+    ],
+    dtype=np.float32,
+)[:, None]
+
+
+def calibrate_beat16_pose(
+    beat16: np.ndarray,
+    ref_pose: np.ndarray,
+    target_mean: np.ndarray = _BEAT16_NEUTRAL,
+) -> np.ndarray:
+    """Re-anchor a live user's `beat16` `(16, 3)` pose onto BEAT's training neutral mean.
+
+    Removes static body-proportion and 2D-depth (`Z=0`) offsets by expressing motion as
+    `delta = beat16 - ref_pose` and scaling each joint into BEAT's trained variance range.
+    """
+    delta = (np.asarray(beat16, dtype=np.float32) - np.asarray(ref_pose, dtype=np.float32)) * _JOINT_DELTA_GAIN
+    out = np.asarray(target_mean, dtype=np.float32) + delta
+    out[0] = 0.0
+    return out.astype(np.float32)
+
+
 def mp_pose33_to_beat16(X: np.ndarray, ok: np.ndarray) -> tuple[np.ndarray, bool]:
     """Map person-0 MediaPipe Pose33 `(>=33, 3)` landmarks to BEAT 16 upper-body joints `(16, 3)`.
 
@@ -182,8 +222,10 @@ class LearnedVoiceBank:
         self._ring = np.zeros(8192, dtype=np.float32)
         self._ring_pos = 0
 
-        # Pose history ring at 93.75 Hz (each entry is 48D relative pos)
+        # Pose history ring at 93.75 Hz (each entry is 48D calibrated BEAT relative pos)
         self._pose_lock = threading.Lock()
+        self._pose_mean_16 = _BEAT16_NEUTRAL.copy()
+        self._pose_ref: np.ndarray | None = None
         self._pose_ring: deque[np.ndarray] = deque(
             (_BEAT16_NEUTRAL.reshape(-1).copy() for _ in range(self._ctx_frames + 2)),
             maxlen=self._ctx_frames + 2,
@@ -257,7 +299,13 @@ class LearnedVoiceBank:
         beat16, valid = mp_pose33_to_beat16(X, ok)
         with self._pose_lock:
             if valid:
-                self._latest_pose = beat16.reshape(-1).astype(np.float32)
+                if self._pose_ref is None:
+                    self._pose_ref = beat16.copy()
+                else:
+                    # Gentle EMA tracks posture/framing drift while preserving active gestures
+                    self._pose_ref = (0.992 * self._pose_ref + 0.008 * beat16).astype(np.float32)
+                calibrated = calibrate_beat16_pose(beat16, self._pose_ref, self._pose_mean_16)
+                self._latest_pose = calibrated.reshape(-1).astype(np.float32)
                 self._has_live_pose = True
                 self._last_pose_wall = time.monotonic()
 
@@ -278,7 +326,10 @@ class LearnedVoiceBank:
         vel = (pos - prev_pos) * np.float32(50.0)
         feat = np.concatenate([pos, vel], axis=-1)  # (ctx, 96)
         z = (feat - pose_mean) / np.maximum(pose_std, 1e-5)
-        return np.clip(z, -4.0, 4.0).astype(np.float32)
+        # Keep Hips (dims 0..2, 48..50) pinned at 0 and smoothly bound all other dims inside manifold
+        z[:, 0:3] = 0.0
+        z[:, 48:51] = 0.0
+        return (2.5 * np.tanh(z / 2.5)).astype(np.float32)
 
     def _worker_loop(self) -> None:
         self.status = "loading"
@@ -302,6 +353,8 @@ class LearnedVoiceBank:
             model.load_state_dict(ckpt["state_dict"])
             pose_mean = np.asarray(ckpt["pose_std"]["mean"], dtype=np.float32)
             pose_std = np.asarray(ckpt["pose_std"]["std"], dtype=np.float32)
+            with self._pose_lock:
+                self._pose_mean_16 = pose_mean[:48].reshape(16, 3).copy()
             mel_mean = np.asarray(ckpt["mel_std"]["mean"], dtype=np.float32)
             mel_std = np.asarray(ckpt["mel_std"]["std"], dtype=np.float32)
             vocos = Vocos.from_pretrained("charactr/vocos-mel-24khz").cpu().eval()

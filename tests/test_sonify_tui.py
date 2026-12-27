@@ -289,7 +289,11 @@ def test_mp_pose33_to_beat16_coordinate_alignment_and_hip_fallback() -> None:
     import numpy as np
 
     from kineticcomputing.sonify.app import SyntheticPoseSource
-    from kineticcomputing.sonify.learned_voice import mp_pose33_to_beat16
+    from kineticcomputing.sonify.learned_voice import (
+        _BEAT16_NEUTRAL,
+        calibrate_beat16_pose,
+        mp_pose33_to_beat16,
+    )
 
     src = SyntheticPoseSource(graph="mp_pose33", max_people=1)
     X, ok = src.sample(2.0)
@@ -307,6 +311,14 @@ def test_mp_pose33_to_beat16_coordinate_alignment_and_hip_fallback() -> None:
     joints_u, valid_u = mp_pose33_to_beat16(X, ok_upper)
     assert valid_u is True
     assert joints_u[7, 1] > 0.4
+
+    # Online neutral calibration removes 2D webcam Z=0 and static body-proportion offsets
+    X_rest, ok_rest = src.sample(0.2)
+    X_rest_2d = X_rest.copy()
+    X_rest_2d[:, 2] = 0.0
+    ref_2d, _ = mp_pose33_to_beat16(X_rest_2d, ok_rest)
+    cal_rest = calibrate_beat16_pose(ref_2d, ref_2d, _BEAT16_NEUTRAL)
+    assert np.allclose(cal_rest, _BEAT16_NEUTRAL, atol=1e-6)
 
 
 def test_learned_voice_scene_and_audio_space_sync(monkeypatch) -> None:
