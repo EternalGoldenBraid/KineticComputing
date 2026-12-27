@@ -989,8 +989,7 @@ class SonifyTUI(App):
         ctrl_w.update(self._render_controls())
         vox_w.update(self._render_voices())
         self.query_one("#perf-bar", Static).update(self._render_perf_bar())
-        if self.launcher.is_running("sonify-visual"):
-            self._publish_sync_state()
+        self._publish_sync_state()
 
         bar_w.update(
             Text(

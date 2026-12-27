@@ -110,7 +110,6 @@ class SlotMatcher:
             valid_dets.append((X_a, ok_b, centroid))
 
         if not valid_dets:
-            self._centroids = [None] * k
             return X_out, ok_out
 
         used_slots: set[int] = set()

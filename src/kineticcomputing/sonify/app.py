@@ -497,6 +497,16 @@ class SonifyController:
         self._last_state: KinematicState | None = None
         self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
         self._last_gains = np.zeros(n, dtype=float)
+        self._reset_coast_state(n)
+
+    def _reset_coast_state(self, n: int) -> None:
+        self._coast_x = np.zeros((n, 3), dtype=np.float64)
+        self._coast_v = np.zeros((n, 3), dtype=np.float64)
+        self._coast_a = np.zeros((n, 3), dtype=np.float64)
+        self._coast_seen = np.zeros(n, dtype=bool)
+        self._coast_last_obs_t = np.full(n, -np.inf, dtype=np.float64)
+        self._coast_t: float | None = None
+        self.coasting_mask = np.zeros(n, dtype=bool)
 
     def active_people_count(self, ok: np.ndarray | None = None) -> int:
         arr = ok if ok is not None else (self._last_state.ok if self._last_state is not None else None)
@@ -733,6 +743,7 @@ class SonifyController:
         self._last_state = None
         self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
         self._last_gains = np.zeros(n, dtype=float)
+        self._reset_coast_state(n)
 
     def set_graph(self, graph: str) -> str:
         """Switch active skeleton graph (`mp_pose33`, `hand21`, `face10`) cleanly."""
@@ -760,12 +771,17 @@ class SonifyController:
         self.bank.timbre = nxt
         return nxt
 
-    def _apply_state(self, state: KinematicState) -> tuple[KinematicState, np.ndarray, np.ndarray]:
+    def _apply_state(
+        self,
+        state: KinematicState,
+        obs_state: KinematicState | None = None,
+    ) -> tuple[KinematicState, np.ndarray, np.ndarray]:
         active = self.active_nodes()
         dt = 0.0 if self._last_diff_t is None else max(0.0, state.t - self._last_diff_t)
         self._last_diff_t = state.t
+        inj_state = obs_state if obs_state is not None else state
         if self.diffuser.diffusivity > 0.0:
-            u = kinematic_injection(state, self.pitch_cfg)
+            u = kinematic_injection(inj_state, self.pitch_cfg)
             e = self.diffuser.step(dt, state.x, state.ok, u)
             freqs, gains = map_energy_to_voices(
                 e, state.ok, self.pitch_cfg, active_nodes=active, positions=state.x
@@ -781,13 +797,77 @@ class SonifyController:
         self._last_gains = out_gains.copy()
         return state, freqs, out_gains
 
+    def _coast_unobserved(self, obs_state: KinematicState) -> KinematicState:
+        """Keep Kalman-predicting unobserved graphs until their diffused energy dissipates."""
+        t = float(obs_state.t)
+        dt = 0.0 if self._coast_t is None else float(np.clip(t - self._coast_t, 0.0, 0.25))
+        self._coast_t = t
+
+        obs_ok = np.asarray(obs_state.ok, dtype=bool)
+        if np.any(obs_ok):
+            self._coast_x[obs_ok] = obs_state.x[obs_ok]
+            self._coast_v[obs_ok] = obs_state.v[obs_ok]
+            self._coast_a[obs_ok] = obs_state.a[obs_ok]
+            self._coast_seen[obs_ok] = True
+            self._coast_last_obs_t[obs_ok] = t
+
+        unobs = self._coast_seen & ~obs_ok
+        if np.any(unobs) and dt > 0.0:
+            gamma = 3.0
+            decay = float(np.exp(-gamma * dt))
+            dt_eff = (1.0 - decay) / gamma
+            self._coast_x[unobs] += (
+                self._coast_v[unobs] * dt_eff + 0.5 * self._coast_a[unobs] * (dt_eff * dt_eff)
+            )
+            self._coast_v[unobs] *= decay
+            self._coast_a[unobs] *= decay
+
+        # Retire a person's coasting subgraph only after dropout window AND energy dissipation.
+        nb = self.base_skeleton.n
+        for p in range(self.max_people):
+            lo, hi = p * nb, (p + 1) * nb
+            if not np.any(self._coast_seen[lo:hi]) or np.any(obs_ok[lo:hi]):
+                continue
+            age = t - float(np.max(self._coast_last_obs_t[lo:hi]))
+            has_energy = (
+                self.diffuser.diffusivity > 0.0
+                and float(np.max(self.diffuser.energy[lo:hi])) > 0.015
+            )
+            if age > 0.35 and not has_energy:
+                self._coast_seen[lo:hi] = False
+                self._coast_v[lo:hi] = 0.0
+                self._coast_a[lo:hi] = 0.0
+
+        coasting = self._coast_seen & ~obs_ok
+        self.coasting_mask = coasting.copy()
+        if not np.any(coasting):
+            return obs_state
+
+        eff_ok = obs_ok | coasting
+        eff_x = np.where(obs_ok[:, None], obs_state.x, np.where(coasting[:, None], self._coast_x, 0.0))
+        eff_v = np.where(obs_ok[:, None], obs_state.v, np.where(coasting[:, None], self._coast_v, 0.0))
+        eff_a = np.where(obs_ok[:, None], obs_state.a, np.where(coasting[:, None], self._coast_a, 0.0))
+        eff_j = np.where(obs_ok[:, None], obs_state.j, 0.0)
+        return KinematicState(
+            t=t,
+            x=eff_x,
+            v=eff_v,
+            a=eff_a,
+            j=eff_j,
+            speed=np.linalg.norm(eff_v, axis=-1),
+            accel=np.linalg.norm(eff_a, axis=-1),
+            jerk=np.linalg.norm(eff_j, axis=-1),
+            ok=eff_ok,
+        )
+
     def step(self, t: float, X: np.ndarray, ok: np.ndarray) -> tuple[KinematicState, np.ndarray, np.ndarray]:
         if self.paused and self._last_state is not None:
             zeros = np.zeros(self.skeleton.n, dtype=float)
             self.bank.set_targets(self._last_freqs, zeros)
             return self._last_state, self._last_freqs.copy(), zeros
-        state = self.tracker.update(t, X, ok)
-        return self._apply_state(state)
+        obs_state = self.tracker.update(t, X, ok)
+        eff_state = self._coast_unobserved(obs_state)
+        return self._apply_state(eff_state, obs_state=obs_state)
 
     def predict(self, t: float) -> tuple[KinematicState, np.ndarray, np.ndarray]:
         """Advance pose graph and voices smoothly between camera pose captures."""
@@ -1187,79 +1267,47 @@ class SonifyViewer:
         surf.blit(title, (x0, y))
         y += 28
 
-        # Badges row (matching TUI DJ deck)
+        # Badges row (configuration lives in the TUI; viewer shows active status)
+        cfg = controller.pitch_cfg
         scene_lbl = controller.scene.replace("-", " ").upper()
         src_col = T.MIST if source_label == "SYNTHETIC" else T.SAGE
         aud_col = T.SAGE if audio_status.startswith("AUDIO") else (T.ACCENT if audio_status == "MUTED" else T.DIM)
+        pills: list[tuple[str, tuple[int, int, int]]] = [
+            (scene_lbl, T.GOLD),
+            (source_label, src_col),
+            (audio_status, aud_col),
+        ]
+        if bool(np.any(getattr(controller, "coasting_mask", False))):
+            pills.append(("COASTING", T.ACCENT))
         bx = x0
-        for label, col in ((scene_lbl, T.GOLD), (source_label, src_col), (audio_status, aud_col)):
-            max_pill_w = max(72, x0 + w - bx - 14)
+        for label, col in pills:
+            max_pill_w = max(64, x0 + w - bx - 14)
             ts = self.font_mono.render(T.fit(self.font_mono, label, max_pill_w), True, col)
             pill = pg.Rect(bx, y, ts.get_width() + 12, 22)
+            if pill.right > x0 + w:
+                break
             pg.draw.rect(surf, T.RAISED, pill, border_radius=5)
             pg.draw.rect(surf, col, pill, width=1, border_radius=5)
             surf.blit(ts, (pill.left + 6, pill.top + 3))
             bx = pill.right + 6
         y += 32
 
-        # Runtime parameters (2x2 cards)
-        cfg = controller.pitch_cfg
-        timbre_short = {"cello-string": "c-string", "cello-modal": "c-modal"}.get(
-            controller.bank.timbre, controller.bank.timbre
-        )
-        tuning_short = {"continuous": "cont", "pentatonic": "penta"}.get(controller.tuning, controller.tuning)
-        graph_short = "pose33" if controller.graph == "mp_pose33" else controller.graph
-        diff = controller.diffuser
-        if diff.diffusivity <= 0.0:
-            diff_lbl = "off (Ph1)"
-            diff_col = T.DIM
-        elif diff.paused:
-            diff_lbl = f"D={diff.diffusivity:.1f} PAUSED"
-            diff_col = T.ACCENT
-        else:
-            diff_lbl = f"D={diff.diffusivity:.1f} · rev {controller.bank.reverb_decay:.2f}"
-            diff_col = T.GOLD
-        cards = (
-            ("TIMBRE / TUNING", f"{timbre_short} · {tuning_short}", T.ACCENT, controller.master_gain / 1.5),
-            ("BAND / GRAVITY", f"{cfg.f_min:.0f}-{cfg.f_max:.0f}Hz · g {cfg.gravity_bias:.1f}", T.MIST, cfg.gravity_bias),
-            ("GRAPH / PEOPLE", f"{graph_short} · {controller.max_people}p · {len(controller.active_nodes())}v", T.SAGE, None),
-            ("DIFFUSION / REV", diff_lbl, diff_col, diff.diffusivity / 2.5),
-        )
-        cw = (w - 10) // 2
-        ch = 42
-        for idx, (k_lbl, v_lbl, col, frac) in enumerate(cards):
-            col_i = idx % 2
-            row_i = idx // 2
-            cx = x0 + col_i * (cw + 10)
-            cy = y + row_i * (ch + 7)
-            card = pg.Rect(cx, cy, cw, ch)
-            pg.draw.rect(surf, T.RAISED, card, border_radius=6)
-            surf.blit(self.font_small.render(k_lbl, True, T.DIM), (cx + 10, cy + 4))
-            surf.blit(self.font_label.render(T.fit(self.font_label, v_lbl, cw - 20), True, col), (cx + 10, cy + 18))
-            if frac is not None:
-                bar = pg.Rect(cx + 10, cy + ch - 5, cw - 20, 3)
-                pg.draw.rect(surf, T.BG, bar, border_radius=2)
-                fw = int(round(bar.width * float(np.clip(frac, 0.0, 1.0))))
-                if fw > 0:
-                    pg.draw.rect(surf, col, pg.Rect(bar.left, bar.top, fw, bar.height), border_radius=2)
-        y += 2 * (ch + 7) + 6
-
-        # Real-time rolling log-frequency spectrogram
+        # Real-time rolling log-frequency spectrogram (prominent display)
         surf.blit(self.font_small.render("SPECTROGRAM (30 Hz – 4 kHz)", True, T.DIM), (x0, y))
-        y += 15
-        spec_h = 96
+        y += 16
+        spec_h = 168
         self._draw_spectrogram(pg.Rect(x0, y, w, spec_h))
-        y += spec_h + 10
+        y += spec_h + 14
 
-        # Active voices bar list (top 6 loudest)
+        # Active voices bar list (top 9 loudest)
         surf.blit(self.font_small.render("ACTIVE VOICES", True, T.DIM), (x0, y))
         y += 16
 
         sk = controller.skeleton
         active_indices = list(controller.active_nodes())
-        ranked = sorted(active_indices, key=lambda idx: (-float(gains[idx]), idx))[:6]
-        row_h = 22
-        name_w = 112
+        ranked = sorted(active_indices, key=lambda idx: (-float(gains[idx]), idx))[:9]
+        row_h = 21
+        name_w = 116
         freq_w = 62
         meter_x = x0 + name_w + freq_w + 8
         meter_w = max(40, x0 + w - meter_x)
@@ -1282,13 +1330,11 @@ class SonifyViewer:
                 pg.draw.rect(surf, fcol, pg.Rect(track.left, track.top, fw, track.height), border_radius=4)
             y += row_h
 
-        # Footer with key bindings
-        fy = rect.bottom - 38
+        # Minimal display footer (all DJ configuration lives in the TUI)
+        fy = rect.bottom - 22
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "F1-F5 scene · T timb · G grp · L/l diff · P freeze · Spc mute"
-        f2 = "C cam · A aud · I img · F full · V vox · R/r rev · Esc quit"
+        f1 = "Config: TUI · F fullscreen · I image · Esc quit"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
-        surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
 
     def flip(self) -> None:
         self.pg.display.flip()
@@ -1451,8 +1497,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         pg = viewer.pg
-        sync_path = Path(args.sync_state) if getattr(args, "sync_state", None) else None
-        last_sync_mtime: float = 0.0
+        explicit_sync = getattr(args, "sync_state", None)
+        if explicit_sync:
+            sync_path: Path | None = Path(explicit_sync)
+            last_sync_mtime: float = 0.0
+        else:
+            import tempfile
+
+            sync_path = Path(tempfile.gettempdir()) / "kinetic-dj-state.json"
+            try:
+                last_sync_mtime = sync_path.stat().st_mtime
+            except OSError:
+                last_sync_mtime = 0.0
         scene_keys = {
             pg.K_F1: "yoga-flow",
             pg.K_F2: "stillness-cascade",

@@ -204,3 +204,52 @@ def test_sonify_controller_state_sync_roundtrip() -> None:
     assert g_chg is True
     assert app_ctrl.graph == "hand21"
     assert app_ctrl.scene == "hand-harp"
+
+
+def test_exiting_view_coasts_via_kalman_until_energy_dissipates_and_reentry_rejoins_flow() -> None:
+    """Leaving the camera frame must keep predicting & diffusing until energy dissipates; re-entry rejoins."""
+    import numpy as np
+    from kineticcomputing.sonify.app import SonifyController, SyntheticPoseSource
+
+    ctrl = SonifyController(graph="mp_pose33", max_people=1, diffusivity=0.45)
+    ctrl.diffuser.decay = 0.8
+    src = SyntheticPoseSource(graph="mp_pose33", max_people=1)
+    dt = 1.0 / 30.0
+    t = 0.0
+
+    # Energize the pose graph with live motion
+    for _ in range(45):
+        t += dt
+        X, ok = src.sample(t)
+        ctrl.step(t, X, ok)
+    e_before_exit = float(np.max(ctrl.diffuser.energy))
+    assert e_before_exit > 0.1
+
+    # Person exits the camera view completely (all ok=False)
+    empty_X = np.zeros((ctrl.skeleton.n, 3), dtype=np.float64)
+    empty_ok = np.zeros(ctrl.skeleton.n, dtype=bool)
+    t += dt
+    state_exit, _freqs, gains_exit = ctrl.step(t, empty_X, empty_ok)
+    assert np.any(state_exit.ok), "Graph must keep coasting via Kalman prediction instead of discarding"
+    assert np.any(ctrl.coasting_mask)
+    assert float(np.max(gains_exit)) > 0.05, "Voices must keep sounding while diffused energy remains"
+
+    # Re-entering before energy dissipates jumps back into the live energy field cleanly
+    for _ in range(5):
+        t += dt
+        ctrl.step(t, empty_X, empty_ok)
+    e_mid = float(np.max(ctrl.diffuser.energy))
+    assert e_mid > 0.05
+    t += dt
+    X_re, ok_re = src.sample(t)
+    state_re, _f_re, gains_re = ctrl.step(t, X_re, ok_re)
+    assert not np.any(ctrl.coasting_mask)
+    assert float(np.max(gains_re)) > 0.05, "Re-entry must rejoin the still-active acoustic flow"
+
+    # Leaving again and waiting until energy completely dissipates must eventually go silent
+    for _ in range(300):
+        t += dt
+        state_end, _f_end, gains_end = ctrl.step(t, empty_X, empty_ok)
+    assert float(np.max(ctrl.diffuser.energy)) <= 0.015
+    assert not np.any(state_end.ok)
+    assert float(np.max(gains_end)) == 0.0
