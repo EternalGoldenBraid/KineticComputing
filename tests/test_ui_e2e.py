@@ -287,3 +287,56 @@ def test_g_clap_sync_z_applies_delays_shows_them_and_saves_them_with_the_calibra
     assert seen["one"] and seen["before"] == "unsynced"
     assert "+120 ms" in seen["after"] or "-120 ms" in seen["after"]
     assert list((tmp_path / "data" / "calibration").glob("**/*.sync")), seen["saved"]
+
+
+def test_h_c_screen_flow_with_the_pose_graph_only(ui, tmp_path):
+    """Pick cameras, Z sync, move the hand, verdict, S save, N fresh, Y load: no checkerboard, no baseline."""
+    from kineticcomputing.interface import calibview
+
+    class StubSync:
+        def __init__(self, cams, t0):
+            self.n, self.cams, self.report = 0, cams, None
+
+        def status(self): return "sync: clap 3 times"
+        def feed_hands(self, *a): self.n += 1
+        def ready(self): return self.n > 20
+        def close(self): pass
+
+        def finish(self):
+            self.report = {"offset_s": {c.tag: 0.0 for c in self.cams}, "av_latency_s": {c.tag: (0.12 if c.index == 2 else 0.0) for c in self.cams}}
+            return "sync done"
+
+    seen = {}
+    old, calibview.SYNC_FACTORY = calibview.SYNC_FACTORY, StubSync
+    uidriver.GeoWorker.LAG = {2: 0.12}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("2"); yield 5  # RGB and IR (the third synthetic camera sits 0.6 m off and turned 20 deg and converges slowly)
+        ui.press("z")
+        yield from ui.until(lambda: ui.select.delays.active(), 200, "the sync to finish")
+        seen["delays"] = ui.select.delays.text()
+        yield from ui.until(lambda: set(ui.state()["camera_select"]["verdicts"].values()) <= {"agree", "reference"} and len(ui.state()["camera_select"]["verdicts"]) == 2, 900, "both cameras to agree")
+        seen["verdicts"] = dict(ui.state()["camera_select"]["verdicts"])
+        ui.shot("flow_agree")
+        ui.press("s"); yield 3
+        seen["saved"] = sorted(p.name for p in (tmp_path / "data" / "calibration").glob("*"))
+        ui.press("n"); yield 5
+        seen["fresh_on"] = len(ui.select.on)
+        ui.press("y"); yield 10
+        seen["loaded"] = ui.select.message
+        seen["loaded_delays"] = ui.select.delays.text()
+        ui.press("escape"); yield 5
+        ui.quit()
+
+    try:
+        ui.run(lambda: app.main([]), scenario)
+    finally:
+        calibview.SYNC_FACTORY = old
+        uidriver.GeoWorker.LAG = {}
+    assert any(n.endswith(".sync") for n in seen["saved"]) and any(n.endswith(".json") for n in seen["saved"]), seen
+    assert "ms" in seen["delays"] and set(seen["verdicts"].values()) <= {"agree", "reference"}
+    assert seen["loaded"].startswith("loaded") and seen["loaded_delays"] == seen["delays"], seen

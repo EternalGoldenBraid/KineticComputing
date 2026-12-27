@@ -125,3 +125,9 @@ Status: **synthetic only.** Tests use a stub for the audio side and cameras with
 Finding (hypothesis): the IR "agree / disagree" flip is the calibrator's honest early reading, not lag. In the synthetic run, at 16-24 frames the hand points are nearly planar (3D ratio 0.15), the essential matrix is poorly determined and rotation sd is 18 deg; from about 32-60 frames it settles (rotation sd 0.05-0.3 deg). Suggestion: show "calibrating" until a minimum frame count or the planarity check passes. Not yet checked against real lag.
 
 Open: K checkerboard capture, and the proof panel overlapping the tracker columns in a small pane.
+
+## C-screen flow with the pose graph only (status, 2026-12-27)
+
+No checkerboard: the `K` key is no longer advertised in the footer (the stub stays, unadvertised). Driver scenario `test_h`: toggle RGB and IR, `Z` sync (audio stubbed, IR given 0.12 s lag), both cameras reach agree, `S` writes the calibration and its `.sync`, `N` then `Y` loads it back with the same delays. **Synthetic only.**
+
+Found in the driver: the third synthetic camera (0.6 m off, turned 20 deg) stays "calibrating" for 900+ frames (reproj 17.7 px falling to 9.7 px at n=60, with or without lag or sync), while the nearer IR camera agrees in about 60 frames. A hypothesis for the real setup: a wide baseline plus a large turn converges slowly with hand points only. Not tested with real cameras.

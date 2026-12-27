@@ -668,7 +668,7 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
         surf.blit(font.render(sel.message, True, T.CLAY if "not" in sel.message or "cannot" in sel.message else T.SAGE), (x0, h - 50 if sel.proof_on else y + 6))
     if sel.entering is not None:
         surf.blit(font.render("baseline (camera metres [deg]): " + sel.entering + "_", True, T.ACCENT), (x0, h - 50))
-    foot = f"Z sync   T proof   U view   B baseline   K intrinsics   1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] saved   Y load   N fresh   S save   Enter use   Esc cancel"
+    foot = f"Z sync   T proof   U view   B baseline   1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] saved   Y load   N fresh   S save   Enter use   Esc cancel"
     surf.blit(font.render(foot, True, T.DIM), (12, h - 22))
 
 
@@ -724,7 +724,7 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
                 sel.entering = ""
             elif e.type == pg.KEYDOWN and e.key == pg.K_z:
                 sel.toggle_sync(feed)
-            elif e.type == pg.KEYDOWN and e.key == pg.K_k:
+            elif e.type == pg.KEYDOWN and e.key == pg.K_k:  # optional and not advertised: the pose graph is enough, there is no checkerboard capture
                 try:
                     run_checkerboard_intrinsics(sel.devices[0])
                 except NotImplementedError as ex:
