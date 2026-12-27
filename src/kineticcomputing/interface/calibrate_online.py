@@ -121,6 +121,7 @@ class OnlineCalibrator:
         self.bones, self.bone_known, self._bones = [], {}, {}
         self.active = set(self.K)
         self.frames, self._next_id, self._accepted = [], 0, 0
+        self.bg_frames, self._next_bg = [], -1  # static background pseudo-frames (negative ids), never hand frames
         self._info, self._pose = {}, {}
         self._since, self._joint, self._saved, self._live, self._matches = {}, {}, {}, {}, {}
         self.identities, self.K_source, self._unit = {}, {i: "fov-guess" for i in self.K}, 1.0
@@ -286,10 +287,42 @@ class OnlineCalibrator:
         self._solve()
         return True
 
+    def _all(self):
+        return self.frames + self.bg_frames
+
+    def add_background_matches(self, cam_a: int, cam_b: int, uv_a, uv_b, chunk: int = 20, max_chunks: int = 40) -> bool:
+        """Static background correspondences (pixels) between two cameras, one of which is the reference (`bgfeatures.BackgroundMatcher`).
+
+        They enter the same solve and bundle adjustment as the hand matches (each point its own 3D point, soft-L1 loss), split into
+        pseudo-frames of `chunk` points so the frame bootstrap works, and can initialise the extrinsics before any hand frame exists.
+        They never count as hand frames and never form bones. Scale: a camera pair solved from background alone is only up to scale;
+        pairs are tied together by points shared with other cameras (hand frames) or by a known baseline / bone."""
+        if self.ref not in (cam_a, cam_b) or cam_a == cam_b:
+            return False
+        other = cam_b if cam_a == self.ref else cam_a
+        if other not in self.active or self.ref not in self.active:
+            return False
+        a, b = (np.asarray(uv_a, float), np.asarray(uv_b, float)) if cam_a == self.ref else (np.asarray(uv_b, float), np.asarray(uv_a, float))
+        ok = np.isfinite(a).all(1) & np.isfinite(b).all(1)
+        a, b = a[ok], b[ok]
+        if len(a) < 8:
+            return False
+        order = np.random.default_rng(self.seed + abs(self._next_bg)).permutation(len(a))
+        for k in range(0, len(a) - chunk + 1, chunk):
+            idx = order[k:k + chunk]
+            self.bg_frames.append({"id": self._next_bg, "t": None, "bg": True,
+                                   "obs": {self.ref: (a[idx], np.ones(chunk, bool)), other: (b[idx], np.ones(chunk, bool))}})
+            self._next_bg -= 1
+            self._since[other] = self._since.get(other, 0) + 1
+        del self.bg_frames[:max(len(self.bg_frames) - max_chunks, 0)]
+        self._accepted += 1
+        self._solve()
+        return True
+
     # solving
     def _pair_frames(self, i):
         fr, ids = [], []
-        for f in self.frames:
+        for f in self._all():
             if i in f["obs"]:
                 (a, oa), (b, ob) = f["obs"][self.ref], f["obs"][i]
                 if (oa & ob).sum() >= 6:
@@ -347,7 +380,7 @@ class OnlineCalibrator:
     def _observations(self, cams):
         """Keys (frame id, node) seen by >= 2 of the cameras, with the pixel observation of each, thinned to max_points."""
         seen = {}
-        for f in self.frames:
+        for f in self._all():
             for i in cams:
                 if i in f["obs"]:
                     p, o = f["obs"][i]
@@ -363,7 +396,7 @@ class OnlineCalibrator:
             if i in self._est:
                 self._pose[i] = self._est[i]
         cams = [self.ref] + [i for i in sorted(self._pose) if i in self.active and i != self.ref]
-        if len(cams) < 2 or len(self.frames) < self.min_frames:
+        if len(cams) < 2 or len(self._all()) < self.min_frames:
             return
         data = self._observations(cams)
         if len(data) < 12:
@@ -383,7 +416,7 @@ class OnlineCalibrator:
         nm, npt, nc = len(movers), len(data), len(cams)
         # bones shared by every frame: rows (point a, point b, bone index) where both ends were triangulated in the same frame
         index = {k: j for j, (k, _) in enumerate(data)}
-        brow = [(index[(f, a)], index[(f, b)], e) for (f, a), j in index.items() for e, (aa, bb) in enumerate(self.bones)
+        brow = [(index[(f, a)], index[(f, b)], e) for (f, a), j in index.items() if f >= 0 for e, (aa, bb) in enumerate(self.bones)
                 if aa == a for b in [bb] if (f, b) in index]
         brow = np.array(brow, int).reshape(-1, 3)
         nb = len(self.bones) if len(brow) else 0
@@ -482,8 +515,8 @@ class OnlineCalibrator:
             e = pix[cam_of == k]
             if len(e):
                 self._joint[i] = float(np.median(e))
-        nodes = np.array([k[1] for k, o in data for _ in o])
-        self._node_px = {int(n): float(np.median(pix[nodes == n])) for n in np.unique(nodes)}
+        nodes = np.array([k[1] if k[0] >= 0 else -1 for k, o in data for _ in o])  # background points are not hand nodes
+        self._node_px = {int(n): float(np.median(pix[nodes == n])) for n in np.unique(nodes) if n >= 0}
         if self.refine_focal:
             self._refine_focal_result(sol, res, nobs, cams, o_f)
         if nb:
@@ -564,7 +597,7 @@ class OnlineCalibrator:
                       "rotation_sd_deg": sv["rotation_sd_deg"], "direction_sd_deg": sv["direction_sd_deg"]}
                 base["loaded"] = True
             else:
-                n = sum(1 for f in self.frames if i in f["obs"])
+                n = sum(1 for f in self._all() if i in f["obs"])
                 pl = self._layout[i] if i < len(self._layout) else None
                 m = self._matches.get(i)
                 why = f"collecting frames ({n}/{self.min_frames})" if m is None else f"collecting matches ({m} usable so far)"
@@ -645,7 +678,7 @@ class OnlineCalibrator:
         t = pose.t / max(np.linalg.norm(pose.t), 1e-12)
         E = np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]]) @ pose.R
         e = []
-        for f in self.frames:
+        for f in self._all():
             if i in f["obs"]:
                 (a, oa), (b, ob) = f["obs"][self.ref], f["obs"][i]
                 m = oa & ob
