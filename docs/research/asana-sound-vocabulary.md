@@ -69,9 +69,9 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 2. Build a minimal `sounddevice` multi-voice synth bank (one simple oscillator per node; stillness = silence, acceleration/energy → excitation & frequency) with a minimal decay/reverb tail — no premature acoustic engineering.
 3. Wire a standalone viewer + live single-webcam `mp_pose33` input (plus replay mode for synthetic/logged sequences) so we can hear what actually arises and let any design flaws show.
 
-**Phase 2 — gravity-aware graph diffusion (next in line):**
+**Phase 2 — gravity-aware graph diffusion (next in line — see [Phase 2 diffusion spec](/research/sonify-phase2-diffusion)):**
 
-4. Add the gravity-biased Laplacian $L_g$ diffusion field $e(t)$ with selectable source $s(t)$ (`highest`, fixed/random, or last-ringing/lowest-frequency node) and controls for $\beta$ (gravity bias), $D$ (diffusivity), and $\lambda$ (decay).
+4. Add the gravity-biased Laplacian $L_g(t)$ temporal diffusion PDE $\dot{e} = -D L_g(t) e - \lambda e + u(t)$ with live controls for $D$ (diffusivity), $\beta$ (gravity bias), and $\lambda$ (decay), then investigate opposing-gravity spectral lift.
 
 ## Open questions
 

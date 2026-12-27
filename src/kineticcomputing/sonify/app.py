@@ -303,13 +303,31 @@ class LivePoseSource:
         self.mirror = bool(mirror)
         self.clip_to_frame = bool(clip_to_frame)
         self.graph = graph
+        self.show_image = True
         self.label = f"LIVE CAM {self.camera_index}"
         self._worker = CameraWorker(Cam(self.camera_index), time.perf_counter())
         self._worker.graphs = (graph,)
+        self._worker.want_bg_frame = True
         self._last_seq = 0
         n = SKELETONS[graph].n
         self._last_X = np.zeros((n, 3), dtype=float)
         self._last_ok = np.zeros(n, dtype=bool)
+
+    def toggle_image(self) -> bool:
+        self.show_image = not self.show_image
+        self._worker.want_bg_frame = self.show_image
+        return self.show_image
+
+    def latest_image(self) -> tuple[np.ndarray, float] | None:
+        """Return (RGB frame (H, W, 3) mirrored if self.mirror, aspect) or None if disabled/unavailable."""
+        if not self.show_image:
+            return None
+        frame = self._worker.latest_bg_frame()
+        if frame is None:
+            return None
+        if self.mirror:
+            frame = frame[:, ::-1, :]
+        return frame, float(self._worker.aspect)
 
     def set_graph(self, graph: str) -> None:
         if graph not in SKELETONS:
@@ -574,6 +592,8 @@ class SonifyViewer:
         import pygame as pg
 
         self.pg = pg
+        self.headless = bool(headless)
+        self.fullscreen = False
         pg.init()
         if headless:
             self.screen = pg.Surface((WIDTH, HEIGHT))
@@ -594,6 +614,18 @@ class SonifyViewer:
         self._spec_fmax = 4000.0
         self._spec_hist = np.zeros((self._spec_cols, self._spec_bins), dtype=np.float32)
         self._spec_lut = self._build_spec_lut()
+
+        # Visual decay envelope & short motion trail per node so acoustic decay leaves a trace
+        self._decay_env = np.zeros(MP_POSE33.n, dtype=np.float64)
+        self._trails: list[list[tuple[int, int, float, T.Colour]]] = [[] for _ in range(MP_POSE33.n)]
+
+    def toggle_fullscreen(self) -> bool:
+        if self.headless:
+            return False
+        self.fullscreen = not self.fullscreen
+        flags = (self.pg.FULLSCREEN | self.pg.SCALED) if self.fullscreen else 0
+        self.screen = self.pg.display.set_mode((WIDTH, HEIGHT), flags)
+        return self.fullscreen
 
     @staticmethod
     def _build_spec_lut() -> np.ndarray:
@@ -639,6 +671,7 @@ class SonifyViewer:
         source_label: str,
         audio_status: str,
         phase_text: str = "",
+        bg_image: tuple[np.ndarray, float] | None = None,
     ) -> None:
         pg = self.pg
         surf = self.screen
@@ -652,7 +685,7 @@ class SonifyViewer:
         pg.draw.rect(surf, T.PANEL, right, border_radius=10)
         pg.draw.rect(surf, T.BARK, right, width=1, border_radius=10)
 
-        self._draw_skeleton(left, controller, state, freqs, gains, phase_text)
+        self._draw_skeleton(left, controller, state, freqs, gains, phase_text, bg_image=bg_image)
         self._draw_hud(right, controller, state, freqs, gains, source_label, audio_status)
 
     def _draw_skeleton(
@@ -663,6 +696,7 @@ class SonifyViewer:
         freqs: np.ndarray,
         gains: np.ndarray,
         phase_text: str,
+        bg_image: tuple[np.ndarray, float] | None = None,
     ) -> None:
         pg = self.pg
         surf = self.screen
@@ -671,6 +705,26 @@ class SonifyViewer:
         active_set = set(active_nodes)
         cfg = controller.pitch_cfg
 
+        # Resize visual decay buffers if graph switched
+        if self._decay_env.shape[0] != sk.n:
+            self._decay_env = np.zeros(sk.n, dtype=np.float64)
+            self._trails = [[] for _ in range(sk.n)]
+
+        # Optional camera image underlay aligned to normalise_pose2d coordinates
+        if bg_image is not None:
+            frame, aspect = bg_image
+            scale_x = 2.0 * min(float(aspect), 1.5)
+            x0_p, y0_p = self._project_point(-0.5 * scale_x, 1.0, rect)
+            x1_p, y1_p = self._project_point(0.5 * scale_x, -1.0, rect)
+            iw, ih = max(4, x1_p - x0_p), max(4, y1_p - y0_p)
+            cam_surf = pg.surfarray.make_surface(np.swapaxes(frame, 0, 1))
+            cam_scaled = pg.transform.smoothscale(cam_surf, (iw, ih))
+            cam_scaled.set_alpha(135)
+            prev_clip = surf.get_clip()
+            surf.set_clip(rect.inflate(-2, -2))
+            surf.blit(cam_scaled, (x0_p, y0_p))
+            surf.set_clip(prev_clip)
+
         # Subtle reference floor & vertical centerline
         floor_y = self._project_point(0.0, -0.95, rect)[1]
         pg.draw.line(surf, T.FAINT, (rect.left + 28, floor_y), (rect.right - 28, floor_y), 1)
@@ -678,11 +732,33 @@ class SonifyViewer:
 
         pts = [self._project_point(float(state.x[i, 0]), float(state.x[i, 1]), rect) for i in range(sk.n)]
 
-        # Edges
+        # Update per-node visual decay envelope (tracks reverb_decay so lingering sound stays visible)
+        decay_factor = 0.78 + 0.19 * float(np.clip(controller.bank.reverb_decay, 0.0, 0.92))
+        cur_g = np.clip(np.asarray(gains, dtype=np.float64), 0.0, 1.0)
+        self._decay_env = np.maximum(cur_g, self._decay_env * decay_factor)
+        self._decay_env = np.where(self._decay_env < 0.015, 0.0, self._decay_env)
+
+        # Update & draw fading motion/decay trails behind active nodes
+        for i in active_nodes:
+            trail = self._trails[i]
+            # Decay existing trail points
+            trail[:] = [(tx, ty, lv * decay_factor, col) for (tx, ty, lv, col) in trail if lv * decay_factor > 0.025]
+            if state.ok[i] and self._decay_env[i] > 0.03:
+                fcol = _freq_colour(float(freqs[i]), cfg.f_min, cfg.f_max)
+                trail.append((pts[i][0], pts[i][1], float(self._decay_env[i]), fcol))
+                if len(trail) > 14:
+                    del trail[:-14]
+            for tx, ty, lv, col in trail[:-1]:
+                r = max(2, int(round(2 + 5 * lv)))
+                dot = pg.Surface((r * 2 + 2, r * 2 + 2), pg.SRCALPHA)
+                pg.draw.circle(dot, (*col, int(np.clip(110 * lv, 10, 130))), (r + 1, r + 1), r)
+                surf.blit(dot, (tx - r - 1, ty - r - 1))
+
+        # Edges (lit by decaying energy so bones glow through the reverb tail)
         for i, j in sk.edges:
             if not (state.ok[i] and state.ok[j]):
                 continue
-            g_edge = max(float(gains[i]), float(gains[j]))
+            g_edge = max(float(self._decay_env[i]), float(self._decay_env[j]))
             if i in active_set or j in active_set:
                 col = T.lerp(T.FAINT, T.SAGE, 0.45 + 0.55 * min(g_edge * 2.0, 1.0))
                 if g_edge > 0.08:
@@ -699,22 +775,27 @@ class SonifyViewer:
                 continue
             pg.draw.circle(surf, T.FAINT, pts[i], 3)
 
-        # Active nodes (sized & lit proportionally to gain with frequency tint/glow)
+        # Active nodes (instantaneous core + lingering decay halo)
         for i in active_nodes:
             if not state.ok[i]:
                 continue
-            g = float(np.clip(gains[i], 0.0, 1.0))
+            g = float(cur_g[i])
+            d = float(self._decay_env[i])
             f = float(freqs[i])
             fcol = _freq_colour(f, cfg.f_min, cfg.f_max)
             px, py = pts[i]
-            if g > 0.01:
-                glow_r = int(round(10 + 18 * g))
+            if d > 0.02:
+                glow_r = int(round(10 + 18 * d))
                 glow = pg.Surface((glow_r * 2 + 2, glow_r * 2 + 2), pg.SRCALPHA)
-                alpha = int(np.clip(45 + 150 * g, 0, 210))
+                alpha = int(np.clip(35 + 150 * d, 0, 200))
                 pg.draw.circle(glow, (*fcol, alpha), (glow_r + 1, glow_r + 1), glow_r)
                 surf.blit(glow, (px - glow_r - 1, py - glow_r - 1))
-            core_r = int(round(4 + 8 * g))
-            core_col = T.lerp(T.SAGE, fcol, min(g * 1.6, 1.0))
+                # Subtle outer decay ring when tail outlives instantaneous excitation
+                if d > g + 0.04:
+                    ring_r = int(round(6 + 14 * d))
+                    pg.draw.circle(surf, fcol, (px, py), ring_r, 1)
+            core_r = int(round(4 + 8 * max(g, 0.5 * d)))
+            core_col = T.lerp(T.SAGE, fcol, min(max(g, d) * 1.5, 1.0))
             pg.draw.circle(surf, core_col, (px, py), core_r)
             pg.draw.circle(surf, T.BG, (px, py), core_r, 1)
 
@@ -858,7 +939,7 @@ class SonifyViewer:
         fy = rect.bottom - 38
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
         f1 = "T timbre · G graph · M mode · [/] EDO · Q/q · B band"
-        f2 = "V voices · R/r rev · C cam · A audio · F frame · Spc mute"
+        f2 = "V voices · R/r rev · C cam · A aud · I img · F full · Spc"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
         surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
 
@@ -969,10 +1050,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 state, freqs, gains = controller.step(t, X, ok)
                 controller.bank.render(hop)
                 viewer.push_spectrum(controller.bank)
-            phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
-            audio_status = _audio_badge(controller, engine, audio_ok)
+                if k >= n_frames - 16:
+                    phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
+                    audio_status = _audio_badge(controller, engine, audio_ok)
+                    viewer.draw(controller, state, freqs, gains, source.label, audio_status, phase_text=phase_txt)
             assert state is not None
-            viewer.draw(controller, state, freqs, gains, source.label, audio_status, phase_text=phase_txt)
             viewer.save_png(args.screenshot)
             return 0
 
@@ -1003,7 +1085,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         a_idx = audio_choices.index(engine.device) if engine.device in audio_choices else -1
                         nxt_dev = audio_choices[(a_idx + 1) % len(audio_choices)]
                         audio_ok = engine.switch_device(nxt_dev)
-                    elif ev.key == pg.K_f and isinstance(source, LivePoseSource):
+                    elif ev.key == pg.K_f:
+                        viewer.toggle_fullscreen()
+                    elif ev.key == pg.K_i and isinstance(source, LivePoseSource):
+                        source.toggle_image()
+                    elif ev.key == pg.K_e and isinstance(source, LivePoseSource):
                         source.clip_to_frame = not source.clip_to_frame
                         source.label = f"LIVE CAM {source.camera_index}" + ("" if source.clip_to_frame else " [RAW]")
                     else:
@@ -1024,7 +1110,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             viewer.push_spectrum(controller.bank)
             phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
             audio_status = _audio_badge(controller, engine, audio_ok)
-            viewer.draw(controller, state, freqs, gains, source.label, audio_status, phase_text=phase_txt)
+            bg_img = source.latest_image() if isinstance(source, LivePoseSource) else None
+            viewer.draw(controller, state, freqs, gains, source.label, audio_status, phase_text=phase_txt, bg_image=bg_img)
             viewer.flip()
             clock.tick(30)
         return 0
