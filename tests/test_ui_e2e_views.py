@@ -54,6 +54,11 @@ def test_calibration_pane_toggles_by_command_and_key(ui):
         yield from ui.until(lambda: ui.inp.pane is not None, 60, "the pane")
         yield 20
         ui.shot("calib_pane")
+        ui.inp.pane.sel.proof_on = True
+        yield 40
+        seen["plot"] = {t: len(d) for t, d in ui.inp.pane.proof.reproj.data.items()}
+        ui.shot("calib_pane_proof")
+        ui.inp.pane.sel.proof_on = False
         ui.command("calib off"); yield 3
         seen["off"] = ui.inp.pane is None
         ui.press("y")
@@ -63,7 +68,7 @@ def test_calibration_pane_toggles_by_command_and_key(ui):
         ui.quit()
 
     ui.run(lambda: app.main(TWO_CAMERAS), scenario)
-    assert seen == {"off": True, "key_off": True}
+    assert seen.pop("plot") and seen == {"off": True, "key_off": True}
     assert "calibration pane on" in ui.replies[0][1] and "2D (uncalibrated)" in ui.replies[0][1]
 
 
