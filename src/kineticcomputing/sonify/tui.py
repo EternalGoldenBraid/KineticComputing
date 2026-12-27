@@ -22,9 +22,12 @@ Controls (AudioViz-TUI & live DJ conventions):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import math
+import os
+import sys
 import time
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 from rich.text import Text
@@ -775,13 +778,7 @@ class SonifyTUI(App):
             self._render_all()
             return
         t = time.monotonic() - self._t0
-        if isinstance(self.source, SyntheticPoseSource):
-            X, ok = self.source.sample(t)
-        else:
-            res = self.source.read()
-            if res is None:
-                return
-            X, ok = res[0], res[1]
+        X, ok = self.source.sample(t)
 
         state, freqs, gains = self.ctrl.step(t, X, ok)
         self._last_X = state.x
@@ -989,6 +986,42 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+@contextlib.contextmanager
+def _silence_native_stderr() -> Iterator[None]:
+    """Redirect OS fd 2 (C/C++ LiteRT/MediaPipe/ALSA logs) to /dev/null while keeping Python sys.stderr."""
+    os.environ.setdefault("GLOG_minloglevel", "3")
+    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+    os.environ.setdefault("ABSL_MIN_LOG_LEVEL", "3")
+    saved_fd: int | None = None
+    orig_stderr = sys.stderr
+    py_stderr = None
+    try:
+        saved_fd = os.dup(2)
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull_fd, 2)
+        finally:
+            os.close(devnull_fd)
+        py_stderr = os.fdopen(saved_fd, "w", buffering=1, closefd=False)
+        sys.stderr = py_stderr
+    except OSError:
+        if saved_fd is not None:
+            os.close(saved_fd)
+            saved_fd = None
+    try:
+        yield
+    finally:
+        if saved_fd is not None:
+            try:
+                if py_stderr is not None:
+                    py_stderr.flush()
+                    py_stderr.close()
+                os.dup2(saved_fd, 2)
+            finally:
+                os.close(saved_fd)
+            sys.stderr = orig_stderr
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.list_devices:
@@ -998,21 +1031,22 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(audio_dev, str) and audio_dev.isdigit():
         audio_dev = int(audio_dev)
     max_ppl = args.max_people if args.max_people is not None else (1 if args.synthetic else 2)
-    app = SonifyTUI(
-        synthetic=args.synthetic,
-        camera=args.camera,
-        graph=args.graph,
-        timbre=args.timbre,
-        diffusivity=args.diffusivity,
-        gravity_beta=args.diffusion_beta,
-        gravity_bias=args.gravity_bias,
-        height_anchor=args.height_anchor,
-        max_people=max(1, min(4, int(max_ppl))),
-        scene=args.scene,
-        no_audio=args.no_audio,
-        audio_device=audio_dev,
-    )
-    app.run()
+    with _silence_native_stderr():
+        app = SonifyTUI(
+            synthetic=args.synthetic,
+            camera=args.camera,
+            graph=args.graph,
+            timbre=args.timbre,
+            diffusivity=args.diffusivity,
+            gravity_beta=args.diffusion_beta,
+            gravity_bias=args.gravity_bias,
+            height_anchor=args.height_anchor,
+            max_people=max(1, min(4, int(max_ppl))),
+            scene=args.scene,
+            no_audio=args.no_audio,
+            audio_device=audio_dev,
+        )
+        app.run()
     return 0
 
 

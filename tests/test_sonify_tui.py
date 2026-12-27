@@ -102,3 +102,29 @@ def test_sonify_tui_launches_and_stops_companion_app_from_apps_tab(monkeypatch) 
             assert app.launcher.running_count() == 0
 
     asyncio.run(_run())
+
+
+def test_sonify_tui_ticks_non_synthetic_live_pose_source() -> None:
+    import numpy as np
+
+    class _FakeLivePoseSource:
+        graph = "mp_pose33"
+        max_people = 1
+
+        def sample(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+            X = np.zeros((33, 3), dtype=np.float64)
+            ok = np.ones(33, dtype=bool)
+            return X, ok
+
+        def close(self) -> None:
+            pass
+
+    async def _run() -> None:
+        app = SonifyTUI(synthetic=True, no_audio=True)
+        async with app.run_test(size=(120, 34)) as pilot:
+            app.source = _FakeLivePoseSource()
+            app._tick()
+            await pilot.pause()
+            assert app._last_X.shape == (33, 3)
+
+    asyncio.run(_run())
