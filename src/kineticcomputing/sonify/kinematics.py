@@ -244,6 +244,53 @@ class PitchConfig:
     quant_strength: float = 0.0  # 0.0 = continuous, 1.0 = full snap to grid
     gravity_dir: tuple[float, float, float] = (0.0, -1.0, 0.0)  # unit downward vector
     gravity_bias: float = 0.6  # 0.0 = isotropic; >0 lifts opposing-gravity freq & energy
+    height_anchor: float = 0.8  # 0.0 = all nodes share [f_min, f_max]; 1.0 = height-centered narrow bands
+    node_span_oct: float = 0.75  # local per-node spectral width (octaves) at height_anchor = 1.0
+    height_range: tuple[float, float] = (-1.0, 1.0)  # [h_low, h_high] along -gravity_dir
+
+
+def node_frequency_bounds(
+    positions: np.ndarray | None,
+    cfg: PitchConfig,
+    n_nodes: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute per-node (f_lo, f_hi) spectral windows centered by 3D height along -gravity_dir.
+
+    Lower nodes (closer to ground along g_hat) receive lower frequency centers and narrower
+    local windows so nodes stratify cleanly across the spectrum instead of colliding.
+    When `cfg.height_anchor <= 0` or `positions is None`, returns global `(f_min, f_max)`.
+    """
+    f_min = max(float(cfg.f_min), 1e-6)
+    f_max = max(float(cfg.f_max), f_min)
+    if positions is None:
+        n = int(n_nodes or 1)
+        return np.full(n, f_min, dtype=np.float64), np.full(n, f_max, dtype=np.float64)
+
+    pos = np.asarray(positions, dtype=np.float64)
+    n = pos.shape[0]
+    alpha = float(np.clip(cfg.height_anchor, 0.0, 1.0))
+    if alpha <= 0.0 or f_max <= f_min * (1.0 + 1e-9):
+        return np.full(n, f_min, dtype=np.float64), np.full(n, f_max, dtype=np.float64)
+
+    g_vec = np.asarray(cfg.gravity_dir, dtype=np.float64)
+    g_norm = float(np.linalg.norm(g_vec))
+    up_hat = (-g_vec / g_norm) if g_norm > 1e-9 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+    h = pos @ up_hat
+    h_lo, h_hi = float(cfg.height_range[0]), float(cfg.height_range[1])
+    z = np.clip((h - h_lo) / max(h_hi - h_lo, 1e-6), 0.0, 1.0)
+
+    l_min = float(np.log2(f_min))
+    l_max = float(np.log2(f_max))
+    total_w = l_max - l_min
+    target_w = min(total_w, max(0.05, float(cfg.node_span_oct)))
+    local_w = (1.0 - alpha) * total_w + alpha * target_w
+    half_w = 0.5 * local_w
+
+    l_center = (l_min + half_w) + z * max(0.0, total_w - local_w)
+    f_lo = np.power(2.0, l_center - half_w)
+    f_hi = np.power(2.0, l_center + half_w)
+    return f_lo.astype(np.float64), f_hi.astype(np.float64)
 
 
 def quantize_frequency(freqs: np.ndarray, cfg: PitchConfig) -> np.ndarray:
@@ -315,8 +362,7 @@ def map_kinematics_to_voices(
 
     gains = np.where(active, g_mod, 0.0).astype(np.float64)
 
-    f_min = max(float(cfg.f_min), 1e-6)
-    f_max = max(float(cfg.f_max), 1e-6)
-    raw_freqs = f_min * np.power(f_max / f_min, np.clip(s, 0.0, 1.0))
+    f_lo, f_hi = node_frequency_bounds(state.x, cfg, n_nodes=n)
+    raw_freqs = f_lo * np.power(f_hi / f_lo, np.clip(s, 0.0, 1.0))
     freqs_hz = quantize_frequency(raw_freqs, cfg).astype(np.float64)
     return freqs_hz, gains

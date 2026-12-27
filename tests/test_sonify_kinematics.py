@@ -230,10 +230,34 @@ def test_sub_audible_spectral_range_allows_below_20hz() -> None:
     for step in range(25):
         t = step / 60.0
         state = tracker.update(t, np.array([[0.15 * t * t, 0.0, 0.0]]), ok)
-    cfg = PitchConfig(f_min=5.0, f_max=2000.0, accel_ref=4.0, still_threshold=0.05)
+    cfg = PitchConfig(f_min=5.0, f_max=2000.0, accel_ref=4.0, still_threshold=0.05, height_anchor=0.0)
     freqs, gains = map_kinematics_to_voices(state, cfg)
     assert gains[0] > 0.0
     assert 5.0 <= freqs[0] < 20.0
+
+
+def test_height_anchor_stratifies_nodes_vertically() -> None:
+    """Higher 3D nodes (hands) should have strictly higher frequency windows than lower nodes (hips/ankles)."""
+    from kineticcomputing.sonify.kinematics import node_frequency_bounds
+
+    X = np.array(
+        [
+            [0.0, -0.9, 0.0],  # ankle (low)
+            [0.0,  0.0, 0.0],  # hip (mid)
+            [0.0, +0.9, 0.0],  # raised wrist (high)
+        ],
+        dtype=np.float64,
+    )
+    cfg_anchored = PitchConfig(f_min=110.0, f_max=880.0, height_anchor=0.85, node_span_oct=0.75)
+    f_lo, f_hi = node_frequency_bounds(X, cfg_anchored)
+    assert f_lo[0] < f_lo[1] < f_lo[2]
+    assert f_hi[0] < f_hi[1] < f_hi[2]
+    assert f_lo[0] >= 110.0 - 1e-6 and f_hi[2] <= 880.0 + 1e-6
+
+    # height_anchor = 0 restores shared [f_min, f_max] for all nodes
+    cfg_shared = PitchConfig(f_min=110.0, f_max=880.0, height_anchor=0.0)
+    f_lo0, f_hi0 = node_frequency_bounds(X, cfg_shared)
+    assert np.allclose(f_lo0, 110.0) and np.allclose(f_hi0, 880.0)
 
 
 def test_gravity_direction_biases_ascent_higher_and_descent_lower() -> None:

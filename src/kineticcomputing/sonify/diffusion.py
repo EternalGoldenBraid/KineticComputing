@@ -23,7 +23,12 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from kineticcomputing.sonify.kinematics import KinematicState, PitchConfig, quantize_frequency
+from kineticcomputing.sonify.kinematics import (
+    KinematicState,
+    PitchConfig,
+    node_frequency_bounds,
+    quantize_frequency,
+)
 
 
 class GraphDiffuser:
@@ -149,8 +154,14 @@ def map_energy_to_voices(
     cfg: PitchConfig,
     active_nodes: Sequence[int] | None = None,
     energy_threshold: float = 0.015,
+    positions: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Map diffused per-node energy e_i >= 0 to voice frequencies (Hz) and gains in [0, 1]."""
+    """Map diffused per-node energy e_i >= 0 to voice frequencies (Hz) and gains in [0, 1].
+
+    When `positions` is provided and `cfg.height_anchor > 0`, each node's spectral window
+    is centered by its 3D height along `-gravity_dir` so nodes stratify across the spectrum
+    and downward diffusion cascades from high register (hands/head) to low register (ankles).
+    """
     e = np.maximum(0.0, np.asarray(energy, dtype=np.float64))
     active = np.asarray(ok, dtype=bool) & (e > energy_threshold)
     if active_nodes is not None:
@@ -162,9 +173,8 @@ def map_energy_to_voices(
     e_eff = np.maximum(0.0, e - energy_threshold)
     gains = np.where(active, np.tanh(e_eff), 0.0).astype(np.float64)
 
-    f_min = max(float(cfg.f_min), 1e-6)
-    f_max = max(float(cfg.f_max), 1e-6)
+    f_lo, f_hi = node_frequency_bounds(positions, cfg, n_nodes=e.shape[0])
     s = np.clip(np.tanh(0.75 * e_eff), 0.0, 1.0)
-    raw_freqs = f_min * np.power(f_max / f_min, s)
+    raw_freqs = f_lo * np.power(f_hi / f_lo, s)
     freqs_hz = quantize_frequency(raw_freqs, cfg).astype(np.float64)
     return freqs_hz, gains

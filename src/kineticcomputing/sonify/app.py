@@ -495,7 +495,9 @@ class SonifyController:
         if self.diffuser.diffusivity > 0.0:
             u = kinematic_injection(state, self.pitch_cfg)
             e = self.diffuser.step(dt, state.x, state.ok, u)
-            freqs, gains = map_energy_to_voices(e, state.ok, self.pitch_cfg, active_nodes=active)
+            freqs, gains = map_energy_to_voices(
+                e, state.ok, self.pitch_cfg, active_nodes=active, positions=state.x
+            )
         else:
             freqs, gains = map_kinematics_to_voices(state, self.pitch_cfg, active_nodes=active)
         out_gains = np.zeros_like(gains) if self.muted else gains
@@ -1043,8 +1045,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--graph", choices=GRAPH_NAMES, default="mp_pose33", help="pose graph topology (default: mp_pose33)")
     p.add_argument("--timbre", choices=TIMBRE_MODES, default="sine", help="synthesizer timbre/basis (default: sine)")
     p.add_argument("--gravity-bias", type=float, default=0.6, help="directional gravity bias in [0, 1] (0 = isotropic, default: 0.6)")
+    p.add_argument("--height-anchor", type=float, default=0.8, help="3D height spectral centering strength in [0, 1] (0 = shared band, default: 0.8)")
     p.add_argument("--diffusivity", type=float, default=0.4, help="graph Laplacian diffusivity D (0 = Phase 1 independent voices, default: 0.4)")
     p.add_argument("--diffusion-beta", type=float, default=1.5, help="gravity drift bias beta on graph edges (default: 1.5)")
+    p.add_argument("--tui", action="store_true", help="launch the AudioViz-style Textual TUI instead of the pygame window")
     p.add_argument("--ir", type=str, default=None, help="optional WAV impulse response to extract modal basis from")
     p.add_argument("--audio-device", type=int, default=None, help="sounddevice output device index (see --list-devices)")
     p.add_argument("--list-devices", action="store_true", help="list available RGB cameras and audio output devices and exit")
@@ -1086,12 +1090,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_devices()
         return 0
 
+    if args.tui:
+        from kineticcomputing.sonify.tui import SonifyTUI
+
+        tui_app = SonifyTUI(
+            synthetic=bool(args.synthetic),
+            camera=0 if args.camera is None else int(args.camera),
+            graph=args.graph,
+            timbre=args.timbre,
+            diffusivity=max(0.0, float(args.diffusivity)),
+            gravity_beta=float(args.diffusion_beta),
+            gravity_bias=float(np.clip(args.gravity_bias, 0.0, 1.0)),
+            height_anchor=float(np.clip(args.height_anchor, 0.0, 1.0)),
+            no_audio=bool(args.no_audio),
+            audio_device=args.audio_device,
+        )
+        tui_app.run()
+        return 0
+
     headless = args.screenshot is not None
     use_synthetic = bool(args.synthetic or (headless and args.camera is None))
 
     modal_basis = load_ir_wav(args.ir) if args.ir else default_cello_basis()
     source = _open_source(synthetic=use_synthetic, camera=args.camera, graph=args.graph)
-    pitch_cfg = PitchConfig(gravity_bias=float(np.clip(args.gravity_bias, 0.0, 1.0)))
+    pitch_cfg = PitchConfig(
+        gravity_bias=float(np.clip(args.gravity_bias, 0.0, 1.0)),
+        height_anchor=float(np.clip(args.height_anchor, 0.0, 1.0)),
+    )
     controller = SonifyController(
         pitch_cfg=pitch_cfg,
         graph=args.graph,
