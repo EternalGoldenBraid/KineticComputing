@@ -46,9 +46,30 @@ _HAND_EDGES = tuple(
     e for f in range(5) for e in ((0, 1 + 4 * f), (1 + 4 * f, 2 + 4 * f), (2 + 4 * f, 3 + 4 * f), (3 + 4 * f, 4 + 4 * f))
 )
 
+_MP_POSE33_SIGMA = tuple(
+    0.15 if e in ((11, 12), (11, 13), (13, 15), (12, 14), (14, 16), (23, 24), (23, 25), (25, 27), (24, 26), (26, 28)) else float("inf")
+    for e in _MP_POSE_EDGES
+)
+_FACE10_NAMES = (
+    "nose_tip", "chin", "right_eye_outer", "right_eye_inner", "left_eye_inner", "left_eye_outer",
+    "mouth_right", "mouth_left", "right_brow", "left_brow",
+)
+# Rigid skull edges (eye corners + nose bridge); deformable edges (jaw/mouth/brows) carry sigma=inf for BA.
+_FACE10_EDGES = (
+    (2, 3), (3, 4), (4, 5), (2, 5), (0, 3), (0, 4),  # rigid eye-nose triangle
+    (0, 1), (6, 7), (2, 8), (5, 9),  # deformable chin, mouth, brows
+)
+_FACE10_SIGMA = (0.15, 0.15, 0.15, 0.15, 0.2, 0.2, float("inf"), float("inf"), float("inf"), float("inf"))
+
 MP_POSE33 = Skeleton("mp_pose33", _MP_POSE, _MP_POSE_EDGES)
 HAND21 = Skeleton("hand21", _HAND, _HAND_EDGES)
-SKELETONS = {s.name: s for s in (MP_POSE33, HAND21)}
+FACE10 = Skeleton("face10", _FACE10_NAMES, _FACE10_EDGES)
+SKELETONS = {s.name: s for s in (MP_POSE33, HAND21, FACE10)}
+EDGE_SIGMA = {
+    "hand21": tuple(0.15 for _ in _HAND_EDGES),
+    "mp_pose33": _MP_POSE33_SIGMA,
+    "face10": _FACE10_SIGMA,
+}
 
 
 @dataclass(frozen=True)

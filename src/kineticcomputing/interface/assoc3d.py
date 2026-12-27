@@ -163,6 +163,14 @@ class MultiFuser3D:
     def reset(self) -> None:
         self.tracks.clear()
 
+    def set_pose(self, cam: str, pose) -> None:
+        """Update one camera's pose across the multi-fuser and all active 3D tracks (preserving sd/bias)."""
+        prev = self.cams.get(cam)
+        new_cam = Camera3D(pose, sd=prev.sd, bias=prev.bias) if prev is not None else Camera3D(pose)
+        self.cams[cam] = new_cam
+        for tr in self.tracks.values():
+            tr.fuser.cams[cam] = new_cam
+
     def _free_slot(self) -> int | None:
         for s in range(self.capacity):
             if s not in self.tracks:
@@ -687,4 +695,168 @@ class TrackPairer:
         if all_decided and out_frames:
             return PairingStep("decided", src, min_margin, frames=out_frames)
         return PairingStep("undecided", src, 0.0 if not np.isfinite(min_margin) else min_margin)
+
+
+@dataclass
+class UnifiedStep:
+    """Result of one tick through `UnifiedStream` across all active pose-graph skeletons."""
+
+    steps: dict[str, PairingStep] = field(default_factory=dict)  # skeleton name -> PairingStep
+    tracks: dict[str, dict[int, Posterior3D]] = field(default_factory=dict)  # skeleton name -> {slot: Posterior3D}
+    poses_pushed: bool = False
+    pose_gate_reason: str = ""
+
+
+class UnifiedStream:
+    """Unified cross-camera association, calibration feed, gated pose push, and 3D fusion across arbitrary pose graphs.
+
+    Combines one `TrackPairer` and one `MultiFuser3D` per registered `Skeleton` (`hand21`, `mp_pose33`, `face10`, ...).
+    Talks to Cairn's `OnlineCalibrator` contract (`register_skeleton`, `update_track`, `revise_track`, `poses_for_push`)
+    with graceful fallback to the legacy single-skeleton `update()`/`state()`/`reset()` API until all pieces land.
+    """
+
+    def __init__(self, ref: str, cal=None, sizes: dict[str, tuple[float, float]] | None = None):
+        self.ref = ref
+        self.cal = cal
+        self.sizes: dict[str, tuple[float, float]] = dict(sizes or {})
+        self.skeletons: dict[str, object] = {}  # name -> Skeleton
+        self.edge_sigmas: dict[str, tuple[float, ...] | None] = {}
+        self.pairers: dict[str, TrackPairer] = {}
+        self.fusers: dict[str, MultiFuser3D] = {}
+        self.poses: dict[str, object] = {}  # cam_tag -> CameraPose (accepted by gate)
+        self.pose_gate_reason: str = ""
+
+    def register(self, skeleton, edge_sigma=None) -> None:
+        """Register a `Skeleton` (e.g. HAND21, MP_POSE33, FACE10) for association, calibration, and 3D fusion."""
+        name = skeleton.name
+        if name in self.skeletons:
+            return
+        self.skeletons[name] = skeleton
+        self.edge_sigmas[name] = edge_sigma
+        self.pairers[name] = TrackPairer(ref=self.ref, edges=skeleton.edges, edge_sigma=edge_sigma)
+        if self.poses:
+            self._ensure_fuser(name)
+        if self.cal is not None and hasattr(self.cal, "register_skeleton"):
+            self.cal.register_skeleton(name, skeleton.edges, sigma=edge_sigma)
+
+    def _ensure_fuser(self, name: str) -> MultiFuser3D | None:
+        if len(self.poses) < 2:
+            return None
+        if name not in self.fusers:
+            sk = self.skeletons[name]
+            cams = {tag: Camera3D(pose) for tag, pose in self.poses.items()}
+            self.fusers[name] = MultiFuser3D(sk.n, cams, edges=sk.edges, edge_sigma=self.edge_sigmas.get(name))
+        return self.fusers[name]
+
+    def _sync_poses(self) -> bool:
+        """Poll the calibrator's gated pose push and apply accepted poses to all active `MultiFuser3D` instances."""
+        if self.cal is None:
+            return False
+        accepted = None
+        if hasattr(self.cal, "poses_for_push"):
+            accepted = self.cal.poses_for_push()
+            self.pose_gate_reason = str(getattr(self.cal, "pose_push_reason", "") or "")
+        elif hasattr(self.cal, "state"):
+            st = self.cal.state()
+            cand = {}
+            for tag, s in st.items():
+                v = s.get("verdict") if isinstance(s, dict) else getattr(s, "verdict", None)
+                p = s.get("pose") if isinstance(s, dict) else getattr(s, "pose", None)
+                if p is not None and v in ("reference", "agree"):
+                    cand[tag] = p
+            if len(cand) >= 2:
+                accepted = cand
+                self.pose_gate_reason = "agree"
+        if not accepted:
+            return False
+        changed = False
+        for tag, pose in accepted.items():
+            prev = self.poses.get(tag)
+            if prev is None or not (np.allclose(prev.R, pose.R) and np.allclose(prev.t, pose.t)):
+                changed = True
+            self.poses[tag] = pose
+            if tag not in self.sizes and getattr(pose, "K", None) is not None:
+                self.sizes[tag] = (float(2 * pose.K[0, 2]), float(2 * pose.K[1, 2]))
+        for name in self.skeletons:
+            mf = self._ensure_fuser(name)
+            if mf is not None:
+                for tag, pose in accepted.items():
+                    if tag in mf.cams:
+                        mf.set_pose(tag, pose)
+                    else:
+                        mf.cams[tag] = Camera3D(pose)
+                        for tr in mf.tracks.values():
+                            tr.fuser.cams[tag] = Camera3D(pose)
+        return changed
+
+    def update(
+        self,
+        t: float,
+        dets_by_skel: dict[str, dict[str, list[tuple[np.ndarray, np.ndarray, object]]]],
+        sizes: dict[str, tuple[float, float]] | None = None,
+    ) -> UnifiedStep:
+        """Process one time-aligned multi-camera frame across one or more skeletons.
+
+        `dets_by_skel[skel_name][cam_tag]` is a list of `(pts_norm (N, 2), ok (N,), payload)` tuples.
+        """
+        if sizes:
+            self.sizes.update(sizes)
+        cams_3d = {tag: Camera3D(pose) for tag, pose in self.poses.items()} if len(self.poses) >= 2 else None
+        steps: dict[str, PairingStep] = {}
+        tracks: dict[str, list[Track3D]] = {}
+
+        for name, dets in dets_by_skel.items():
+            if name not in self.pairers:
+                continue
+            step = self.pairers[name].update(t, dets, cams=cams_3d, sizes=self.sizes or None)
+            steps[name] = step
+            if self.cal is not None:
+                if step.revised:
+                    if hasattr(self.cal, "revise_track"):
+                        self.cal.revise_track(name)
+                    elif hasattr(self.cal, "reset"):
+                        self.cal.reset()
+                # Emit associated frames to the calibrator
+                for idx, (ft, frame_obs) in enumerate(step.frames):
+                    have = {}
+                    for tag, payload in frame_obs.items():
+                        if payload is None:
+                            continue
+                        pts = getattr(payload, "pts", None)
+                        ok = getattr(payload, "ok", None)
+                        if pts is None and isinstance(payload, tuple) and len(payload) >= 2:
+                            pts, ok = payload[0], payload[1]
+                        if pts is not None and ok is not None:
+                            have[tag] = (np.asarray(pts, float), np.asarray(ok, bool))
+                    if not have:
+                        continue
+                    if hasattr(self.cal, "update_track"):
+                        self.cal.update_track(ft, f"{name}:{idx}", name, have)
+                    elif name == "hand21" and hasattr(self.cal, "update"):
+                        self.cal.update(ft, have)
+
+        pushed = self._sync_poses()
+
+        for name, dets in dets_by_skel.items():
+            mf = self._ensure_fuser(name)
+            if mf is None:
+                continue
+            dets_px: dict[str, list[Obs2D]] = {}
+            for tag, items in dets.items():
+                if tag not in self.poses:
+                    continue
+                sz = np.asarray(self.sizes.get(tag, (640.0, 480.0)), float)
+                obs_list = []
+                for pts, ok, payload in items:
+                    p = np.asarray(pts, float) * sz
+                    o = np.asarray(ok, bool)
+                    conf_val = float(getattr(payload, "conf", getattr(payload, "score", 1.0))) if payload is not None else 1.0
+                    label = str(getattr(payload, "label", getattr(payload, "handedness", "")) or "") if payload is not None else ""
+                    obs_list.append(Obs2D(p, np.full(len(p), conf_val), o, label=label))
+                dets_px[tag] = obs_list
+            if dets_px:
+                tracks[name] = mf.update(t, dets_px)
+
+        return UnifiedStep(steps=steps, tracks=tracks, poses_pushed=pushed, pose_gate_reason=self.pose_gate_reason)
+
 

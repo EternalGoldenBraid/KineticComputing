@@ -357,3 +357,74 @@ def test_track_pairer_rough_calibration_resolves_still_hands():
     assert "geometry" in step.source
     assert all(f["c0"] == f["c1"] for _, f in step.frames)
 
+
+def test_unified_stream_multi_skeleton_and_gated_pose_push():
+    """UnifiedStream handles hand21 + mp_pose33 + face10 concurrently and only pushes poses when poses_for_push() accepts."""
+    from kineticcomputing.interface.assoc3d import UnifiedStream
+    from kineticcomputing.interface.graph import EDGE_SIGMA, FACE10, HAND21, MP_POSE33
+
+    cams = _stereo_cams()
+    poses = {k: c.pose for k, c in cams.items()}
+
+    class _MockCal:
+        def __init__(self):
+            self.registered = {}
+            self.tracks = []
+            self.allow_push = False
+            self.pose_push_reason = "waiting for agree"
+
+        def register_skeleton(self, name, edges, sigma=None):
+            self.registered[name] = (edges, sigma)
+
+        def update_track(self, t, track_id, skeleton, obs):
+            self.tracks.append((t, track_id, skeleton, set(obs)))
+
+        def poses_for_push(self):
+            return poses if self.allow_push else None
+
+    cal = _MockCal()
+    stream = UnifiedStream(ref="c0", cal=cal, sizes={"c0": (640.0, 480.0), "c1": (640.0, 480.0)})
+    for sk in (HAND21, MP_POSE33, FACE10):
+        stream.register(sk, edge_sigma=EDGE_SIGMA[sk.name])
+    assert set(cal.registered) == {"hand21", "mp_pose33", "face10"}
+
+    rng = np.random.default_rng(123)
+    X_hand = _skeleton_cloud(HAND21.n, [-0.15, 0.0, 0.85], 0.035, rng)
+    X_pose = np.array([0.0, 0.0, 1.4]) + rng.normal(0, 0.15, (MP_POSE33.n, 3))
+    X_face = np.array([0.0, -0.2, 0.9]) + rng.normal(0, 0.04, (FACE10.n, 3))
+
+    def _proj_norm(cam, X):
+        return cam.pose.project(X) / np.array([640.0, 480.0])
+
+    dets = {
+        "hand21": {
+            "c0": [(_proj_norm(cams["c0"], X_hand), np.ones(HAND21.n, bool), (_proj_norm(cams["c0"], X_hand), np.ones(HAND21.n, bool)))],
+            "c1": [(_proj_norm(cams["c1"], X_hand), np.ones(HAND21.n, bool), (_proj_norm(cams["c1"], X_hand), np.ones(HAND21.n, bool)))],
+        },
+        "mp_pose33": {
+            "c0": [(_proj_norm(cams["c0"], X_pose), np.ones(MP_POSE33.n, bool), (_proj_norm(cams["c0"], X_pose), np.ones(MP_POSE33.n, bool)))],
+            "c1": [(_proj_norm(cams["c1"], X_pose), np.ones(MP_POSE33.n, bool), (_proj_norm(cams["c1"], X_pose), np.ones(MP_POSE33.n, bool)))],
+        },
+        "face10": {
+            "c0": [(_proj_norm(cams["c0"], X_face), np.ones(FACE10.n, bool), (_proj_norm(cams["c0"], X_face), np.ones(FACE10.n, bool)))],
+            "c1": [(_proj_norm(cams["c1"], X_face), np.ones(FACE10.n, bool), (_proj_norm(cams["c1"], X_face), np.ones(FACE10.n, bool)))],
+        },
+    }
+
+    # Gate closed -> calibration ticks emitted for all 3 skeletons, but no 3D fusion poses pushed yet
+    st1 = stream.update(0.0, dets)
+    assert st1.poses_pushed is False
+    assert st1.tracks == {}
+    assert {s for _, _, s, _ in cal.tracks} == {"hand21", "mp_pose33", "face10"}
+
+    # Gate opens -> poses pushed to all 3 MultiFuser3D instances and 3D tracks recover all 3 skeletons
+    cal.allow_push = True
+    cal.pose_push_reason = "agree, reproj improved"
+    st2 = stream.update(1 / 30.0, dets)
+    assert st2.poses_pushed is True
+    assert set(st2.tracks) == {"hand21", "mp_pose33", "face10"}
+    assert len(st2.tracks["hand21"]) == 1 and len(st2.tracks["mp_pose33"]) == 1 and len(st2.tracks["face10"]) == 1
+    assert np.median(np.linalg.norm(st2.tracks["face10"][0].mean - X_face, axis=1)) < 0.02
+    assert np.median(np.linalg.norm(st2.tracks["mp_pose33"][0].mean - X_pose, axis=1)) < 0.02
+
+
