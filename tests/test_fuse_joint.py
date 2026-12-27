@@ -122,3 +122,31 @@ def test_trust_and_confidence_move_the_estimate_toward_the_trusted_camera():
     p = jf.update(0.0, {"a": (ya, np.array([1.0]), None), "b": (yb, np.array([0.25]), None)})
     assert p.mean[0, 0] < 0.25
     assert trust_from_blend(0.5) == (1.0, 1.0) and trust_from_blend(0.75)[1] > trust_from_blend(0.75)[0]
+
+
+def test_miscalibrated_alternating_cameras_adapt_r_suppresses_jitter():
+    """Two cameras with a calibration bias arriving on alternating ticks: adapt_r inflates R and suppresses belief flipping."""
+    cams = {"a": Camera(sd=0.02), "b": Camera(sd=0.02)}
+    ya = np.zeros((4, 2))
+    yb = np.full((4, 2), [0.12, 0.0])  # persistent calibration disagreement
+
+    def run_alt(adapt_r):
+        jf = JointFuser(4, cams, adapt_r=adapt_r)
+        means, sds = [], []
+        for k in range(120):
+            obs = {"a": (ya, None, None)} if k % 2 == 0 else {"b": (yb, None, None)}
+            p = jf.update(k / 60.0, obs)
+            if k >= 40:
+                means.append(p.mean.copy())
+                sds.append(float(np.nanmean(p.sd())))
+        diffs = np.diff(np.array(means), axis=0)
+        jitter = float(np.sqrt(np.nanmean(np.sum(diffs**2, axis=-1))))
+        return jitter, float(np.mean(sds)), jf
+
+    j_fixed, sd_fixed, _ = run_alt(0.0)
+    j_adapt, sd_adapt, jf_adapt = run_alt(0.1)
+    assert j_adapt < 0.8 * j_fixed, (j_fixed, j_adapt)
+    assert sd_adapt > sd_fixed * 1.5, (sd_fixed, sd_adapt)
+    assert jf_adapt.eff_sd("a") > 0.04 and jf_adapt.eff_sd("b") > 0.04
+    assert np.isclose(jf_adapt.eff_sd("a"), jf_adapt.eff_sd("b"), rtol=1e-3)
+

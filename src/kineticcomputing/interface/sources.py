@@ -254,7 +254,7 @@ class MultiCamHandInput(HandInput):
         self.workers, self.w = order, float(w)
         self.names = [x.cam.tag for x in order]
         self.cam_models = [Camera(sd=0.06, bias=0.01) if x.cam.grey else Camera(sd=0.04) for x in order]
-        self.fuser = JointFuser(21, dict(zip(self.names, self.cam_models)))
+        self.fuser = JointFuser(21, dict(zip(self.names, self.cam_models)), adapt_r=0.1)
         self.online = OnlineMapping() if len(order) == 2 and order[1].cam.grey and not order[0].cam.grey else None
         self.post = None
         self.share_ema, self.syncrun, self.sync_report = None, None, None

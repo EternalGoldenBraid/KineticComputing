@@ -148,3 +148,35 @@ def test_degenerate_input_never_raises_and_stays_finite():
     f.m[2] = np.nan  # a corrupted node recovers
     post = f.update(1.0, {0: (y, None, None), 1: (y, None, None)})
     assert np.all(np.isfinite(post.cov))
+
+
+def test_miscalibrated_alternating_cameras_adapt_variance_instead_of_flipping():
+    """Reproduces canvas multi-view jitter: two cameras with a calibration offset arriving on alternating ticks.
+    Adaptive R should inflate eff_sd, widen posterior uncertainty honestly, and suppress belief-flipping jitter."""
+    rng = np.random.default_rng(7)
+    poses = rig(0.3, 2)
+    bad_pose = CameraPose(rot_x(np.radians(4)) @ poses[1].R, poses[1].t, K)  # ~35 px disagreement
+    X = rng.normal(0, 0.06, (N, 3)) + np.array([0.0, 0.0, 0.8])  # stationary pose
+
+    def run_alt(adapt_r):
+        f = Fuser3D(N, {0: Camera3D(poses[0], sd=2.0), 1: Camera3D(bad_pose, sd=2.0)}, adapt_r=adapt_r, sd_ok=2.0)
+        means, sds = [], []
+        r = np.random.default_rng(11)
+        for k in range(120):
+            cam = k % 2  # alternating single-camera ticks
+            y = poses[cam].project(X) + r.normal(0, 1.5, (N, 2))
+            post = f.update(k / 60.0, {cam: (y, None, None)})
+            if k >= 40:
+                means.append(post.mean.copy())
+                sds.append(float(np.nanmean(post.sd())))
+        diffs = np.diff(np.array(means), axis=0)
+        jitter = float(np.sqrt(np.nanmean(np.sum(diffs**2, axis=-1))))
+        return jitter, float(np.mean(sds)), f
+
+    j_fixed, sd_fixed, f_fixed = run_alt(0.0)
+    j_adapt, sd_adapt, f_adapt = run_alt(0.1)
+    assert j_adapt < 0.5 * j_fixed, (j_fixed, j_adapt)
+    assert sd_adapt > sd_fixed * 1.5, (sd_fixed, sd_adapt)
+    assert f_adapt.eff_sd(0) > 5.0 and f_adapt.eff_sd(1) > 5.0
+    assert f_fixed.eff_sd(0) == 2.0
+

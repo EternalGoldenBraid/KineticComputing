@@ -126,9 +126,9 @@ def _project(pose: CameraPose, X: np.ndarray):
 
 class Fuser3D:
     def __init__(self, n_nodes: int, cameras: dict, q: float = 1.0, sd_ok: float = 0.25, depth0: float = 1.0, v0: float = 1.0,
-                 iters: int = 6, gate_px: float = 20.0, history: int = 600):
+                 iters: int = 6, gate_px: float = 20.0, history: int = 600, adapt_r: float = 0.1):
         self.n, self.cams, self.q, self.sd_ok, self.depth0, self.v0, self.iters = n_nodes, dict(cameras), q, sd_ok, depth0, v0, iters
-        self.gate_px, self.history = gate_px, history
+        self.gate_px, self.history, self.adapt_r = gate_px, history, float(np.clip(adapt_r, 0.0, 1.0))
         self.trust = {c: 1.0 for c in self.cams}
         self.active = set(self.cams)
         self.reset()
@@ -138,7 +138,13 @@ class Fuser3D:
         self.P = np.tile(np.diag([self.depth0**2] * 3 + [self.v0**2] * 3), (self.n, 1, 1))
         self.init = np.zeros(self.n, bool)
         self.t = None
+        self._r_extra = {c: 0.0 for c in self.cams}
         self._times, self._means, self._traces = [], [], []
+
+    def eff_sd(self, cam) -> float:
+        """Current effective pixel std for `cam` (base sd/bias plus online residual-calibrated variance)."""
+        c = self.cams[cam]
+        return float(np.sqrt(c.bias**2 + c.sd**2 + self._r_extra.get(cam, 0.0)))
 
     def cov_trace(self):
         """(times (T,), trace of the 3x3 position covariance (T, N)) over the retained history: the filter's own uncertainty."""
@@ -164,6 +170,7 @@ class Fuser3D:
         """Replace a camera's pose after a re-calibration; the state is kept (it lives in the reference frame)."""
         c = self.cams[cam]
         self.cams[cam] = Camera3D(pose, c.sd, c.bias, c.conf_min)
+        self._r_extra[cam] = 0.0
 
     def _predict(self, dt: float) -> None:
         F = np.eye(6)
@@ -178,7 +185,7 @@ class Fuser3D:
     def _noise(self, c, conf, v):
         cam = self.cams[c]
         cf = np.ones(self.n) if conf is None else np.clip(np.nan_to_num(np.asarray(conf, float), nan=0.0), 0.0, 1.0)
-        r = (cam.bias**2 + cam.sd**2 / np.maximum(cf, cam.conf_min)) / self.trust[c]
+        r = (cam.bias**2 + cam.sd**2 / np.maximum(cf, cam.conf_min) + self._r_extra.get(c, 0.0)) / self.trust[c]
         with np.errstate(all="ignore"):
             w = np.where(v, 1.0 / r, 0.0)
         return np.where(np.isfinite(w), w, 0.0)
@@ -209,14 +216,16 @@ class Fuser3D:
             self.init[i] = True
 
     def _relocalise(self, data):
-        """A node seen by two or more cameras whose predicted position is more than gate_px from any detection has lost track (a
-        long dropout let its depth drift): forget it, so it is triangulated again from the current detections."""
-        worst, count = np.zeros(self.n), np.zeros(self.n, int)
+        """A node seen by two or more cameras whose predicted position is more than the effective gate from any detection has lost
+        track (a long dropout let its depth drift): forget it, so it is triangulated again from the current detections."""
+        exceeded, count = np.zeros(self.n, bool), np.zeros(self.n, int)
         for c, (y, v) in data.items():
             u = _project(self.cams[c].pose, self.m[:, :3])[0]
             d = np.where(v & np.isfinite(u).all(1), np.linalg.norm(y - u, axis=1), 0.0)
-            worst, count = np.maximum(worst, d), count + v
-        lost = self.init & (count >= 2) & (worst > self.gate_px)
+            gate = max(self.gate_px, 4.0 * self.eff_sd(c))
+            exceeded |= d > gate
+            count += v
+        lost = self.init & (count >= 2) & exceeded
         if lost.any():
             self.m[lost] = 0.0
             self.P[lost] = np.diag([self.depth0**2] * 3 + [self.v0**2] * 3)
@@ -242,6 +251,9 @@ class Fuser3D:
             self.m[bad], self.init[bad] = 0.0, False
             self.P[bad] = np.diag([self.depth0**2] * 3 + [self.v0**2] * 3)
         self._relocalise(data)
+        init_before = self.init.copy()
+        P_before = self.P[:, :3, :3].copy()
+        m_before = self.m[:, :3].copy()
         self._initialise(data)
 
         Pinv = _inv(self.P)
@@ -291,8 +303,40 @@ class Fuser3D:
             reproj[:, k] = np.where(w > 0, np.linalg.norm(y - u, axis=1), np.nan)
         P = _inv(Lam)
         w, V = np.linalg.eigh(0.5 * (P + P.transpose(0, 2, 1)))
-        # the nearly unobserved depth next to well-observed lateral directions is ill-conditioned: keep P positive definite
+        # the nearly unobserved depth next to well-conditioned lateral directions is ill-conditioned: keep P positive definite
         self.m, self.P = x, np.einsum("nij,nj,nkj->nik", V, np.maximum(w, 1e-10), V)
+        if self.adapt_r > 0.0:
+            # Online observation variance calibration combining post-update residual matching
+            # E[||y - h(x+)||^2 + tr(J P+ J^T)] = 2 R_c (catches simultaneous cross-camera disagreement)
+            # and pre-update innovation matching E[||y - h(m-)||^2 - tr(J P- J^T)] = 2 R_c
+            # (catches alternating single-camera ticks pulling the mean back and forth).
+            P3 = self.P[:, :3, :3]
+            for k, c in enumerate(cams):
+                if c not in data:
+                    continue
+                y, v = data[c]
+                u, _, J = _project(self.cams[c].pose, x[:, :3])
+                valid = init_before & v & np.isfinite(u).all(1) & np.isfinite(reproj[:, k])
+                if valid.any():
+                    res2 = reproj[valid, k] ** 2
+                    proj_var = np.einsum("nij,njk,nik->n", J[valid], P3[valid], J[valid])
+                    r_res = 0.5 * float(np.median(res2 + np.maximum(proj_var, 0.0)))
+                    u_pre, _, J_pre = _project(self.cams[c].pose, m_before[valid])
+                    innov2 = np.sum((y[valid] - u_pre) ** 2, axis=1)
+                    pred_var = np.einsum("nij,njk,nik->n", J_pre, P_before[valid], J_pre)
+                    r_innov = 0.5 * float(np.median(np.maximum(0.0, innov2 - np.maximum(pred_var, 0.0))))
+                    r_hat = max(r_res, r_innov)
+                    cam = self.cams[c]
+                    r_base = cam.bias**2 + cam.sd**2
+                    excess = max(0.0, r_hat - r_base)
+                    prev = self._r_extra.get(c, 0.0)
+                    self._r_extra[c] = (1.0 - self.adapt_r) * prev + self.adapt_r * excess
+            if len(self.active) == 2:
+                # Two disagreeing cameras cannot disambiguate which one is miscalibrated;
+                # share excess variance symmetrically to prevent winner-take-all collapse.
+                a2 = tuple(self.active)
+                shared = 0.5 * (self._r_extra.get(a2[0], 0.0) + self._r_extra.get(a2[1], 0.0))
+                self._r_extra[a2[0]] = self._r_extra[a2[1]] = shared
         tot = info.sum(1, keepdims=True)
         share = np.divide(info, tot, out=np.zeros_like(info), where=tot > 0)
         cov = self.P[:, :3, :3].copy()
