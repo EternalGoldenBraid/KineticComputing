@@ -1,58 +1,66 @@
 ---
-nav: "Asana vocabulary"
+nav: "Pose sonification"
 date: 2026-12-27
 parent: research/index
 status: proposal
 ---
 
-# Inquiry: yoga asana vocabulary, transitions, and sound mapping
+# Inquiry: pose-graph sonification and gravity-aware graph diffusion
 
-**Status: proposal, exploratory.** Sidequest from Nicklas. No implementation is authorized yet; this page frames the vocabulary, transition structure, sound mapping, and open questions.
+**Status: proposal, exploratory.** Independent sidequest from Nicklas. No implementation is authorized yet; this page scopes the mathematical model, audio mapping, standalone app boundary, and open questions.
 
-## Question
+## Core idea
 
-Can we tokenize yoga asanas and their transitions into a structured kinematic vocabulary, associate a sound with each token (and optionally each transition), and play those sounds live by moving into poses in front of the camera?
+Turn a live kinematic pose graph directly into sound — without needing a discrete pose classifier first — by combining two mechanisms:
 
-## What exists in this repo today
+1. **Per-node kinematic state → independent sound sources.** Each node $i$ on the pose graph acts as its own audio voice, driven by its local kinematic state up to **3rd temporal order** (position, velocity, acceleration, jerk).
+2. **Gravity-aware graph diffusion ("kundalini" energy field).** A chosen source node injects energy that diffuses across the pose graph via a gravity-biased graph Laplacian, shaping how the nodes play back.
 
-- **No asana catalogue yet.** Nothing in this repo currently defines yoga poses, pose templates, or asana transition graphs.
-- **Sensing & 3D pose graph ready.** `mp_pose33` (`graph.py`, `pose.py`) is already wired into single-camera and multi-camera `UnifiedStream` / `MultiFuser3D`, and `sounddevice` is already in the Python environment.
-- **Architecture boundary.** Pose estimation (sensing), pose/transition inference (state + token posterior), and sound generation (effector) stay separate per `AGENTS.md`.
+Yoga asanas and vinyasa sequences are **not required** for the core system; they can serve later as a structured **test / dev set** for repeatable playback and evaluation.
 
-## Where an asana + transition catalogue could come from
+## 1. Per-node kinematic state → frequency & modulation
 
-Three options (not mutually exclusive):
+- **Input:** timestamped 3D (or 2D+depth) node positions $x_i(t)$ with visibility mask $\text{ok}_i(t)$ and graph edges $E$ (e.g. `mp_pose33`, though the model is graph-agnostic).
+- **Temporal state (up to 3rd order):** per node $i$, estimate smoothed position $x_i$, velocity $v_i = \dot{x}_i$, acceleration $a_i = \ddot{x}_i$, and jerk $j_i = \dddot{x}_i$ (filtered so differentiation does not amplify detector jitter).
+- **Initial audio mapping (starting point, open to play with):**
+  - Faster motion / higher acceleration maps to **higher frequency**: e.g. $f_i = f_0 + k_v \|v_i\| + k_a \|a_i\|$ (or log-frequency / musical-scale quantised variants to try by ear).
+  - Higher temporal orders ($\|a_i\|$, $\|j_i\|$) can either contribute directly to pitch or act as **modulating effects** (e.g. FM depth, harmonic brightness, filter cutoff, shimmer).
 
-1. **Canonical vinyasa loop first (smallest, cleanest transition graph).**
-   - **Surya Namaskar A (Sun Salutation A):** ~8–10 distinct poses in a closed directed graph (e.g. `tadasana` → `urdhva_hastasana` → `uttanasana` → `ardha_uttanasana` → `phalakasana` → `chaturanga` → `urdhva_mukha_svanasana` → `adho_mukha_svanasana` → back to `tadasana`).
-   - **Ashtanga Primary Series** or a standing-pose subset (`virabhadrasana` I/II/III, `trikonasana`, `vrksasana`, `utkatasana`) extends naturally once the loop works.
-   - Advantage: real biomechanical transitions are explicit edges, not just an unordered list of static labels.
-2. **External public taxonomies (for naming / hierarchy, not ready-made 3D transitions).**
-   - **Yoga-82** (82 asanas in a 3-level hierarchy: 6 → 20 → 82 classes) gives a well-known pose vocabulary, though it is an image dataset without canonical 3D joint templates or a transition graph (license/availability to verify before use).
-3. **Personal template capture (ground truth for your own body and camera).**
-   - Record a short hold (1–2 s) per pose through our own `mp_pose33` pipeline and store view-invariant joint-angle / body-relative templates (landmarks only, no video). Avoids proportion and camera-angle mismatch immediately.
+## 2. Gravity-aware graph diffusion
 
-## Tokenization: two layers to keep apart
+- **Gravity vector field:** world-frame unit vector $g$ pointing down.
+- **Kundalini source node $s(t)$:** either fixed by arbitrary choice (e.g. pelvis/spine base, wrist, head) or dynamic — e.g. **the highest node along $-g$ at any instant**:
+  $$s(t) = \arg\max_{i:\,\text{ok}_i} (-g \cdot x_i(t))$$
+- **Gravity-biased graph Laplacian $L_g$:** energy $e(t) \in \mathbb{R}^N$ flows along graph edges $(i, j) \in E$ with conductance weighted by edge alignment with gravity (downward edges conduct more strongly than upward edges, controlled by a bias parameter $\beta \ge 0$):
+  $$w_{i \to j} = w_0 \exp\!\left(\beta\, g \cdot \frac{x_j - x_i}{\|x_j - x_i\| + \varepsilon}\right)$$
+  with directed/weighted out-degree Laplacian $(L_g e)_i = \sum_j w_{i \to j} e_i - \sum_j w_{j \to i} e_j$ (reducing to the standard symmetric Laplacian when $\beta = 0$).
+- **Diffusion ODE:**
+  $$\frac{de}{dt} = -D\, L_g e - \lambda e + u_s(t)$$
+  where $D > 0$ is diffusivity, $\lambda > 0$ is decay/damping so energy settles when motion stops, and $u_s(t)$ injects energy at the source node $s(t)$ (constant or proportional to source/body motion).
+- **Coupling $e_i(t)$ to node playback (open to experiment):**
+  - Candidate starting points: $e_i(t)$ controls **node gain / loudness** (so sound cascades down the body from the highest node), voice gating/envelope, harmonic richness, or reverb/stereo spread.
 
-- **Pose tokens (nodes):** Each asana is a prototype in a view-invariant space (joint angles + limb orientations relative to gravity/torso from `mp_pose33`). Inference outputs a posterior over tokens (plus an `other / in-transition` state) with dwell/hysteresis so tracker jitter never double-triggers a sound.
-- **Transition tokens (directed edges):** Valid transitions `(asana_a → asana_b)` form a directed graph. Moving between two poses can be tracked as a continuous progress variable `u ∈ [0, 1]` and speed, which also acts as a **prior** for pose recognition (knowing you are in `phalakasana` makes `chaturanga` or `adho_mukha` far more likely than `vrksasana`).
+## 3. Standalone app boundary & multi-camera path
 
-## Sound mapping (effector)
+- **Independent application first:** self-contained Python app using `sounddevice` for low-latency real-time audio synthesis and a lightweight live visualiser showing the pose graph, active source node $s(t)$, per-node energy $e_i(t)$, and active voice frequencies.
+- **Clean input contract:** `(t, X (N, 3), ok (N,), edges)` — decoupled from sensing and inference (`AGENTS.md`).
+  - **Now:** single webcam (`mp_pose33`) or replay from recorded pose logs / synthetic test trajectories.
+  - **Later:** plug directly into Kinetic Computing's calibrated multi-camera 3D `mp_pose33` stream (`UnifiedStream` / `MultiFuser3D`), which will help significantly in low light and under self-occlusion.
 
-- **Discrete on pose entry / hold:** Each pose token triggers a distinct voice — e.g. a note or chord on a pentatonic/modal scale, a synthesized singing-bowl/pad, a user-supplied WAV sample, or a MIDI note out to a synth/DAW. Playing a Sun Salutation literally plays a musical phrase.
-- **Continuous along transitions:** Transition progress `u` and movement velocity modulate timbre, filter cutoff, harmonic crossfade, or swell between the source and target pose sounds.
+## 4. Role of yoga asanas (optional test / dev set)
+
+- Recorded or synthetic asana holds and vinyasa transitions (e.g. Surya Namaskar A) make a clean, repeatable **dev / test set**: they shift which node is highest ($s(t)$ moves between hands, head, hips, and feet), vary limb speeds smoothly, and let us audition different $(f, D, \beta, \lambda)$ mappings reproducibly without standing in front of the camera every time.
 
 ## Smallest first prototype (proposal)
 
-1. Define an 8-pose **Surya Namaskar A** vocabulary + directed transition graph in a small JSON/YAML spec.
-2. Record (or seed analytically) `mp_pose33` joint-angle templates for those 8 poses.
-3. Map each token to a distinct synthesized tone/chord via `sounddevice` (zero external assets required) with hysteresis on entry and gentle release on exit.
-4. Run live from one webcam (or calibrated multi-camera 3D `mp_pose33`) and inspect token confidence + active transition on screen while playing.
+1. Implement the pure math core: smoothed 3rd-order per-node kinematics $(x, v, a, j)$ + gravity-aware Laplacian diffusion $e(t)$ on any `(X, ok, edges)`.
+2. Build a minimal `sounddevice` multi-voice additive/FM synth bank (one voice per node, smooth parameter slewing so there are no clicks).
+3. Wire a standalone viewer + live single-webcam `mp_pose33` input (plus replay mode for synthetic/logged sequences) with controls for $\beta$ (gravity bias), $D$ (diffusivity), $\lambda$ (decay), and source mode (`highest` vs fixed node).
 
 ## Open questions
 
-1. **Starting vocabulary:** Start with a tight 8–10 pose vinyasa loop (e.g. Surya Namaskar A + standing poses), or import a broader 82-pose taxonomy up front?
-2. **Templates:** Record your own 1–2 s holds via `mp_pose33`, or start from hand-crafted / synthetic 3D angle prototypes?
-3. **Sound engine:** Built-in real-time synthesis (`sounddevice`: tones/chords/pads), WAV samples per pose, or MIDI output to an external synth/DAW?
-4. **Trigger style:** Discrete sound on entering/holding a pose, continuous morphing across transitions, or both?
-5. **Camera setup:** Single webcam `mp_pose33` first (fastest to test standing back from the laptop), or calibrated two-camera 3D `mp_pose33`?
+1. **Voice density:** One oscillator per node on all 33 `mp_pose33` nodes, or start with a cleaner subset (e.g. 12–15 major joints: head, shoulders, elbows, wrists, hips, knees, ankles) so the mix stays musical and readable?
+2. **Pitch space:** Continuous frequency mapping (e.g. 110–880 Hz), or soft-quantised to a harmonic series / scale?
+3. **Energy-to-sound coupling:** Start with $e_i(t)$ driving **amplitude (gain)** of each node's voice, or also modulating filter/timbre?
+4. **Source injection $u_s(t)$:** Constant trickle at the highest node (so holding a pose still resonates downward), or gated/scaled by motion so stillness is silent?
+5. **Where to live:** A standalone module under this repo (e.g. `src/kineticcomputing/sonify/`) or an independent repo/directory?
