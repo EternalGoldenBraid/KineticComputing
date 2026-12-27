@@ -25,7 +25,7 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 - **Initial audio mapping (principled, physically buildable starting point):**
   - **Stillness = silence; transitions = sound.** Motion/acceleration excites the voices (e.g. acceleration $\|a_i\|$ or energy-like excitation $\propto m_i \|a_i\|$, $\frac{1}{2} m_i \|v_i\|^2$). When the body is still, excitation drops to zero.
   - **Acceleration / energy → frequency:** higher acceleration / energy maps to higher frequency (e.g. $f_i = f_0 + k_a \|a_i\|$ or log-frequency mapping; velocity $\|v_i\|$ and jerk $\|j_i\|$ can contribute to pitch or modulate timbre/brightness).
-  - **Settling into a pose → frequency-aware cave reverberation:** once motion stops and you settle into a pose, dry excitation ceases and the sound decays through a **cave-like reverberator with frequency-dependent dissipation** (e.g. a Feedback Delay Network with lowpass damping in each feedback loop, giving frequency-dependent decay time $RT_{60}(f)$ — higher frequencies dissipate faster while lower frequencies linger in longer tails, making the dissipation audible by pitch).
+  - **Settling into a pose → decay / reverberation:** once motion stops and you settle into a pose, excitation ceases and the sound decays out (e.g. a simple echo/reverb tail). Whether frequency-dependent dissipation arises naturally or matters is left as an observation to test by ear rather than engineered up front.
 
 ## 2. Gravity-aware graph diffusion *(Phase 2 — documented, deferred from initial prototype)*
 
@@ -34,7 +34,7 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
   - Fixed / randomly selected node,
   - Dynamic **highest node along $-g$** at any instant:
     $$s(t) = \arg\max_{i:\,\text{ok}_i} (-g \cdot x_i(t))$$
-  - **Last node still ringing** (typically the lowest-frequency voice, since frequency-aware dissipation gives lower frequencies the longest tail — linking the acoustic tail directly back into the graph source).
+  - **Last node still ringing** (if lower-frequency or slower-decaying nodes naturally linger longest, linking the acoustic tail back to the graph source).
 - **Gravity-biased graph Laplacian $L_g$:** energy $e(t) \in \mathbb{R}^N$ flows along graph edges $(i, j) \in E$ with conductance weighted by edge alignment with gravity (downward edges conduct more strongly than upward edges, controlled by a bias parameter $\beta \ge 0$):
   $$w_{i \to j} = w_0 \exp\!\left(\beta\, g \cdot \frac{x_j - x_i}{\|x_j - x_i\| + \varepsilon}\right)$$
   with directed/weighted out-degree Laplacian $(L_g e)_i = \sum_j w_{i \to j} e_i - \sum_j w_{j \to i} e_j$ (reducing to the standard symmetric Laplacian when $\beta = 0$).
@@ -60,8 +60,8 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 **Phase 1 — stateful per-node playback + cave reverb (build first):**
 
 1. Implement the pure kinematic core: smoothed per-node state up to 3rd temporal order $(x, v, a, j)$ on any `(t, X, ok, edges)` stream.
-2. Build a minimal `sounddevice` multi-voice synth bank (one voice per node, smooth parameter slewing so there are no clicks; stillness = silence, acceleration/energy → excitation & frequency) feeding a **frequency-damped cave reverb** (small FDN with per-delay lowpass damping so $RT_{60}(f)$ is shorter for high frequencies and longer for low frequencies).
-3. Wire a standalone viewer + live single-webcam `mp_pose33` input (plus replay mode for synthetic/logged sequences) with controls for frequency mapping and reverb decay/damping.
+2. Build a minimal `sounddevice` multi-voice synth bank (one simple oscillator per node; stillness = silence, acceleration/energy → excitation & frequency) with a minimal decay/reverb tail — no premature acoustic engineering.
+3. Wire a standalone viewer + live single-webcam `mp_pose33` input (plus replay mode for synthetic/logged sequences) so we can hear what actually arises and let any design flaws show.
 
 **Phase 2 — gravity-aware graph diffusion (next in line):**
 
