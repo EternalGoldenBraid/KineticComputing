@@ -248,7 +248,7 @@ class ReprojPlot:
         rect = pg.Rect(rect)
         colours = colours or (T.ACCENT, T.SAGE, T.GOLD, T.CLAY, T.MIST, T.BERRY)
         lab = font.size("00.0")[0] + 6
-        legend_h = 16
+        legend_h = 20  # the top y label (centred on the line) must not touch the legend
         plot = pg.Rect(rect.x + lab, rect.y + legend_h, rect.w - lab - 4, rect.h - legend_h - 30)
         if plot.w < 20 or plot.h < 12:
             return
@@ -320,13 +320,13 @@ class ProofPanel:
         say(f"proof   view: {self.view} (U cycles)")
         d0, dn = self.unc.first_depth, self.unc.now()
         say(f"depth sd  start {'-' if np.isnan(d0) else f'{d0:.3f}'} -> now {'-' if np.isnan(dn) else f'{dn:.3f}'}   cov trace {self.unc.first_trace:.2g} -> {self.unc.trace_now():.2g}", T.TEXT)
-        _line(pg, surf, pg.Rect(x, y, w, 34), self.unc.depth, T.SAGE)
-        y += 38
-        if self.reproj.order and rect.bottom - y >= 120:
+        _line(pg, surf, pg.Rect(x, y, w, 24), self.unc.depth, T.SAGE)
+        y += 28
+        _h = min(96, rect.bottom - y - 130)  # what is left for the plot once the lines and the bone bars below have their room
+        if self.reproj.order and _h >= 70:
             say("reprojection error per camera (px, mean over landmarks)", T.TEXT)
-            _h = min(110, rect.bottom - y - 60)
-            self.reproj.draw(pg, surf, pg.Rect(x, y, w, max(_h, 80)), font)
-            y += max(_h, 80) + 4
+            self.reproj.draw(pg, surf, pg.Rect(x, y, w, _h), font)
+            y += _h + 4
         say(WARNING, T.CLAY)
         if self.unproj_err:
             say("unprojection error  " + "  ".join(f"{k} {v:.3f}" for k, v in self.unproj_err.items()), T.DIM)
