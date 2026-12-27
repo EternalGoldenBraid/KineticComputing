@@ -326,6 +326,9 @@ class CameraSelect:
         self.delays, self.syncrun, self.gap = Delays(), None, (float('nan'), 0)  # Z: clap sync; delays are applied by the LiveFeed that pairs the frames
         self.feed_on, self.mirror, self.two_hands, self.pair_status = True, False, False, ""  # V: thumbnails, M: mirror, pair_status: multi-instance pairing state
         self.bg_state: dict[str, dict] = {}  # tag -> {n_inliers, inlier_ratio, ok, fallback, reasons} from WP7.26b BackgroundMatcher
+        self.bg_pts: dict[str, np.ndarray] = {}  # tag -> (M, 2) normalised [0, 1] matched static background keypoints
+        self.bg_points3d: np.ndarray | None = None  # (M, 3) triangulated static background points in world coordinates
+        self.fused_extra: list[np.ndarray] = []  # additional concurrently fused 3D skeletons (e.g. second hand) for the 3D scene
         self.refresh_saved()
 
     def set_baseline(self, text: str) -> str:
@@ -532,9 +535,9 @@ FEED_RECTS: list = []  # screen rects that showed a camera frame in the last dra
 THUMB_W = 192  # width of a kept frame (in memory, screen only)
 
 
-def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None, label="", conf_colour=None) -> None:
-    """A camera thumbnail in `rect` with the detected hand skeleton on it (normalised coordinates, as the detector gives them). `frame` is an RGB
-    uint8 array (h, w, 3) or None; it is only blitted, never stored. `mirror` flips the picture and the landmarks together."""
+def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None, label="", conf_colour=None, bg_pts=None, extra_hands=()) -> None:
+    """A camera thumbnail in `rect` with the detected hand skeleton(s) and matched static background features on it (normalised [0, 1]
+    coordinates). `frame` is an RGB uint8 array (h, w, 3) or None; it is only blitted, never stored. `mirror` flips the picture and points together."""
     from .graph import HAND21
 
     rect = pg.Rect(rect)
@@ -546,20 +549,34 @@ def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None,
         FEED_RECTS.append(rect.copy())
     elif font is not None:
         surf.blit(font.render("no frame", True, T.DIM), (rect.x + 6, rect.y + 6))
-    if pts is not None and ok is not None and len(pts) == len(ok):
-        P = np.nan_to_num(np.asarray(pts, float))
+    old = surf.get_clip()
+    surf.set_clip(rect.clip(old))
+    if bg_pts is not None and len(bg_pts):
+        B = np.asarray(bg_pts, float)
+        fin = np.isfinite(B).all(1)
+        B = B[fin]
+        if len(B):
+            if mirror:
+                B = np.stack([1 - B[:, 0], B[:, 1]], 1)
+            B = np.stack([rect.x + B[:, 0] * rect.w, rect.y + B[:, 1] * rect.h], 1).astype(int)
+            for x, y in B:
+                pg.draw.circle(surf, T.BG, (int(x), int(y)), 3)
+                pg.draw.circle(surf, T.SAGE, (int(x), int(y)), 2)
+    hands = ([] if pts is None or ok is None else [(pts, ok)]) + list(extra_hands)
+    for h_pts, h_ok in hands:
+        if h_pts is None or h_ok is None or len(h_pts) != len(h_ok):
+            continue
+        P = np.nan_to_num(np.asarray(h_pts, float))
         if mirror:
             P = np.stack([1 - P[:, 0], P[:, 1]], 1)
         P = np.stack([rect.x + P[:, 0] * rect.w, rect.y + P[:, 1] * rect.h], 1)
         col = conf_colour or T.ACCENT
-        old = surf.get_clip()
-        surf.set_clip(rect.clip(old))  # landmarks outside the picture are cut at its border
         for i, j in HAND21.edges:
-            if ok[i] and ok[j]:
+            if h_ok[i] and h_ok[j]:
                 pg.draw.line(surf, col, P[i], P[j], 2)
-        for i in np.flatnonzero(ok):
+        for i in np.flatnonzero(h_ok):
             pg.draw.circle(surf, T.GOLD, P[i].astype(int), 3)
-        surf.set_clip(old)
+    surf.set_clip(old)
     pg.draw.rect(surf, T.BARK, rect, 1)
     if font is not None and label:
         surf.blit(font.render(label, True, T.TEXT), (rect.x + 4, rect.bottom - 18))
@@ -607,7 +624,7 @@ def HAND21_EDGES():
     return HAND21.edges
 
 
-def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=None, rays=(), bars=None) -> None:
+def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=None, rays=(), bars=None, bg_points=None, extra_skeletons=()) -> None:
     """The 3D scene into `rect` of `surf` (pure draw, no events): floor, the world origin, a frustum per device (estimated pose, or its
     placeholder when off or uncalibrated; colour = verdict), and optionally
       skeleton = (points (N, 3) with NaN for missing, edges): the fused 3D skeleton;
@@ -642,16 +659,22 @@ def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=Non
         p = proj(np.array([a, b]))
         if not np.isnan(p).any():
             pg.draw.line(surf, col, p[0], p[1], 1)
-    if skeleton is not None:
-        pts, edges = skeleton
+    if bg_points is not None and len(bg_points):
+        B = proj(np.asarray(bg_points, float))
+        good = np.isfinite(B).all(1)
+        for p in B[good]:
+            pg.draw.circle(surf, T.MIST, p.astype(int), 2)
+    skels = ([] if skeleton is None else [skeleton]) + list(extra_skeletons)
+    for idx_s, (pts, edges) in enumerate(skels):
         P = proj(np.nan_to_num(pts, nan=0.0))
         bad = np.isnan(pts).any(1) | np.isnan(P).any(1)
+        ecol = T.SAGE if idx_s == 0 else T.ACCENT
         for i, j in edges:
             if not (bad[i] or bad[j]):
-                pg.draw.line(surf, T.SAGE, P[i], P[j], 2)
+                pg.draw.line(surf, ecol, P[i], P[j], 2)
         for k in np.flatnonzero(~bad):
             pg.draw.circle(surf, T.GOLD, P[k].astype(int), 3)
-            if bars is not None and np.isfinite(bars[k]):  # depth SD along the reference camera's optical axis (world z)
+            if idx_s == 0 and bars is not None and np.isfinite(bars[k]):  # depth SD along the reference camera's optical axis (world z)
                 q = proj((pts[k] + [0, 0, bars[k]])[None])[0]
                 pg.draw.line(surf, T.ACCENT, P[k], q, 1)
     surf.set_clip(prev)
@@ -690,14 +713,17 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
     scene = (w * 2 // 3, h)
     FEED_RECTS.clear()
     sk = (pane.fused, HAND21_EDGES()) if pane is not None and pane.fused is not None else None
-    draw_scene(pg, surf, (0, 0, *scene), sel.orbit, sel.devices, tg, sel.shown, sel.on, font, skeleton=sk, rays=pane.rays if pane is not None else ())
-    if sel.feed_on and sel.on:  # a thumbnail per toggled camera along the bottom of the scene, landmarks on it
+    extra_sk = [(pts, HAND21_EDGES()) for pts in getattr(sel, "fused_extra", ())]
+    draw_scene(pg, surf, (0, 0, *scene), sel.orbit, sel.devices, tg, sel.shown, sel.on, font, skeleton=sk, rays=pane.rays if pane is not None else (), bg_points=sel.bg_points3d, extra_skeletons=extra_sk)
+    if sel.feed_on and sel.on:  # a thumbnail per toggled camera along the bottom of the scene, landmarks + tracked bg features on it
         th = thumbs() if thumbs else {}
         tw = min(scene[0] // max(len(sel.on), 1) - 8, 240)
         for k, tag in enumerate(sel.on):
-            frame, pts, ok = th.get(tag, (None, None, None))
+            item = th.get(tag, (None, None, None))
+            frame, pts, ok = item[:3]
+            extra = item[3] if len(item) > 3 else ()
             r = pg.Rect(8 + k * (tw + 8), scene[1] - 36 - tw * 3 // 4, tw, tw * 3 // 4)
-            draw_feed(pg, surf, r, frame, pts, ok, sel.mirror, font, tag + (" (mirrored)" if sel.mirror else ""))
+            draw_feed(pg, surf, r, frame, pts, ok, sel.mirror, font, tag + (" (mirrored)" if sel.mirror else ""), bg_pts=sel.bg_pts.get(tag), extra_hands=extra)
     x0, y = scene[0] + 12, 16
     surf.blit(font.render(f"cameras ({sel.layout_kind})", True, T.TEXT), (x0, y))
     y += 26
@@ -837,6 +863,9 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
             sel.two_hands = bool(getattr(feed, "two_hands", False))
             sel.pair_status = str(getattr(feed, "pair_status", ""))
             sel.bg_state = dict(getattr(feed, "bg_state", {}))
+            sel.bg_pts = dict(getattr(feed, "bg_pts", {}))
+            sel.bg_points3d = getattr(feed, "bg_points3d", None)
+            sel.fused_extra = list(getattr(feed, "fused_extra", ()))
             if feed.pairer is not None:
                 sel.gap = pair_gap(feed.pairer.skew)
         tg = sel.step(dt)
@@ -861,16 +890,20 @@ class LiveFeed:
         self.pairer, self.last, self.two_hands = None, {}, set()  # last: tag -> (pts, ok); two_hands: tags currently seeing >1 hand
         self.track_pairer, self.pair_status = None, ""  # persistent cross-camera TrackPairer + human-readable status for C screen
         self.bg_matcher, self.bg_state, self._bg_last_t = None, {}, -1e9  # WP7.26b static background feature state per non-ref camera
+        self.bg_pts: dict[str, np.ndarray] = {}  # tag -> (M, 2) normalised [0, 1] inlier background keypoints for thumbnail display
+        self.bg_points3d: np.ndarray | None = None  # (M, 3) triangulated static background points for 3D scene display
+        self.fused_extra: list[np.ndarray] = []  # additional concurrently fused 3D skeletons for the current frame
         self.bg_interval_s = 1.0  # run background feature extraction at ~1 Hz while calibrating, never 30 Hz
         self._last_boxes: dict[str, list[tuple[float, float, float, float]]] = {}  # normalised [0,1] hand boxes to mask out
+        self._last_extra: dict[str, list] = {}  # tag -> [(pts, ok), ...] additional detected hands beyond the first
 
     def thumbs(self) -> dict:
-        """{tag: (frame RGB or None, landmarks or None, ok or None)} for the screen: the frame is in memory only and is only drawn."""
+        """{tag: (frame RGB or None, landmarks or None, ok or None, extra_hands)} for the screen: the frame is in memory only and is only drawn."""
         out = {}
         for tag, wk in self.workers.items():
             f = getattr(wk, "latest_frame", None)
             pts, ok = self.last.get(tag, (None, None))
-            out[tag] = (f() if f else None, pts, ok)
+            out[tag] = (f() if f else None, pts, ok, self._last_extra.get(tag, ()))
         return out
 
     def _pairer(self):
@@ -885,7 +918,10 @@ class LiveFeed:
     def on_toggle(self, dev, on: bool) -> str:
         if on:
             try:
-                self.workers[dev.tag] = feed_worker_class()(dev, self.t0)
+                wk = feed_worker_class()(dev, self.t0)
+                if hasattr(wk, "want_bg_frame"):
+                    wk.want_bg_frame = True
+                self.workers[dev.tag] = wk
             except Exception as e:  # busy or missing device
                 return f"cannot open ({e})"
         else:
@@ -929,14 +965,22 @@ class LiveFeed:
         st = self.cal.state() if hasattr(self.cal, "state") else {}
         others = [tag for tag in self.workers if tag != ref and _get(st.get(tag), "verdict") != "agree"]
         if not others:
+            for wk in self.workers.values():
+                if hasattr(wk, "want_bg_frame"):
+                    wk.want_bg_frame = False
             return
+        for tag in [ref, *others]:
+            wk = self.workers[tag]
+            if hasattr(wk, "want_bg_frame"):
+                wk.want_bg_frame = True
         if self.bg_matcher is None:
             from .bgfeatures import BackgroundMatcher
 
             self.bg_matcher = BackgroundMatcher()
 
         def _extract_for(tag: str):
-            f_fn = getattr(self.workers[tag], "latest_frame", None)
+            wk = self.workers[tag]
+            f_fn = getattr(wk, "latest_bg_frame", None) or getattr(wk, "latest_frame", None)
             frame = f_fn() if f_fn else None
             if frame is None:
                 return None, None, None
@@ -974,6 +1018,25 @@ class LiveFeed:
                 uv_r = m.uv_a * np.array(sc_ref, float)
                 uv_c = m.uv_b * np.array(sc_cam, float)
                 self.cal.add_background_matches(ref, tag, uv_r, uv_c)
+                # Store normalised inlier keypoints (capped to 200) for thumbnail overlay
+                step_i = max(len(m.uv_a) // 200, 1)
+                self.bg_pts[ref] = np.asarray(m.uv_a[::step_i], float) / np.array(f_ref.size, float)
+                self.bg_pts[tag] = np.asarray(m.uv_b[::step_i], float) / np.array(f_cam.size, float)
+                # Triangulate matched static background points into the 3D scene once poses exist
+                st_now = self.cal.state() if hasattr(self.cal, "state") else {}
+                p_ref = _get(st_now.get(ref), "pose")
+                p_cam = _get(st_now.get(tag), "pose")
+                if p_ref is not None and p_cam is not None:
+                    from .camgeom import normalise, triangulate
+
+                    X = triangulate(p_ref.P, p_cam.P, normalise(uv_r[::step_i], p_ref.K), normalise(uv_c[::step_i], p_cam.K))
+                    zr = (X @ p_ref.R.T + p_ref.t)[:, 2]
+                    zc = (X @ p_cam.R.T + p_cam.t)[:, 2]
+                    good = np.isfinite(X).all(1) & (zr > 0.05) & (zc > 0.05) & (np.linalg.norm(X, axis=1) < 20.0)
+                    if good.any():
+                        self.bg_points3d = X[good]
+            else:
+                self.bg_pts.pop(tag, None)
 
     def pump(self, t: float) -> None:
         """New hands from every worker are queued by their capture stamp, paired by time (`Pairer`), and cross-camera associated over time (`TrackPairer`)."""
@@ -996,6 +1059,7 @@ class LiveFeed:
                 self.two_hands.discard(tag)
             obs_list = [Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)) for h in valid]
             self.last[tag] = (obs_list[0].pts, obs_list[0].ok) if obs_list else (None, None)
+            self._last_extra[tag] = [(o.pts, o.ok) for o in obs_list[1:]]
             self._last_boxes[tag] = [
                 (float(np.nanmin(o.pts[:, 0])), float(np.nanmin(o.pts[:, 1])), float(np.nanmax(o.pts[:, 0])), float(np.nanmax(o.pts[:, 1])))
                 for o in obs_list if np.isfinite(o.pts).any()
@@ -1019,13 +1083,18 @@ class LiveFeed:
                 self.pair_status = f"2 hands: paired ({step.source})"
             if step.revised and hasattr(self.cal, "reset"):
                 self.cal.reset()
+            cur_fused = []
             for ft, frame_obs in step.frames:
                 if self.pane is not None:
                     self.pane.feed(ft, frame_obs)
+                    if ft == tr and self.pane.fused is not None:
+                        cur_fused.append(self.pane.fused.copy())
                 else:
                     have = {tag: (o.pts, o.ok) for tag, o in frame_obs.items() if o is not None}
                     if have:
                         self.cal.update(ft, have)
+            # Keep any additional concurrently fused 3D skeletons (beyond the last one stored in pane.fused)
+            self.fused_extra = cur_fused[:-1] if len(cur_fused) > 1 else []
 
     def close(self):
         for wk in self.workers.values():

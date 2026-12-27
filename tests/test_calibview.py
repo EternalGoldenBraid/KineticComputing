@@ -286,6 +286,7 @@ def test_live_feed_background_matches_and_blank_wall_fallback():
     feed.pump(1.0)
     st = feed.bg_state[d[1].tag]
     assert st["ok"] is False and st["fallback"] is True and st["n_inliers"] == 0 and st["reasons"]
+    assert d[1].tag not in feed.bg_pts
 
     # Textured colour frames with slight perspective shift -> ok=True, fallback=False, matches added to calibrator
     rng = np.random.default_rng(99)
@@ -302,5 +303,7 @@ def test_live_feed_background_matches_and_blank_wall_fallback():
     st2 = feed2.bg_state[d[1].tag]
     assert st2["ok"] is True and st2["fallback"] is False and st2["n_inliers"] >= 25
     assert len(cal.cal.bg_frames) > 0
+    assert d[0].tag in feed2.bg_pts and d[1].tag in feed2.bg_pts
+    assert len(feed2.bg_pts[d[0].tag]) >= 25 and len(feed2.bg_pts[d[1].tag]) >= 25
 
 

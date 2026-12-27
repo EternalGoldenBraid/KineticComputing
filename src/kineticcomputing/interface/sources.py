@@ -86,6 +86,7 @@ class CameraWorker:
         from .hand import MediaPipeHand
 
         self.want_thumb, self._thumb = False, None  # the pane's thumbnail (a small copy, on screen only) is made only while it is shown
+        self.want_bg_frame, self._bg_frame = False, None  # full/half-res RGB frame kept in memory only while WP7.26b background calibration runs
         self.cam, self.t0, self.fps, self.mean = cam, t0, 0.0, 0.0  # mean: frame brightness 0..1 (a darkness warning; the frame itself is never kept)
         self._cap = cv2.VideoCapture(cam.index)
         if not self._cap.isOpened():
@@ -106,6 +107,11 @@ class CameraWorker:
             self.mean = float(img[::16, ::16].mean()) / 255.0
             if self.want_thumb:
                 self._thumb = img[::8, ::8, ::-1].copy()
+            if self.want_bg_frame:
+                step = 2 if img.shape[1] > 640 else 1
+                self._bg_frame = img[::step, ::step, ::-1].copy()
+            elif self._bg_frame is not None:
+                self._bg_frame = None
             hfs = self._det.detect_all(img, t)
             if prev is not None:
                 self.fps = 0.9 * self.fps + 0.1 / max(t - prev, 1e-3)
@@ -119,6 +125,9 @@ class CameraWorker:
 
     def latest_frame(self):
         return self._thumb
+
+    def latest_bg_frame(self):
+        return self._bg_frame
 
     def close(self):
         self._stop = True
