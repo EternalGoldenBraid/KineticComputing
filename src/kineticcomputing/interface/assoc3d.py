@@ -812,7 +812,10 @@ class UnifiedStream:
             steps[name] = step
             if self.cal is not None:
                 if step.revised:
-                    if hasattr(self.cal, "revise_track"):
+                    if hasattr(self.cal, "purge_track"):
+                        for tid in range(4):
+                            self.cal.purge_track(f"{name}:{tid}")
+                    elif hasattr(self.cal, "revise_track"):
                         self.cal.revise_track(name)
                     elif hasattr(self.cal, "reset"):
                         self.cal.reset()

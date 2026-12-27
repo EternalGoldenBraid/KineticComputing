@@ -307,3 +307,40 @@ def test_live_feed_background_matches_and_blank_wall_fallback():
     assert len(feed2.bg_pts[d[0].tag]) >= 25 and len(feed2.bg_pts[d[1].tag]) >= 25
 
 
+def test_live_feed_routes_non_hand_pose_graphs_into_online_calibrator():
+    """LiveFeed ingests mp_pose33 and face10 from worker.latest_graphs() through UnifiedStream into OnlineCalibrator.update_track."""
+    from kineticcomputing.interface.graph import FACE10, MP_POSE33
+
+    d = devs(2)
+    cal = cv.CairnCalibrator(d)
+    cal.add(d[0].tag)
+    cal.add(d[1].tag)
+
+    rng = np.random.default_rng(7)
+    pose_pts = rng.uniform(0.2, 0.8, (MP_POSE33.n, 2))
+    face_pts = rng.uniform(0.3, 0.7, (FACE10.n, 2))
+
+    class _GraphWorker:
+        def __init__(self, shift):
+            self.seq, self.shift = 0, shift
+        def latest(self):
+            self.seq += 1
+            return self.seq, self.seq / 30.0, []
+        def latest_graphs(self):
+            return self.seq, self.seq / 30.0, {
+                "mp_pose33": [(pose_pts + self.shift, np.ones(MP_POSE33.n, bool), 0.9)],
+                "face10": [(face_pts + self.shift, np.ones(FACE10.n, bool), 0.95)],
+            }
+        def close(self):
+            pass
+
+    feed = cv.LiveFeed(cal)
+    feed.workers = {d[0].tag: _GraphWorker(0.0), d[1].tag: _GraphWorker(0.02)}
+    feed.pump(1.0)
+    assert "mp_pose33" in cal.cal.skeletons and "face10" in cal.cal.skeletons
+    assert any(fr.get("skel") == "mp_pose33" for fr in cal.cal.frames)
+    assert any(fr.get("skel") == "face10" for fr in cal.cal.frames)
+    assert len(feed._last_extra[d[0].tag]) == 2  # pose + face overlays on thumbnail
+
+
+

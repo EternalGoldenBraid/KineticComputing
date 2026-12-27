@@ -265,6 +265,39 @@ class CairnCalibrator:
     def update(self, t, obs):
         self.cal.update(t, {self.k[tag]: (np.asarray(pts, float) * self.size[tag], ok) for tag, (pts, ok) in obs.items() if tag in self.on})
 
+    def register_skeleton(self, name: str, edges, sigma=None, known=None) -> None:
+        if hasattr(self.cal, "register_skeleton"):
+            self.cal.register_skeleton(name, edges, sigma=sigma, known=known)
+
+    def update_track(self, t: float, track_id, skeleton: str, obs: dict) -> None:
+        """Feed one track's multi-camera normalised observations for `skeleton` into `OnlineCalibrator.update_track`."""
+        mapped = {self.k[tag]: (np.asarray(pts, float) * self.size[tag], ok) for tag, (pts, ok) in obs.items() if tag in self.on}
+        if not mapped:
+            return
+        if hasattr(self.cal, "update_track"):
+            self.cal.update_track(t, track_id, skeleton, mapped)
+        elif skeleton == "hand21":
+            self.cal.update(t, mapped)
+
+    def purge_track(self, track_id) -> int:
+        if hasattr(self.cal, "purge_track"):
+            return int(self.cal.purge_track(track_id))
+        return 0
+
+    def poses_for_push(self) -> dict | None:
+        """Return `{tag: CameraPose}` only when gated for live 3D fusion."""
+        if hasattr(self.cal, "poses_for_push"):
+            raw = self.cal.poses_for_push()
+            self.pose_push_reason = str(getattr(self.cal, "pose_push_reason", "") or "")
+            if not raw:
+                return None
+            names = {i: tag for tag, i in self.k.items()}
+            return {names[i]: p for i, p in raw.items() if i in names}
+        st = self.state()
+        out = {tag: s["pose"] for tag, s in st.items() if s.get("pose") is not None and s.get("verdict") in ("reference", "agree")}
+        self.pose_push_reason = "agree" if len(out) >= 2 else "waiting for agree"
+        return out if len(out) >= 2 else None
+
     def K_of(self, tag):
         return self.cal.K[self.k[tag]]
 
@@ -329,8 +362,18 @@ class CameraSelect:
         self.bg_pts: dict[str, np.ndarray] = {}  # tag -> (M, 2) normalised [0, 1] matched static background keypoints
         self.bg_local_pts: dict[str, np.ndarray] = {}  # tag -> (L, 2) normalised [0, 1] all local detected background keypoints
         self.bg_points3d: np.ndarray | None = None  # (M, 3) triangulated static background points in world coordinates
-        self.fused_extra: list[np.ndarray] = []  # additional concurrently fused 3D skeletons (e.g. second hand) for the 3D scene
+        self.fused_extra: list = []  # additional concurrently fused 3D skeletons: (pts (N, 3), edges) tuples
+        self.graph_modes = (("hand21",), ("hand21", "face10"), ("hand21", "mp_pose33"), ("hand21", "mp_pose33", "face10"))
+        self.graph_idx = 0
         self.refresh_saved()
+
+    @property
+    def graphs(self) -> tuple[str, ...]:
+        return self.graph_modes[self.graph_idx]
+
+    def cycle_graphs(self) -> tuple[str, ...]:
+        self.graph_idx = (self.graph_idx + 1) % len(self.graph_modes)
+        return self.graphs
 
     def set_baseline(self, text: str) -> str:
         """'tag metres [deg]' (the tag or its number on the screen), e.g. '2:IR 0.06' or '2 0.06 0': the known distance between the first camera and that one."""
@@ -574,16 +617,18 @@ def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None,
             for k, (x, y) in enumerate(B):
                 pg.draw.circle(surf, T.BG, (int(x), int(y)), 4)
                 pg.draw.circle(surf, pair_cols[k % len(pair_cols)], (int(x), int(y)), 2)
-    hands = ([] if pts is None or ok is None else [(pts, ok)]) + list(extra_hands)
-    for h_pts, h_ok in hands:
+    hands = ([] if pts is None or ok is None else [(pts, ok, HAND21.edges, conf_colour or T.ACCENT)]) + [
+        (item[0], item[1], item[2] if len(item) > 2 else HAND21.edges, item[3] if len(item) > 3 else (conf_colour or T.ACCENT))
+        for item in extra_hands
+    ]
+    for h_pts, h_ok, h_edges, col in hands:
         if h_pts is None or h_ok is None or len(h_pts) != len(h_ok):
             continue
         P = np.nan_to_num(np.asarray(h_pts, float))
         if mirror:
             P = np.stack([1 - P[:, 0], P[:, 1]], 1)
         P = np.stack([rect.x + P[:, 0] * rect.w, rect.y + P[:, 1] * rect.h], 1)
-        col = conf_colour or T.ACCENT
-        for i, j in HAND21.edges:
+        for i, j in h_edges:
             if h_ok[i] and h_ok[j]:
                 pg.draw.line(surf, col, P[i], P[j], 2)
         for i in np.flatnonzero(h_ok):
@@ -725,7 +770,10 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
     scene = (w * 2 // 3, h)
     FEED_RECTS.clear()
     sk = (pane.fused, HAND21_EDGES()) if pane is not None and pane.fused is not None else None
-    extra_sk = [(pts, HAND21_EDGES()) for pts in getattr(sel, "fused_extra", ())]
+    extra_sk = [
+        item if isinstance(item, tuple) and len(item) == 2 else (item, HAND21_EDGES())
+        for item in getattr(sel, "fused_extra", ())
+    ]
     draw_scene(pg, surf, (0, 0, *scene), sel.orbit, sel.devices, tg, sel.shown, sel.on, font, skeleton=sk, rays=pane.rays if pane is not None else (), bg_points=sel.bg_points3d, extra_skeletons=extra_sk)
     if sel.feed_on and sel.on:  # a thumbnail per toggled camera along the bottom of the scene, landmarks + tracked bg features on it
         th = thumbs() if thumbs else {}
@@ -792,7 +840,8 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
         surf.blit(font.render(sel.message, True, T.CLAY if "not" in sel.message or "cannot" in sel.message else T.SAGE), (x0, h - 50 if sel.proof_on else y + 6))
     if sel.entering is not None:
         surf.blit(font.render("baseline (camera metres [deg]): " + sel.entering + "_", True, T.ACCENT), (x0, h - 50))
-    foot = f"Z sync   T proof   U view   B baseline   1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] saved   Y load   N fresh   S save   Enter use   Esc cancel"
+    glabel = "+".join(g.replace("hand21", "hand").replace("mp_pose33", "pose").replace("face10", "face") for g in sel.graphs)
+    foot = f"Z sync   T proof   U view   B baseline   G {glabel}   1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] saved   Y load   N fresh   S save   Enter use   Esc cancel"
     surf.blit(font.render(foot, True, T.DIM), (12, h - 22))
 
 
@@ -848,6 +897,9 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
                 sel.entering = ""
             elif e.type == pg.KEYDOWN and e.key == pg.K_z:
                 sel.toggle_sync(feed)
+            elif e.type == pg.KEYDOWN and e.key == pg.K_g:
+                gs = sel.cycle_graphs()
+                sel.message = "graphs: " + ", ".join(gs)
             elif e.type == pg.KEYDOWN and e.key == pg.K_k:  # optional and not advertised: the pose graph is enough, there is no checkerboard capture
                 try:
                     run_checkerboard_intrinsics(sel.devices[0])
@@ -882,6 +934,8 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
             for wk in getattr(feed, "workers", {}).values():
                 if hasattr(wk, "want_thumb"):
                     wk.want_thumb = sel.feed_on
+                if hasattr(wk, "graphs"):
+                    wk.graphs = sel.graphs
             if feed.pairer is not None:
                 sel.gap = pair_gap(feed.pairer.skew)
         tg = sel.step(dt)
@@ -905,6 +959,8 @@ class LiveFeed:
         self.syncrun = None  # a SyncRun while Z is active: it is given every hand the workers produce
         self.pairer, self.last, self.two_hands = None, {}, set()  # last: tag -> (pts, ok); two_hands: tags currently seeing >1 hand
         self.track_pairer, self.pair_status = None, ""  # persistent cross-camera TrackPairer + human-readable status for C screen
+        self.unified = None  # UnifiedStream for non-hand pose graphs (mp_pose33, face10) + gated MultiFuser3D
+        self._graph_fused: list = []  # latest fused 3D (pts, edges) tuples for non-hand pose graphs
         self.bg_matcher, self.bg_state, self._bg_last_t = None, {}, -1e9  # WP7.26b static background feature state per non-ref camera
         self.bg_pts: dict[str, np.ndarray] = {}  # tag -> (M, 2) normalised [0, 1] inlier background keypoints for thumbnail display
         self.bg_local_pts: dict[str, np.ndarray] = {}  # tag -> (L, 2) normalised [0, 1] local detected background keypoints
@@ -955,6 +1011,17 @@ class LiveFeed:
         if self.track_pairer is None or self.track_pairer.ref != ref:
             self.track_pairer = TrackPairer(ref=ref, edges=HAND21.edges)
         return self.track_pairer
+
+    def _unified(self, ref: str):
+        from .assoc3d import UnifiedStream
+        from .graph import EDGE_SIGMA, FACE10, MP_POSE33
+
+        if self.unified is None or self.unified.ref != ref:
+            sizes = dict(getattr(self.cal, "size", {}))
+            self.unified = UnifiedStream(ref=ref, cal=self.cal, sizes=sizes)
+            for sk in (MP_POSE33, FACE10):
+                self.unified.register(sk, edge_sigma=EDGE_SIGMA[sk.name])
+        return self.unified
 
     def _rough_cams(self) -> tuple[dict, dict]:
         """Return `(cams, sizes)` for cameras that already have a rough pose (`verdict != 'calibrating'`)."""
@@ -1063,12 +1130,16 @@ class LiveFeed:
                 self.bg_pts.pop(tag, None)
 
     def pump(self, t: float) -> None:
-        """New hands from every worker are queued by their capture stamp, paired by time (`Pairer`), and cross-camera associated over time (`TrackPairer`)."""
+        """New hands and active non-hand pose graphs from every worker are paired and associated across cameras."""
         from .calibpane import Obs
+        from .graph import HAND21, SKELETONS
 
         if not self.workers:
             return
         pr = self._pairer()
+        graph_dets: dict[str, dict[str, list]] = {}
+        graph_t: float | None = None
+        g_cols = {"mp_pose33": T.SAGE, "face10": T.GOLD}
         for tag, wk in self.workers.items():
             seq, tt, hands = wk.latest()
             if seq == self.seq.get(tag):
@@ -1083,15 +1154,49 @@ class LiveFeed:
                 self.two_hands.discard(tag)
             obs_list = [Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)) for h in valid]
             self.last[tag] = (obs_list[0].pts, obs_list[0].ok) if obs_list else (None, None)
-            self._last_extra[tag] = [(o.pts, o.ok) for o in obs_list[1:]]
-            self._last_boxes[tag] = [
+            extra = [(o.pts, o.ok, HAND21.edges, T.ACCENT) for o in obs_list[1:]]
+            boxes = [
                 (float(np.nanmin(o.pts[:, 0])), float(np.nanmin(o.pts[:, 1])), float(np.nanmax(o.pts[:, 0])), float(np.nanmax(o.pts[:, 1])))
                 for o in obs_list if np.isfinite(o.pts).any()
             ]
+            # Optional non-hand pose graphs (mp_pose33, face10) from CameraWorker.latest_graphs()
+            lg_fn = getattr(wk, "latest_graphs", None)
+            if lg_fn is not None:
+                _, gt, gmap = lg_fn()
+                if gmap:
+                    graph_t = gt if graph_t is None else max(graph_t, gt)
+                    for gname, gitems in gmap.items():
+                        sk = SKELETONS.get(gname)
+                        if sk is None or not gitems:
+                            continue
+                        col = g_cols.get(gname, T.SAGE)
+                        for gpts, gok, gscore in gitems:
+                            extra.append((gpts, gok, sk.edges, col))
+                            if np.isfinite(gpts).any():
+                                boxes.append((float(np.nanmin(gpts[:, 0])), float(np.nanmin(gpts[:, 1])), float(np.nanmax(gpts[:, 0])), float(np.nanmax(gpts[:, 1]))))
+                            graph_dets.setdefault(gname, {}).setdefault(tag, []).append((gpts, gok, (gpts, gok)))
+            self._last_extra[tag] = extra
+            self._last_boxes[tag] = boxes
             pr.push(tag, tt, obs_list)
         self._step_background(t, pr.ref)
 
+        if graph_dets:
+            us = self._unified(pr.ref)
+            ustep = us.update(graph_t if graph_t is not None else t, graph_dets, sizes=getattr(self.cal, "size", None))
+            gf = []
+            for gname, tmap in ustep.tracks.items():
+                sk = SKELETONS.get(gname)
+                if sk is None:
+                    continue
+                for post in tmap.values():
+                    if post is not None and np.isfinite(post.mean).any():
+                        gf.append((post.mean.copy(), sk.edges))
+            self._graph_fused = gf
+        else:
+            self._graph_fused = []
+
         tp = self._track_pairer(pr.ref)
+        hand_extra = []
         for tr, got in pr.pairs(float(self.to_ref(pr.ref, time.perf_counter() - self.t0)) if self.to_ref else time.perf_counter() - self.t0):
             dets = {tag: [(o.pts, o.ok, o) for o in (lst or [])] for tag, lst in got.items()}
             cams, sizes = self._rough_cams()
@@ -1112,13 +1217,13 @@ class LiveFeed:
                 if self.pane is not None:
                     self.pane.feed(ft, frame_obs)
                     if ft == tr and self.pane.fused is not None:
-                        cur_fused.append(self.pane.fused.copy())
+                        cur_fused.append((self.pane.fused.copy(), HAND21.edges))
                 else:
                     have = {tag: (o.pts, o.ok) for tag, o in frame_obs.items() if o is not None}
                     if have:
                         self.cal.update(ft, have)
-            # Keep any additional concurrently fused 3D skeletons (beyond the last one stored in pane.fused)
-            self.fused_extra = cur_fused[:-1] if len(cur_fused) > 1 else []
+            hand_extra = cur_fused[:-1] if len(cur_fused) > 1 else []
+        self.fused_extra = hand_extra + self._graph_fused
 
     def close(self):
         for wk in self.workers.values():

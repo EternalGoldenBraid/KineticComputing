@@ -87,6 +87,9 @@ class CameraWorker:
 
         self.want_thumb, self._thumb = False, None  # the pane's thumbnail (a small copy, on screen only) is made only while it is shown
         self.want_bg_frame, self._bg_frame = False, None  # full/half-res RGB frame kept in memory only while WP7.26b background calibration runs
+        self.graphs: tuple[str, ...] = ("hand21",)  # active pose-graph detectors: subset of ("hand21", "mp_pose33", "face10")
+        self._pose_det, self._face_det, self._mp = None, None, None
+        self._last_graphs: tuple[int, float, dict] = (0, 0.0, {})
         self.cam, self.t0, self.fps, self.mean = cam, t0, 0.0, 0.0  # mean: frame brightness 0..1 (a darkness warning; the frame itself is never kept)
         self._cap = cv2.VideoCapture(cam.index)
         if not self._cap.isOpened():
@@ -115,16 +118,75 @@ class CameraWorker:
                 self._bg_frame = img[::step, ::step, ::-1].copy()
             elif self._bg_frame is not None:
                 self._bg_frame = None
-            hfs = self._det.detect_all(img, t)
+            hfs = self._det.detect_all(img, t) if "hand21" in self.graphs else []
+            gmap: dict[str, list] = {}
+            if "mp_pose33" in self.graphs:
+                gmap["mp_pose33"] = self._detect_pose(img, t)
+            if "face10" in self.graphs:
+                gmap["face10"] = self._detect_face(img, t)
             if prev is not None:
                 self.fps = 0.9 * self.fps + 0.1 / max(t - prev, 1e-3)
             prev = t
             with self._lock:
-                self._last = (self._last[0] + 1, t, hfs)
+                seq = self._last[0] + 1
+                self._last = (seq, t, hfs)
+                self._last_graphs = (seq, t, gmap)
+
+    def _detect_pose(self, img, t: float) -> list[tuple[np.ndarray, np.ndarray, float]]:
+        """Lazy MediaPipe PoseLandmarker -> list of `(pts_norm (33, 2), ok (33,), score)`."""
+        import cv2
+        from pathlib import Path
+
+        if self._pose_det is False:
+            return []
+        if self._pose_det is None:
+            model = Path("data/models/pose_landmarker_lite.task")
+            if not model.exists():
+                self._pose_det = False
+                return []
+            import mediapipe as mp
+            from mediapipe.tasks.python import BaseOptions, vision
+
+            self._mp = mp
+            self._pose_det = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=str(model)), running_mode=vision.RunningMode.VIDEO, num_poses=2))
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        res = self._pose_det.detect_for_video(self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb), int(t * 1000))
+        out = []
+        for lm in (res.pose_landmarks or ()):
+            pts = np.array([[p.x, p.y] for p in lm], float)
+            vis = np.array([float(getattr(p, "visibility", 1.0)) for p in lm], float)
+            out.append((pts, vis >= 0.4, float(np.mean(vis))))
+        return out
+
+    def _detect_face(self, img, t: float) -> list[tuple[np.ndarray, np.ndarray, float]]:
+        """Lazy MediaPipe FaceLandmarker -> list of `(pts_norm (10, 2), ok (10,), score)` in FACE10 order."""
+        from pathlib import Path
+        from .face import KEYPOINTS, MODEL as FACE_MODEL, MediaPipeFace
+        from .graph import FACE10
+
+        if self._face_det is False:
+            return []
+        if self._face_det is None:
+            if not Path(FACE_MODEL).exists():
+                self._face_det = False
+                return []
+            self._face_det = MediaPipeFace(FACE_MODEL)
+        fr = self._face_det.detect(img, t)
+        if fr.lm is None:
+            return []
+        idx = [KEYPOINTS[name] for name in FACE10.names]
+        pts = np.asarray(fr.lm[idx, :2], float)
+        return [(pts, np.ones(len(idx), bool), 1.0)]
 
     def latest(self):
         with self._lock:
             return self._last
+
+    def latest_graphs(self):
+        """Return `(seq, t, {skeleton_name: [(pts_norm, ok, score), ...]})` for non-hand pose graphs."""
+        with self._lock:
+            return self._last_graphs
 
     def latest_frame(self):
         return self._thumb
