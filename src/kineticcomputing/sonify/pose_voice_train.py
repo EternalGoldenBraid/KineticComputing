@@ -195,7 +195,8 @@ def predict_clip_pose_to_audio(
     """Predict full clip log-mel from standardized pose using overlapping windows."""
     model.eval()
     T = len(pose_z)
-    out = np.zeros((T, N_MELS), dtype=np.float64)
+    mel_dim = model.cfg.mel_dim
+    out = np.zeros((T, mel_dim), dtype=np.float64)
     wt = np.zeros((T, 1), dtype=np.float64)
 
     stride = max(1, win_len // 2)
@@ -208,7 +209,7 @@ def predict_clip_pose_to_audio(
         seg = pose_z[s0:s1]
         L = len(seg)
         p_t = torch.from_numpy(seg).unsqueeze(0).to(device)
-        m_t = torch.zeros((1, L, N_MELS), dtype=torch.float32, device=device)
+        m_t = torch.zeros((1, L, mel_dim), dtype=torch.float32, device=device)
         p_mask = torch.zeros((1, L), dtype=torch.bool, device=device)
         m_mask = torch.ones((1, L), dtype=torch.bool, device=device)
         _, pred_m = model(p_t, m_t, p_mask, m_mask)
