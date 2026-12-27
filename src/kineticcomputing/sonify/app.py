@@ -15,6 +15,11 @@ import numpy as np
 
 from kineticcomputing.interface import theme as T
 from kineticcomputing.interface.graph import MP_POSE33, SKELETONS, Skeleton
+from kineticcomputing.sonify.diffusion import (
+    GraphDiffuser,
+    kinematic_injection,
+    map_energy_to_voices,
+)
 from kineticcomputing.sonify.kinematics import (
     GRAPH_NAMES,
     GRAPH_VOICE_PRESETS,
@@ -397,6 +402,8 @@ class SonifyController:
         spectral_preset: str = "mid",
         timbre: str = "sine",
         modal_basis: ModalBasis | None = None,
+        diffusivity: float = 0.4,
+        diffusion_beta: float = 1.5,
         muted: bool = False,
         paused: bool = False,
     ):
@@ -413,6 +420,14 @@ class SonifyController:
             if bank is not None
             else VoiceBank(n, timbre=timbre, modal_basis=self.modal_basis)
         )
+        self.diffuser = GraphDiffuser(
+            n_nodes=n,
+            edges=self.skeleton.edges,
+            diffusivity=diffusivity,
+            gravity_beta=diffusion_beta,
+            gravity_dir=self.pitch_cfg.gravity_dir,
+        )
+        self._last_diff_t: float | None = None
         presets = GRAPH_VOICE_PRESETS[graph]
         if voice_preset is None:
             voice_preset = next(iter(presets))
@@ -447,6 +462,16 @@ class SonifyController:
             timbre=self.bank.timbre,
             modal_basis=self.modal_basis,
         )
+        self.diffuser = GraphDiffuser(
+            n_nodes=n,
+            edges=self.skeleton.edges,
+            diffusivity=self.diffuser.diffusivity,
+            gravity_beta=self.diffuser.gravity_beta,
+            decay=self.diffuser.decay,
+            gravity_dir=self.pitch_cfg.gravity_dir,
+            paused=self.diffuser.paused,
+        )
+        self._last_diff_t = None
         self.voice_preset = next(iter(GRAPH_VOICE_PRESETS[graph]))
         self._last_state = None
         self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
@@ -465,7 +490,14 @@ class SonifyController:
 
     def _apply_state(self, state: KinematicState) -> tuple[KinematicState, np.ndarray, np.ndarray]:
         active = self.active_nodes()
-        freqs, gains = map_kinematics_to_voices(state, self.pitch_cfg, active_nodes=active)
+        dt = 0.0 if self._last_diff_t is None else max(0.0, state.t - self._last_diff_t)
+        self._last_diff_t = state.t
+        if self.diffuser.diffusivity > 0.0:
+            u = kinematic_injection(state, self.pitch_cfg)
+            e = self.diffuser.step(dt, state.x, state.ok, u)
+            freqs, gains = map_energy_to_voices(e, state.ok, self.pitch_cfg, active_nodes=active)
+        else:
+            freqs, gains = map_kinematics_to_voices(state, self.pitch_cfg, active_nodes=active)
         out_gains = np.zeros_like(gains) if self.muted else gains
         self.bank.set_targets(freqs, out_gains)
         self._last_state = state
@@ -529,6 +561,17 @@ class SonifyController:
         self.pitch_cfg = replace(self.pitch_cfg, gravity_bias=new_bias)
         return new_bias
 
+    def step_diffusivity(self, delta: float) -> float:
+        new_d = round(float(np.clip(self.diffuser.diffusivity + float(delta), 0.0, 2.5)), 2)
+        self.diffuser.diffusivity = new_d
+        if new_d == 0.0:
+            self.diffuser.reset()
+        return new_d
+
+    def toggle_diffusion_pause(self) -> bool:
+        self.diffuser.paused = not self.diffuser.paused
+        return self.diffuser.paused
+
     def toggle_mute(self) -> bool:
         self.muted = not self.muted
         if self.muted:
@@ -566,6 +609,12 @@ class SonifyController:
             return True
         if key == pg.K_d:
             self.step_gravity_bias(0.1 if (unicode == "D" or shift) else -0.1)
+            return True
+        if key == pg.K_l:
+            self.step_diffusivity(0.1 if (unicode == "L" or shift) else -0.1)
+            return True
+        if key == pg.K_p:
+            self.toggle_diffusion_pause()
             return True
         if key == pg.K_SPACE:
             self.toggle_mute()
@@ -857,7 +906,8 @@ class SonifyViewer:
         y = rect.top + 14
 
         # Title
-        title = self.font_title.render("Kinetic Sonify — Phase 1", True, T.TEXT)
+        phase_lbl = "Phase 2" if controller.diffuser.diffusivity > 0.0 else "Phase 1"
+        title = self.font_title.render(f"Kinetic Sonify — {phase_lbl}", True, T.TEXT)
         surf.blit(title, (x0, y))
         y += 28
 
@@ -880,11 +930,21 @@ class SonifyViewer:
         band_lbl = f"{cfg.f_min:.0f}-{cfg.f_max:.0f} Hz"
         mode_short = "cont" if cfg.mode == "continuous" else ("harm" if cfg.mode == "harmonic" else f"{cfg.edo_steps}-EDO")
         graph_short = "pose33" if controller.graph == "mp_pose33" else controller.graph
+        diff = controller.diffuser
+        if diff.diffusivity <= 0.0:
+            diff_lbl = "off (Ph1)"
+            diff_col = T.DIM
+        elif diff.paused:
+            diff_lbl = f"D={diff.diffusivity:.1f} PAUSED"
+            diff_col = T.ACCENT
+        else:
+            diff_lbl = f"D={diff.diffusivity:.1f} · rev {controller.bank.reverb_decay:.2f}"
+            diff_col = T.GOLD
         cards = (
             ("TIMBRE / MODE", f"{controller.bank.timbre} · {mode_short}", T.ACCENT, cfg.quant_strength),
             ("BAND / GRAVITY", f"{controller.spectral_preset} · grav {cfg.gravity_bias:.1f}", T.MIST, cfg.gravity_bias),
             ("GRAPH / VOICES", f"{graph_short} · {controller.voice_preset}", T.SAGE, None),
-            ("REVERB", f"decay {controller.bank.reverb_decay:.2f}", T.GOLD, controller.bank.reverb_decay / 0.9),
+            ("DIFFUSION / REV", diff_lbl, diff_col, diff.diffusivity / 2.5),
         )
         cw = (w - 10) // 2
         ch = 42
@@ -946,8 +1006,8 @@ class SonifyViewer:
         # Footer with key bindings
         fy = rect.bottom - 38
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "T timbre · G graph · M mode · [/] EDO · Q/q · B band"
-        f2 = "D/d grav · V vox · R/r rev · C cam · A aud · I · F · Spc"
+        f1 = "T timb · G grp · M mode · [/] · Q/q · B · D/d grav"
+        f2 = "L/l diff · P play · V vox · R/r · C · A · I · F · Spc"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
         surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
 
@@ -983,6 +1043,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--graph", choices=GRAPH_NAMES, default="mp_pose33", help="pose graph topology (default: mp_pose33)")
     p.add_argument("--timbre", choices=TIMBRE_MODES, default="sine", help="synthesizer timbre/basis (default: sine)")
     p.add_argument("--gravity-bias", type=float, default=0.6, help="directional gravity bias in [0, 1] (0 = isotropic, default: 0.6)")
+    p.add_argument("--diffusivity", type=float, default=0.4, help="graph Laplacian diffusivity D (0 = Phase 1 independent voices, default: 0.4)")
+    p.add_argument("--diffusion-beta", type=float, default=1.5, help="gravity drift bias beta on graph edges (default: 1.5)")
     p.add_argument("--ir", type=str, default=None, help="optional WAV impulse response to extract modal basis from")
     p.add_argument("--audio-device", type=int, default=None, help="sounddevice output device index (see --list-devices)")
     p.add_argument("--list-devices", action="store_true", help="list available RGB cameras and audio output devices and exit")
@@ -1030,7 +1092,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     modal_basis = load_ir_wav(args.ir) if args.ir else default_cello_basis()
     source = _open_source(synthetic=use_synthetic, camera=args.camera, graph=args.graph)
     pitch_cfg = PitchConfig(gravity_bias=float(np.clip(args.gravity_bias, 0.0, 1.0)))
-    controller = SonifyController(pitch_cfg=pitch_cfg, graph=args.graph, timbre=args.timbre, modal_basis=modal_basis)
+    controller = SonifyController(
+        pitch_cfg=pitch_cfg,
+        graph=args.graph,
+        timbre=args.timbre,
+        modal_basis=modal_basis,
+        diffusivity=max(0.0, float(args.diffusivity)),
+        diffusion_beta=float(args.diffusion_beta),
+    )
 
     engine: AudioEngine | None = None
     audio_ok = False

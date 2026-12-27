@@ -130,6 +130,15 @@ def test_sonify_controller_keyboard_bindings():
     assert ctrl.bank.reverb_decay == round(min(0.9, decay0 + 0.05), 2)
     assert ctrl.handle_key(pg.K_r, "r", 0) is True
     assert ctrl.bank.reverb_decay == round(decay0, 2)
+    diff0 = ctrl.diffuser.diffusivity
+    assert ctrl.handle_key(pg.K_l, "L", pg.KMOD_SHIFT) is True
+    assert ctrl.diffuser.diffusivity == round(diff0 + 0.1, 2)
+    assert ctrl.handle_key(pg.K_l, "l", 0) is True
+    assert ctrl.diffuser.diffusivity == round(diff0, 2)
+    assert ctrl.handle_key(pg.K_p, "p", 0) is True
+    assert ctrl.diffuser.paused is True
+    assert ctrl.handle_key(pg.K_p, "p", 0) is True
+    assert ctrl.diffuser.paused is False
     assert ctrl.handle_key(pg.K_SPACE, " ", 0) is True
     assert ctrl.muted is True
     assert ctrl.handle_key(pg.K_x, "x", 0) is False

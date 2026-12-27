@@ -61,19 +61,18 @@ To keep the prototype unconditionally stable across any user-chosen $D$ and $\De
 - Either **sub-step** explicit updates using $n_{\text{sub}} = \lceil \Delta t / \Delta t_{\text{safe}} \rceil$, or
 - Use a single **implicit Euler step** $(I + \Delta t (D L_g + \lambda I))\, e_{k+1} = e_k + \Delta t\, u_k$ — for $N \le 33$ nodes, solving a $33 \times 33$ linear system takes $< 0.05\,\text{ms}$ in NumPy and is unconditionally stable for any $D \ge 0$ and any $\Delta t > 0$.
 
-## 5. Smallest first step (to implement & audition)
+## 5. Smallest first step *(implemented — `src/kineticcomputing/sonify/diffusion.py`)*
 
 1. **Pure diffusion module (`src/kineticcomputing/sonify/diffusion.py`):**
-   - Builds $L_g(t)$ for any `Skeleton` (`mp_pose33`, `hand21`, `face10`) given `(X, ok, edges)` and gravity $\hat{\mathbf{g}} = (0, -1, 0)$.
-   - Steps $e(t)$ via unconditional implicit Euler (33×33 max) with runtime parameters:
-     - `D` (diffusivity, `0.0` = Phase 1 independent nodes, higher = wider graph coupling),
-     - `beta` (gravity bias, `-` upward / `0` isotropic / `+` downward),
-     - `decay` ($\lambda$, dissipation rate).
-2. **Coupling to Phase 1 voices & visuals:**
-   - Start with the simplest coupling: inject $u_i(t) = \text{accel excitation}_i(t)$ (or optional single source $s(t)$), let $e_i(t)$ drive node gain / spectral excitation, and render $e_i(t)$ directly on the pose graph so we can **see and hear** waves travelling along the skeleton and settling into stationary modes.
-3. **Audition & iterate:**
-   - Test on `mp_pose33`, `hand21`, and `face10` with `cello-modal` and `sine`, live and synthetic.
-   - Once we hear how base gravity-aware diffusion behaves, layer in the opposing-gravity spectral-lift / $D$-modulation experiment.
+   - Builds the mass-conserving directed gravity-biased transport Laplacian $L_g(t)$ for any `Skeleton` (`mp_pose33`, `hand21`, `face10`) given `(X, ok, edges)` and gravity $\hat{\mathbf{g}} = (0, -1, 0)$.
+   - Steps $e(t)$ via unconditionally stable implicit Euler (M-matrix guarantee: $e \ge 0$, exact mass conservation when $\lambda = 0$) with runtime parameters:
+     - `D` (`diffusivity`, default `0.4`, live `L`/`l`, CLI `--diffusivity`; `0.0` = Phase 1 independent nodes),
+     - `paused` (live `P` play/pause so you can freeze or resume the energy cascade),
+     - `beta` (`gravity_beta`, default `1.5`, CLI `--diffusion-beta`, `+` flows downward along gravity),
+     - `decay` ($\lambda = 0.45$, dissipation rate).
+2. **Coupling to voices & visuals (`app.py`):**
+   - Lifting against gravity injects energy proportionally at moving nodes (`kinematic_injection`); holding still overhead (`u = 0`) lets the continuous diffusion PDE flow energy down the skeleton (wrists → elbows → shoulders → hips → legs), lowering wrist pitch while lighting up and voicing lower joints in stillness.
+   - `map_energy_to_voices` maps $e_i(t)$ directly to per-node voice frequency and gain, rendered live on the pose graph and spectrogram.
 
 ## Open questions
 
