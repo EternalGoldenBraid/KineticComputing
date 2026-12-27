@@ -41,8 +41,12 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 - **Diffusion ODE:**
   $$\frac{de}{dt} = -D\, L_g e - \lambda e + u_s(t)$$
   where $D > 0$ is diffusivity, $\lambda > 0$ is decay/damping so energy settles to zero when motion stops, and $u_s(t)$ injects energy at the source node $s(t)$ driven by motion/acceleration (so stillness naturally decays to silence rather than droning).
+- **Continuous voice-density / cohesion spectrum (0–1 control):** applying graph diffusion to the per-node state itself (e.g. heat kernel $e^{-\tau L_g}$) turns voice density into a continuous parameter rather than a hardcoded node subset:
+  - **Fully diffused ($\tau \to \infty$):** all nodes converge to the (gravity-weighted) mean state across the graph — effectively one collective voice tracking the mean state's acceleration.
+  - **Undiffused ($\tau = 0$):** raw, unmixed per-node voices.
+  - **In between:** neighbouring joints blend along the graph; the harmonious sweet spot likely sits somewhere in the middle (or depends on the movement).
 - **Coupling $e_i(t)$ to node playback (open to experiment):**
-  - Candidate starting points: $e_i(t)$ controls **node gain / loudness** (so sound cascades down the body from the highest node), voice gating/envelope, harmonic richness, or reverb/stereo spread.
+  - Candidate starting points: $e_i(t)$ controls **node gain / loudness** (so sound cascades down the body from the source), voice gating/envelope, or state blending via the diffusion spectrum above.
 
 ## 3. Standalone app boundary & multi-camera path
 
@@ -69,7 +73,8 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 
 ## Open questions
 
-1. **Voice density:** One oscillator per node on all 33 `mp_pose33` nodes, or start with a cleaner subset (e.g. 12–15 major joints: head, shoulders, elbows, wrists, hips, knees, ankles) so the mix stays musical and readable?
-2. **Pitch space:** Continuous frequency mapping (e.g. 110–880 Hz), or soft-quantised to a harmonic series / scale?
-3. **Energy-to-sound coupling:** Start with $e_i(t)$ driving **amplitude (gain)** of each node's voice, or also modulating filter/timbre?
-4. **Where to live:** A standalone module under this repo (e.g. `src/kineticcomputing/sonify/`) or an independent repo/directory?
+1. **Pitch space:** Continuous frequency mapping (e.g. 110–880 Hz), or soft-quantised to a harmonic series / scale?
+2. **Energy-to-sound coupling (Phase 2):** Start with $e_i(t)$ driving **amplitude (gain)** of each node's voice, or diffusing the kinematic state itself along the 0–1 cohesion spectrum?
+3. **Where to live:** A standalone module under this repo (e.g. `src/kineticcomputing/sonify/`) or an independent repo/directory?
+
+*(Resolved: **stillness = silence**, transitions excite sound; **voice selection** is a runtime variable — default to major joints in Phase 1, and in Phase 2 expose diffusion time $\tau$ as a continuous 0–1 density/cohesion control from diffused mean state to raw per-node voices.)*
