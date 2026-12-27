@@ -469,6 +469,13 @@ class CameraSelect:
     def chosen(self) -> list[int]:
         return [d.index for d in self.devices if d.tag in self.on]
 
+    def why(self, label, tg) -> list[str]:
+        """The calibrator's reasons for the device whose row label starts with its tag."""
+        tag = label.split()[0]
+        s = tg[tag][2] if tag in self.on and tag in tg else None
+        r = _get(s, "reasons") if s is not None else None
+        return [str(x) for x in (r or [])]
+
     def rows(self, tg=None) -> list[tuple[str, str, tuple, str]]:
         """(label, verdict, colour, detail) per device for the side panel."""
         tg = tg or self.targets()
@@ -643,6 +650,13 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
         surf.blit(font.render(f"{k + 1} [{'x' if verdict != 'off' else ' '}] {label}", True, T.TEXT if verdict != "off" else T.DIM), (x0, y))
         surf.blit(font.render(f"   {verdict}  {detail}", True, col), (x0, y + 16))
         y += 40
+        why = sel.why(label, tg) if verdict in ("calibrating", "disagree") else []
+        for line in why[:2]:  # what the calibrator is waiting for, one line each, cut to the panel
+            txt = "   - " + line
+            while font.size(txt)[0] > w - x0 - 8 and len(txt) > 8:
+                txt = txt[:-2]
+            surf.blit(font.render(txt + ("…" if len(txt) < len(line) + 5 else ""), True, T.DIM), (x0, y - 8))
+            y += 14
     surf.blit(font.render(f"timing: {sel.delays.text()}   paired gap " + ("-" if not sel.gap[1] else f"{sel.gap[0]:.0f} ms (n={sel.gap[1]})"), True, T.TEXT if sel.delays.active() else T.CLAY), (x0, y))
     y += 22
     drift = sel.drift()

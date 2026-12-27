@@ -316,6 +316,10 @@ def test_h_c_screen_flow_with_the_pose_graph_only(ui, tmp_path):
         yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
         yield 3
         ui.press("1"); ui.press("2"); yield 5  # RGB and IR (the third synthetic camera sits 0.6 m off and turned 20 deg and converges slowly)
+        yield 20
+        sel = ui.select
+        seen["why"] = [sel.why(r[0], sel.targets()) for r in sel.rows(sel.targets()) if r[1] == "calibrating"]
+        ui.shot("flow_calibrating")
         ui.press("z")
         yield from ui.until(lambda: ui.select.delays.active(), 200, "the sync to finish")
         seen["delays"] = ui.select.delays.text()
@@ -339,4 +343,5 @@ def test_h_c_screen_flow_with_the_pose_graph_only(ui, tmp_path):
         uidriver.GeoWorker.LAG = {}
     assert any(n.endswith(".sync") for n in seen["saved"]) and any(n.endswith(".json") for n in seen["saved"]), seen
     assert "ms" in seen["delays"] and set(seen["verdicts"].values()) <= {"agree", "reference"}
+    assert seen["why"] and all(seen["why"]), seen["why"]  # while calibrating the screen has the calibrator's reasons
     assert seen["loaded"].startswith("loaded") and seen["loaded_delays"] == seen["delays"], seen
