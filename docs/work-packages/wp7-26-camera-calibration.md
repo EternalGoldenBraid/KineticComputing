@@ -59,29 +59,37 @@ Use established off-the-shelf routines as the baseline; keep our own code only w
 
 *Verification notes:* PyPI JSON API verified on 2026-12-27 for licences, Python 3.12 Linux wheels, and dependencies (`opencv-python` 5.1.0.95, `scipy` 1.18.1, `pycolmap` 4.2.1, `gtsam` 4.3.0, `pyceres` 2.6, `aniposelib` 0.8.0, `freemocap` 1.8.2, `pose2sim` 0.10.51, `syncstart` 1.1.1). *Not verified from primary source:* exact `aniposelib.cameras` regulariser names, whether `pyceres`/`pycolmap` Python bindings expose covariance, and exact paper venues for prior board-free pose calibration work (Puwein et al. ACCV 2014; Takahashi et al. CVPRW 2018; Karashchuk et al. *Anipose* Cell Reports 2021).
 
-## WP7.26b: Static background features in BA (proposal — do not build before first real run)
+## WP7.26b: Static background features in BA (next — run first real test first if time allows)
 
-Run the first real two-camera test pose-graph only. If the reprojection plot and bone-length CV show weak conditioning, add static room features as additive factors in the same bundle adjustment.
+**Why this removes multi-hand calibration ambiguity:** Static background features recover camera extrinsics `(R, t)` (up to scale) purely from the rigid room, independent of hand or person identity. Once those extrinsics exist, `assoc3d` resolves any multi-instance target (two hands, full body, face) geometrically via epipolar/reprojection error and edge-length consistency — so calibration does **not** need to ignore two-hand frames.
 
-- **Extractor & matcher:** OpenCV `SIFT` (or `ORB` for lower CPU) on grayscale frames — gradient descriptors tolerate webcam colour-profile and noise differences. Mask out detected hand/person boxes. Match per RGB camera pair with Lowe ratio test (0.75) + mutual check + `cv2.findEssentialMat` RANSAC. Skip RGB↔IR pairs. All frames, descriptors, and matches stay in memory only (nothing written to disk).
-- **How factors enter `calibrate_online` BA:** Each matched static background point `k` adds one shared 3D point `X_bg[k]` (rigid across frames, zero clock-skew sensitivity) and standard 2D pixel reprojection residuals `proj(K_c (R_c X_bg[k] + t_c)) - y_ck` into the existing sparse `scipy.optimize.least_squares` problem (`soft_l1` loss), alongside the moving-hand 3D points and shared bone lengths. Run extraction on a few static frames at calibration start, not at 30 Hz.
-- **Synthetic test:** Project rigid room corners + a nearly planar moving hand into 2–3 cameras with perturbed initial `K` (e.g. 50° guess for a 60° camera); assert that adding static background factors reduces pose error and `focal_sd_px` relative to pose-graph-only.
-- **Risks & deferrals:** Fails on blank walls or >45° viewpoint gaps; adds a one-shot matching step per pair. Deferred: 3D Gaussian splatting (heavy, lighting drift), wall QR/ArUco markers, and camera colour-profile calibration.
+- **Extractor & matcher:** OpenCV `SIFT` (or `ORB` for lower CPU) on grayscale frames — gradient descriptors tolerate webcam colour-profile and noise differences. Mask out detected hand/person boxes. Match per RGB camera pair with Lowe ratio test (0.75) + mutual check + `cv2.findEssentialMat` RANSAC. All frames, descriptors, and matches stay in memory only (nothing written to disk).
+- **How factors enter `calibrate_online` BA:** Each matched static background point `k` adds one shared 3D point `X_bg[k]` (rigid across frames, zero clock-skew sensitivity) and standard 2D pixel reprojection residuals `proj(K_c (R_c X_bg[k] + t_c)) - y_ck` into the existing sparse `scipy.optimize.least_squares` problem (`soft_l1` loss), alongside moving pose-graph 3D points and shared rigid edge lengths. Run extraction on a few static frames at calibration start, not at 30 Hz.
+- **Bootstrap mode without background features (design):** When background features are unavailable or disabled, calibration bootstraps from single-instance frames only until rough extrinsics exist (`verdict != "calibrating"`). Once rough extrinsics exist, `LiveFeed` switches on `assoc3d.pair_cost` so two-hand / multi-instance frames also refine the BA — replacing the blunt 2-hand skip with an **ambiguity guard** that skips a multi-instance frame only when the best assignment exceeds `max_reproj_px` or is too close to the second-best pairing (`cost_2nd - cost_1st < margin_px`).
+- **Accepted targets and edge-set selection:** Calibration and `assoc3d` are pose-graph agnostic over any `Skeleton(n, edges)` from `graph.py`:
+  - **Hands (`HAND21`, 21 nodes):** all 20 finger/palm edges are rigid (`edge_sigma ≈ 0.15–0.25`).
+  - **Full body (`MP_POSE33`, 33 nodes):** limb, shoulder, and pelvis segments are rigid (`edge_sigma ≈ 0.20`); deformable torso/spine and head-to-shoulder edges use wide variance or are excluded.
+  - **Face (`N_FACE`):** rigid cranial / inter-ocular / nose-bridge edges are rigid; mouth, jaw, and brow edges are excluded (`edge_sigma = inf`) so expression does not bias calibration.
+- **Synthetic test:** Project rigid room corners + a nearly planar moving hand (and two-hand frames) into 2–3 cameras with perturbed initial `K` (e.g. 50° guess for a 60° camera); assert that adding static background factors reduces pose error and `focal_sd_px` relative to pose-graph-only and lets two-hand frames refine calibration immediately.
+- **Caveats & deferrals:**
+  - *Textured background needed:* SIFT/ORB fails on blank walls, curtains, or uniform lighting; falls back cleanly to single-instance bootstrap.
+  - *Wide baseline (>45–60°):* classical gradient descriptors degrade under strong foreshortening (would need a learned matcher later if wide room layouts fail).
+  - *RGB↔IR pairs:* skip classical feature matching across spectra; rely on pose-graph bootstrap.
+  - *No metric scale:* static room features still recover extrinsics only up to global scale; metric scale requires a known baseline (`B`) or known target dimension.
+  - *Deferred:* 3D Gaussian splatting (heavy, lighting drift), wall QR/ArUco markers, and camera colour-profile calibration.
 
-## WP7.26c: Calibrated multi-instance pose-graph association (proposal — after single-hand baseline)
+## WP7.26c: Calibrated multi-instance pose-graph association (implemented, synthetic only)
 
-During calibration (`C` screen), a cheap single-instance guard skips any frame where a camera sees more than one hand (`"2 hands, frame skipped"`), while still passing all hands to clap sync (`Z`). Uncalibrated descriptor matching is skipped because the guard covers calibration.
+Live 3D fusion is **pose-graph agnostic** (`src/kineticcomputing/interface/assoc3d.py`, `3b55830`) — working identically for one or two hands, full body (`MP_POSE33`), face, or any `Skeleton(n, edges)` from `graph.py`, rather than picking one hand independently per camera. (During uncalibrated bootstrap before rough extrinsics exist, `calibview.py` currently uses a temporary single-hand guard until WP7.26b / bootstrap mode lands.)
 
-Once cameras are calibrated, live 3D fusion should be **pose-graph agnostic** — working identically for one or two hands, full body (`MP_POSE33`), face, or any `Skeleton(n, edges)` from `graph.py`, rather than picking one hand independently per camera:
-
-- **Edge length generalizes bone length:** Every rigid anatomical edge `e = (u, v) ∈ E` (finger bones, limb segments, cranial face edges) has a shared length `L_e`. Non-rigid edges (mouth opening, torso flex) carry a larger length variance `σ_e` (or are excluded from the rigid edge set), so one edge-length factor covers hands, bodies, and faces uniformly.
-- **Graph-agnostic `M × M` cross-camera association:** Given `M` detected instances of a graph in each camera (e.g. `M = 2` for two hands or two people), solve the small linear assignment (`scipy.optimize.linear_sum_assignment`; 2-way check for `M = 2`) using a graph-agnostic pairwise cost:
-  1. Mean epipolar / triangulated reprojection error across shared visible nodes.
-  2. Edge-length consistency over the graph's rigid edges `E` (weighted by `σ_e`).
-  3. 3D distance to each active track's predicted `Fuser3D` state.
+- **Edge length generalizes bone length:** Every rigid anatomical edge `e = (u, v) ∈ E` (finger bones, limb segments, cranial face edges) has a shared length `L_e`. Non-rigid edges (mouth opening, torso flex) carry a larger length variance `σ_e` (or `inf` to exclude), so one edge-length factor covers hands, bodies, and faces uniformly.
+- **Graph-agnostic `M × M` cross-camera association (`assoc3d.pair_cost` + `MultiFuser3D`):** Given `M` detected instances of a graph in each camera, solves `scipy.optimize.linear_sum_assignment` using:
+  1. Mean DLT reprojection error + cheirality across shared visible nodes.
+  2. Edge-length consistency over the graph's rigid edges `E` (weighted by `edge_sigma`).
+  3. 3D distance to each active track's constant-velocity predicted `Fuser3D` state (with cross-camera swap verification).
   4. Optional estimator label (e.g. handedness for hands; empty for body/face) as a soft tie-breaker only.
-- **Per-instance `Fuser3D(n)` tracks:** Maintain one `Fuser3D(n)` per active instance slot (matching `slots.py`) instead of a single shared filter.
-- **Synthetic test:** Two moving instances of a generic `Skeleton(n, edges)` (e.g. `HAND21` and `MP_POSE33`) in two calibrated cameras with swapped detection order and flipped/absent labels; assert both `Fuser3D` tracks stay locked to the right physical instance without hybridising.
+- **Per-instance `Fuser3D(n)` tracks:** Maintains one `Fuser3D(n)` per active instance slot, wired into `MultiCamHandInput` (`sources.py`).
+- **Verification (synthetic only):** Unit tests (`tests/test_assoc3d.py`: `HAND21` swapped order + flipped labels, unlabelled `MP_POSE33`, `edge_sigma`, partial occlusion, `MultiCamHandInput`) and UI E2E (`tests/test_ui_e2e.py::test_i_two_hands_calibrated_tracks_both_without_cross_fusion`, `d510853`, screenshot checked by eye).
 
 ## Status
 
@@ -90,7 +98,8 @@ Once cameras are calibrated, live 3D fusion should be **pose-graph agnostic** �
 | Geometry, intrinsics, online calibration, 3D fuser | built, synthetic only |
 | `C` screen, in-app pane (`:calib`), proof panel, clap sync, thumbnails | built, synthetic only; screenshots checked by eye |
 | App wiring (`--calibration`, `.sync`, 2D fallback on fuser error) | built, synthetic only |
-| Multi-instance pose-graph association (`assoc3d.MultiFuser3D`, WP7.26c) | built, synthetic tested (`HAND21` + `MP_POSE33`); wired into `MultiCamHandInput` |
+| Multi-instance pose-graph association (`assoc3d.MultiFuser3D`, WP7.26c) | built, synthetic only (`tests/test_assoc3d.py` + `test_i` UI E2E, screenshot checked); wired into `MultiCamHandInput` |
+| Static background features in BA + bootstrap mode (WP7.26b) | **next** (design updated; real test first if time allows) |
 | Per-camera reprojection plot (`calibproof.ReprojPlot`, `1350576`, `24e75a1`, `4786f0d`, `44ccd9d`) | built, synthetic only; verified by eye on `C` screen and `:calib` pane |
 | Off-the-shelf survey (above) | proposed; nothing replaced until accepted |
 | Real two-camera, microphone and clap run | **not done** |
