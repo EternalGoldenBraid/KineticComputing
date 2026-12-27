@@ -42,11 +42,13 @@ DJ_SCENES: tuple[str, ...] = (
     "ecstatic-dance",
     "hand-harp",
     "raw-physics",
+    "temple-cave",
 )
 from kineticcomputing.sonify.synth import (
     AudioEngine,
     ModalBasis,
     TIMBRE_MODES,
+    REVERB_SPACES,
     VoiceBank,
     default_cello_basis,
     list_output_devices,
@@ -533,6 +535,7 @@ class SonifyController:
             "root_hz": float(self.root_hz),
             "master_gain": float(self.master_gain),
             "muted": bool(self.muted),
+            "reverb_space": self.bank.reverb_space,
             "reverb_mix": float(self.bank.reverb_mix),
             "reverb_decay": float(self.bank.reverb_decay),
             "diffusivity": float(self.diffuser.diffusivity),
@@ -576,6 +579,8 @@ class SonifyController:
             self.muted = bool(data["muted"])
             if self.muted:
                 self.bank.set_targets(self._last_freqs, np.zeros_like(self._last_gains))
+        if data.get("reverb_space") in REVERB_SPACES:
+            self.bank.reverb_space = str(data["reverb_space"])
         if "reverb_mix" in data:
             self.bank.reverb_mix = float(data["reverb_mix"])  # type: ignore[arg-type]
         if "reverb_decay" in data:
@@ -670,6 +675,22 @@ class SonifyController:
                 "node_span_oct": 0.75,
                 "gravity_bias": 0.70,
             },
+            "temple-cave": {  # a stone meditation hall: long tail, low drone-like register, slow diffusion, sustained voices
+                "timbre": "cello-modal",
+                "tuning": "harmonic",
+                "root_hz": 65.4,
+                "reverb_space": "cave",
+                "reverb_mix": 0.7,
+                "reverb_decay": 0.8,
+                "diffusivity": 0.2,
+                "decay": 0.2,
+                "gravity_beta": 1.0,
+                "f_min": 65.4,
+                "f_max": 523.0,
+                "height_anchor": 0.85,
+                "node_span_oct": 0.6,
+                "gravity_bias": 0.6,
+            },
             "raw-physics": {
                 "timbre": "sine",
                 "tuning": "continuous",
@@ -692,6 +713,7 @@ class SonifyController:
         if "graph" in cfg and str(cfg["graph"]) != self.graph:
             self.set_graph(str(cfg["graph"]))
         self.bank.timbre = str(cfg["timbre"])
+        self.bank.reverb_space = str(cfg.get("reverb_space", "room"))
         self.bank.reverb_mix = float(cfg["reverb_mix"])
         self.bank.reverb_decay = float(cfg["reverb_decay"])
         self.tuning = str(cfg["tuning"])
@@ -1333,7 +1355,7 @@ class SonifyViewer:
         # Minimal display footer (full config lives in TUI; quick performance keys still active)
         fy = rect.bottom - 22
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "G graph · F1-F5 scene · Spc mute · F full · I img · Esc quit"
+        f1 = "G graph · F1-F6 scene · Spc mute · F full · I img · Esc quit"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
 
     def flip(self) -> None:
@@ -1372,7 +1394,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--diffusivity", type=float, default=0.4, help="graph Laplacian diffusivity D (0 = Phase 1 independent voices, default: 0.4)")
     p.add_argument("--diffusion-beta", type=float, default=1.5, help="gravity drift bias beta on graph edges (default: 1.5)")
     p.add_argument("--max-people", type=int, default=None, help="maximum simultaneous people/graphs in view (default: 2 for camera, 1 for synthetic)")
-    p.add_argument("--scene", choices=DJ_SCENES, default=None, help="initial DJ scene (yoga-flow, stillness-cascade, ecstatic-dance, hand-harp, raw-physics)")
+    p.add_argument("--scene", choices=DJ_SCENES, default=None, help="initial DJ scene (yoga-flow, stillness-cascade, ecstatic-dance, hand-harp, raw-physics, temple-cave)")
     p.add_argument("--sync-state", type=str, default=None, help="optional JSON state file written by Kinetic DJ TUI for live remote control")
     p.add_argument("--tui", action="store_true", help="launch the AudioViz-style Textual TUI instead of the pygame window")
     p.add_argument("--ir", type=str, default=None, help="optional WAV impulse response to extract modal basis from")
@@ -1515,6 +1537,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pg.K_F3: "ecstatic-dance",
             pg.K_F4: "hand-harp",
             pg.K_F5: "raw-physics",
+            pg.K_F6: "temple-cave",
         }
         clock = pg.time.Clock()
         t0 = time.perf_counter()

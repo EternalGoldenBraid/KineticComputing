@@ -10,6 +10,9 @@ import numpy as np
 
 
 _DEFAULT_DELAY_MS: tuple[float, ...] = (53.0, 79.0, 113.0, 151.0)
+# Long, mutually non-harmonic lines for a stone-cave or temple-hall tail (decay 0.8 gives roughly a 6 s RT60).
+_CAVE_DELAY_MS: tuple[float, ...] = (97.0, 149.0, 211.0, 293.0, 379.0, 463.0)
+REVERB_SPACES: dict[str, tuple[float, ...]] = {"room": _DEFAULT_DELAY_MS, "cave": _CAVE_DELAY_MS}
 _MAX_DECAY = 0.92
 _MIN_FREQ_HZ = 0.5
 _GAIN_ZERO_EPS = 1e-6
@@ -320,6 +323,7 @@ class VoiceBank:
         self._phases = np.zeros(self._n_voices, dtype=np.float64)
 
         self._reverb = SimpleReverb(sr=self._sr, mix=reverb_mix, decay=reverb_decay)
+        self._reverb_space = "room"
         self._ring = np.zeros(max(512, int(ring_size)), dtype=np.float32)
         self._ring_pos = 0
 
@@ -369,6 +373,21 @@ class VoiceBank:
     @reverb_decay.setter
     def reverb_decay(self, value: float) -> None:
         self._reverb.decay = value
+
+    @property
+    def reverb_space(self) -> str:
+        return self._reverb_space
+
+    @reverb_space.setter
+    def reverb_space(self, value: str) -> None:
+        if value not in REVERB_SPACES:
+            raise ValueError(f"Unknown reverb space {value!r}; expected one of {tuple(REVERB_SPACES)}")
+        if value == self._reverb_space:
+            return
+        old = self._reverb
+        new = SimpleReverb(sr=self._sr, mix=old.mix, decay=old.decay, delay_ms=REVERB_SPACES[value])
+        with self._lock:
+            self._reverb, self._reverb_space = new, value
 
     def set_targets(self, freqs_hz: np.ndarray, gains: np.ndarray) -> None:
         freqs = np.asarray(freqs_hz, dtype=np.float64)

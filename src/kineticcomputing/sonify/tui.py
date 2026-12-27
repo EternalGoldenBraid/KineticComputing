@@ -8,7 +8,7 @@ Designed for live dance/yoga class acoustic DJing and persistent tablet control:
 Controls (AudioViz-TUI & live DJ conventions):
     Tab / Shift+Tab   switch tab (Deck, Sound, Flow, People, Outputs, Apps)
     1..6              jump directly to a tab
-    F1..F5            instant performance scenes (Yoga, Stillness, Dance, Hand Harp, Raw)
+    F1..F6            instant performance scenes (Yoga, Stillness, Dance, Hand Harp, Raw, Temple Cave)
     j / k or Up/Down  select control row
     h / l or - / +    adjust selected control (Left/Right also work)
     Enter             toggle / cycle / launch selected row
@@ -148,7 +148,7 @@ def build_sonify_controls() -> tuple[Control, ...]:
             lambda c: c.scene,
             lambda c, v: c.apply_scene(str(v)),
             choices=DJ_SCENES,
-            description="One-step performance preset (hotkeys: F1..F5).",
+            description="One-step performance preset (hotkeys: F1..F6).",
         ),
         Control(
             "master vol",
@@ -548,6 +548,7 @@ class SonifyTUI(App):
         Binding("f3", "scene('ecstatic-dance')", "Dance", show=False),
         Binding("f4", "scene('hand-harp')", "Hand Harp", show=False),
         Binding("f5", "scene('raw-physics')", "Raw", show=False),
+        Binding("f6", "scene('temple-cave')", "Temple Cave", show=False),
         Binding("1", "select_tab(0)", show=False),
         Binding("2", "select_tab(1)", show=False),
         Binding("3", "select_tab(2)", show=False),
@@ -995,7 +996,7 @@ class SonifyTUI(App):
         bar_w.update(
             Text(
                 f"{self.source_label} · {self.ctrl.graph} · {self.audio_label}   "
-                f"[F1-F5] scene  [G] grp  [[/]] vol  [Spc] mute  [P] freeze  [C] calm  [Tab] tab  [q] quit"
+                f"[F1-F6] scene  [G] grp  [[/]] vol  [Spc] mute  [P] freeze  [C] calm  [Tab] tab  [q] quit"
             )
         )
 

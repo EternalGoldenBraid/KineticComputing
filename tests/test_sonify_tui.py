@@ -258,3 +258,27 @@ def test_exiting_view_coasts_via_kalman_until_energy_dissipates_and_reentry_rejo
     assert float(np.max(ctrl.diffuser.energy)) <= 0.015
     assert not np.any(state_end.ok)
     assert float(np.max(gains_end)) == 0.0
+
+
+def test_temple_cave_scene_uses_a_longer_reverb_tail_and_syncs() -> None:
+    import numpy as np
+
+    from kineticcomputing.sonify.app import SonifyController
+    from kineticcomputing.sonify.synth import SimpleReverb, REVERB_SPACES
+
+    def rt60(delays: tuple[float, ...], decay: float) -> float:
+        rv, sr = SimpleReverb(sr=48000, mix=1.0, decay=decay, delay_ms=delays), 48000
+        x = np.zeros(sr * 20, dtype=np.float32)
+        x[0] = 1.0
+        y = np.concatenate([rv.process(x[i : i + 4800]) for i in range(0, len(x), 4800)])
+        env = np.abs(y).reshape(-1, 480).max(1)
+        return float(np.argmax(env[::-1] > 1e-3 * env.max()) and (len(env) - np.argmax(env[::-1] > 1e-3 * env.max())) * 0.01)
+
+    assert rt60(REVERB_SPACES["cave"], 0.8) > 2 * rt60(REVERB_SPACES["room"], 0.55)
+    a, b = SonifyController(graph="mp_pose33", max_people=1), SonifyController(graph="mp_pose33", max_people=1)
+    a.apply_scene("temple-cave")
+    assert a.bank.reverb_space == "cave"
+    b.apply_state(a.export_state())
+    assert b.bank.reverb_space == "cave" and b.scene == "temple-cave"
+    a.apply_scene("raw-physics")
+    assert a.bank.reverb_space == "room"
