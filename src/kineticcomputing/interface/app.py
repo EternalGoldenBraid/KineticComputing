@@ -1341,8 +1341,14 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])
+    ap.add_argument("--menu", action="store_true", help="open the legacy pygame start menu instead of the TUI-first console")
     ap.add_argument("--out", default="data/kinetic")
     if not argv:
+        from kineticcomputing.sonify.tui import main as tui_main
+
+        tui_main([])
+        return
+    if argv == ["--menu"]:
         picked = launcher.start_menu()
         if picked is None:
             return

@@ -1,17 +1,22 @@
-"""AudioViz-style Textual TUI for Kinetic Sonify (Phase 2).
+"""Kinetic DJ Console — AudioViz-style Textual TUI & TUI-first app launcher.
 
-Run either directly:
-    kinetic-sonify-tui --synthetic
-    kinetic-sonify --tui --camera 0
+Designed for live dance/yoga class acoustic DJing and persistent tablet control:
+    uv run kinetic                     # opens TUI-first console (launches visual apps)
+    uv run kinetic-sonify-tui          # same console directly
+    uv run kinetic-sonify-tui --synthetic --max-people 2
 
-Controls (AudioViz-TUI conventions):
-    Tab / Shift+Tab   switch control tab (pitch, diffusion, voices, source)
+Controls (AudioViz-TUI & live DJ conventions):
+    Tab / Shift+Tab   switch tab (Deck, Sound, Flow, People, Outputs, Apps)
+    1..6              jump directly to a tab
+    F1..F5            instant performance scenes (Yoga, Stillness, Dance, Hand Harp, Raw)
     j / k or Up/Down  select control row
     h / l or - / +    adjust selected control (Left/Right also work)
-    Enter             toggle / cycle selected control
+    Enter             toggle / cycle / launch selected row
+    [ / ]             master volume -5% / +5%
     Space             mute / unmute audio
-    P                 pause / play graph diffusion
-    q                 quit
+    P                 freeze / play graph diffusion
+    C                 calm / drain energy field smoothly
+    q                 quit (stops spawned child apps)
 """
 
 from __future__ import annotations
@@ -19,21 +24,17 @@ from __future__ import annotations
 import argparse
 import math
 import time
-from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
-from rich.color import Color
-from rich.segment import Segment
-from rich.style import Style
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
-from kineticcomputing.interface.graph import SKELETONS
 from kineticcomputing.sonify.app import (
+    DJ_SCENES,
     AudioEngine,
     SonifyController,
     SyntheticPoseSource,
@@ -44,16 +45,58 @@ from kineticcomputing.sonify.kinematics import (
     GRAPH_NAMES,
     GRAPH_VOICE_PRESETS,
     SPECTRAL_PRESETS,
+    TUNING_MODES,
     PitchConfig,
 )
 from kineticcomputing.sonify.synth import TIMBRE_MODES, list_output_devices
+from kineticcomputing.tui_kit import (
+    Control,
+    HalfBlockRenderable as HalfBlockImage,
+    ManagedApp,
+    ProcessLauncher,
+    render_tabbed_controls,
+)
 
 TABS: tuple[tuple[str, str], ...] = (
-    ("pitch", "Pitch"),
-    ("diffusion", "Diffusion"),
-    ("voices", "Voices"),
-    ("source", "Band"),
+    ("deck", "Deck"),
+    ("sound", "Sound"),
+    ("flow", "Flow"),
+    ("people", "People"),
     ("outputs", "Outputs"),
+    ("apps", "Apps"),
+)
+
+DEFAULT_APPS: tuple[ManagedApp, ...] = (
+    ManagedApp(
+        "sonify-visual",
+        "Sonify Visual",
+        ("-m", "kineticcomputing.sonify.app", "--no-audio"),
+        "Fullscreen-capable pose & spectrogram projector window (audio stays in TUI).",
+    ),
+    ManagedApp(
+        "kinetic-pose",
+        "Kinetic Pose",
+        ("-m", "kineticcomputing.interface.app", "--preset", "pose"),
+        "Kinetic sphere steered by full-body pose flux.",
+    ),
+    ManagedApp(
+        "kinetic-hand",
+        "Kinetic Hand",
+        ("-m", "kineticcomputing.interface.app", "--preset", "hand"),
+        "Kinetic sphere steered by hand flux.",
+    ),
+    ManagedApp(
+        "kinetic-canvas",
+        "Kinetic Canvas",
+        ("-m", "kineticcomputing.interface.app", "--preset", "hand", "--canvas"),
+        "Hand-controlled pan / rotate / zoom canvas viewport.",
+    ),
+    ManagedApp(
+        "kinetic-calib",
+        "Calibration",
+        ("-m", "kineticcomputing.interface.calibview"),
+        "Multi-camera calibration & intrinsics view.",
+    ),
 )
 
 _HEAT_STOPS = np.array(
@@ -66,78 +109,6 @@ _HEAT_STOPS = np.array(
     ],
     dtype=np.float32,
 )
-
-
-@dataclass(frozen=True)
-class Control:
-    """Bounded parameter row modeled on AudioViz's `audioviz.tui.mixer.Control`."""
-
-    name: str
-    category: str
-    low: float
-    high: float
-    get: Callable[[Any], Any]
-    set: Callable[[Any, Any], None]
-    log: bool = False
-    toggle: bool = False
-    choices: Callable[[Any], tuple[Any, ...]] | tuple[Any, ...] | None = None
-    step: float | None = None
-    description: str = ""
-
-    def _choices(self, target: Any) -> tuple[Any, ...] | None:
-        if callable(self.choices):
-            return tuple(self.choices(target))
-        return self.choices
-
-    def position(self, target: Any) -> float:
-        choices = self._choices(target)
-        val = self.get(target)
-        if choices:
-            idx = choices.index(val) if val in choices else 0
-            return idx / max(len(choices) - 1, 1)
-        if self.toggle:
-            return 1.0 if val else 0.0
-        v = float(val)
-        if self.log:
-            lo = math.log10(max(self.low, 1e-6))
-            hi = math.log10(max(self.high, 1e-6))
-            vv = math.log10(max(v, max(self.low, 1e-6)))
-            return min(max((vv - lo) / max(hi - lo, 1e-9), 0.0), 1.0)
-        return min(max((v - self.low) / max(self.high - self.low, 1e-9), 0.0), 1.0)
-
-    def nudge(self, target: Any, direction: int) -> None:
-        step_dir = 1 if direction > 0 else -1
-        choices = self._choices(target)
-        if choices:
-            val = self.get(target)
-            idx = choices.index(val) if val in choices else 0
-            next_idx = (idx + step_dir) % len(choices)
-            self.set(target, choices[next_idx])
-            return
-        if self.toggle:
-            cur = bool(self.get(target))
-            self.set(target, not cur if direction == 0 else (direction > 0))
-            return
-        if self.step is not None:
-            v = round(float(self.get(target)) + step_dir * self.step, 4)
-            self.set(target, min(max(v, self.low), self.high))
-            return
-        pos = min(max(self.position(target) + step_dir / 32.0, 0.0), 1.0)
-        if self.log:
-            lo = math.log10(max(self.low, 1e-6))
-            hi = math.log10(max(self.high, 1e-6))
-            self.set(target, round(10 ** (lo + pos * (hi - lo)), 2))
-        else:
-            self.set(target, round(self.low + pos * (self.high - self.low), 3))
-
-    def format(self, target: Any) -> str:
-        val = self.get(target)
-        choices = self._choices(target)
-        if choices:
-            return str(val)
-        if self.toggle:
-            return "on" if val else "off"
-        return f"{float(val):.3g}"
 
 
 def _set_spectral_preset(ctrl: SonifyController, name: str) -> None:
@@ -159,175 +130,95 @@ def _set_diffusivity(ctrl: SonifyController, val: float) -> None:
 
 
 def build_sonify_controls() -> tuple[Control, ...]:
-    """All adjustable parameters of `SonifyController`, grouped into tabs."""
+    """All adjustable DJ & physics parameters of `SonifyController`, grouped into tabs."""
     return (
-        # --- Pitch & Space ---
+        # --- Deck (instant live DJ tab: 80% of class performance without switching tabs) ---
+        Control(
+            "scene",
+            "deck",
+            0,
+            0,
+            lambda c: c.scene,
+            lambda c, v: c.apply_scene(str(v)),
+            choices=DJ_SCENES,
+            description="One-step performance preset (hotkeys: F1..F5).",
+        ),
+        Control(
+            "master vol",
+            "deck",
+            0.0,
+            1.5,
+            lambda c: c.master_gain,
+            lambda c, v: setattr(c, "master_gain", round(float(v), 2)),
+            step=0.05,
+            fmt="{:.0%}",
+            description="Master output level (hotkeys: [ / ], Space to mute).",
+        ),
         Control(
             "timbre",
-            "pitch",
+            "deck",
             0,
             0,
             lambda c: c.bank.timbre,
-            lambda c, v: setattr(c.bank, "timbre", v),
+            lambda c, v: setattr(c.bank, "timbre", str(v)),
             choices=TIMBRE_MODES,
-            description="Synthesis voice: pure sine, bowed cello string, or cello modal IR.",
+            description="Voice synthesis character (sine, cello-string, cello-modal).",
         ),
         Control(
-            "pitch mode",
-            "pitch",
+            "tuning",
+            "deck",
             0,
             0,
-            lambda c: c.pitch_cfg.mode,
-            lambda c, v: setattr(c.pitch_cfg, "mode", v),
-            choices=("continuous", "edo", "harmonic"),
-            description="Continuous glide, equal-division octave (EDO), or harmonic series.",
+            lambda c: c.tuning,
+            lambda c, v: setattr(c, "tuning", str(v)),
+            choices=TUNING_MODES,
+            description="Pitch lattice: continuous (raw physics) or pentatonic / harmonic / fifths.",
         ),
         Control(
-            "edo steps",
-            "pitch",
-            2,
-            36,
-            lambda c: c.pitch_cfg.edo_steps,
-            lambda c, v: setattr(c.pitch_cfg, "edo_steps", int(round(v))),
-            step=1,
-            description="Number of equal steps per octave in EDO mode.",
-        ),
-        Control(
-            "quant strength",
-            "pitch",
+            "reverb mix",
+            "deck",
             0.0,
             1.0,
-            lambda c: c.pitch_cfg.quant_strength,
-            lambda c, v: setattr(c.pitch_cfg, "quant_strength", round(float(v), 2)),
+            lambda c: c.bank.reverb_mix,
+            lambda c, v: setattr(c.bank, "reverb_mix", round(float(v), 2)),
             step=0.05,
-            description="0 = continuous pitch, 1 = hard snap to EDO / harmonic grid.",
+            fmt="{:.0%}",
+            description="Room / studio ambience wet mix.",
         ),
-        Control(
-            "height anchor",
-            "pitch",
-            0.0,
-            1.0,
-            lambda c: c.pitch_cfg.height_anchor,
-            lambda c, v: setattr(c.pitch_cfg, "height_anchor", round(float(v), 2)),
-            step=0.05,
-            description="How strongly each node's 3D height centers its spectral window (reduces mud).",
-        ),
-        Control(
-            "node span (oct)",
-            "pitch",
-            0.2,
-            3.0,
-            lambda c: c.pitch_cfg.node_span_oct,
-            lambda c, v: setattr(c.pitch_cfg, "node_span_oct", round(float(v), 2)),
-            step=0.05,
-            description="Per-node frequency bandwidth in octaves around its height center.",
-        ),
-        Control(
-            "gravity bias",
-            "pitch",
-            0.0,
-            1.0,
-            lambda c: c.pitch_cfg.gravity_bias,
-            lambda c, v: setattr(c.pitch_cfg, "gravity_bias", round(float(v), 2)),
-            step=0.05,
-            description="Upward acceleration (against gravity) lifts pitch & injection; descent lowers it.",
-        ),
-        # --- Diffusion ---
         Control(
             "diffusivity D",
-            "diffusion",
+            "deck",
             0.0,
             2.5,
             lambda c: c.diffuser.diffusivity,
             _set_diffusivity,
-            step=0.05,
-            description="Graph Laplacian flow speed (0 = Phase 1 independent voices).",
-        ),
-        Control(
-            "diffusion play",
-            "diffusion",
-            0,
-            1,
-            lambda c: not c.diffuser.paused,
-            lambda c, v: setattr(c.diffuser, "paused", not bool(v)),
-            toggle=True,
-            description="Play or pause energy diffusion across the skeleton (hotkey: P).",
-        ),
-        Control(
-            "gravity beta",
-            "diffusion",
-            -3.0,
-            4.0,
-            lambda c: c.diffuser.gravity_beta,
-            lambda c, v: setattr(c.diffuser, "gravity_beta", round(float(v), 2)),
             step=0.1,
-            description="Directed gravity drift: >0 cascades downward from hands to feet.",
+            description="Graph Laplacian flow speed (0 = local nodes; >0 = cascade in stillness).",
         ),
         Control(
             "energy decay",
-            "diffusion",
+            "deck",
             0.05,
             2.0,
             lambda c: c.diffuser.decay,
             lambda c, v: setattr(c.diffuser, "decay", round(float(v), 2)),
             step=0.05,
-            description="Dissipation rate of diffused node energy during stillness.",
+            description="How slowly sound fades during stillness (lower = longer sustain).",
         ),
         Control(
-            "reverb decay",
-            "diffusion",
+            "height anchor",
+            "deck",
             0.0,
-            0.9,
-            lambda c: c.bank.reverb_decay,
-            lambda c, v: setattr(c.bank, "reverb_decay", round(float(v), 2)),
+            1.0,
+            lambda c: c.pitch_cfg.height_anchor,
+            lambda c, v: setattr(c.pitch_cfg, "height_anchor", round(float(v), 2)),
             step=0.05,
-            description="Acoustic reverb tail length.",
+            description="Orientation-equivariant 3D height centering (lowest potential = bass).",
         ),
-        # --- Graph & Voices ---
-        Control(
-            "graph",
-            "voices",
-            0,
-            0,
-            lambda c: c.graph,
-            lambda c, v: c.set_graph(v),
-            choices=GRAPH_NAMES,
-            description="Active kinematic graph (full body, hand, or face).",
-        ),
-        Control(
-            "voice preset",
-            "voices",
-            0,
-            0,
-            lambda c: c.voice_preset,
-            _set_voice_preset,
-            choices=lambda c: tuple(GRAPH_VOICE_PRESETS[c.graph].keys()),
-            description="Subset of nodes routed to audio oscillators.",
-        ),
-        Control(
-            "max people",
-            "voices",
-            1,
-            4,
-            lambda c: c.max_people,
-            lambda c, v: c.set_max_people(int(round(v))),
-            step=1,
-            description="Maximum simultaneous people/graphs tracked in view (1..4).",
-        ),
-        Control(
-            "mute",
-            "voices",
-            0,
-            1,
-            lambda c: c.muted,
-            lambda c, v: setattr(c, "muted", bool(v)),
-            toggle=True,
-            description="Mute or unmute all audio output (hotkey: Space).",
-        ),
-        # --- Band & Source ---
+        # --- Sound (spectral & harmonic shaping) ---
         Control(
             "spectral band",
-            "source",
+            "sound",
             0,
             0,
             lambda c: c.spectral_preset,
@@ -337,54 +228,167 @@ def build_sonify_controls() -> tuple[Control, ...]:
         ),
         Control(
             "f_min (Hz)",
-            "source",
-            5.0,
+            "sound",
+            20.0,
             440.0,
             lambda c: c.pitch_cfg.f_min,
             lambda c, v: setattr(c.pitch_cfg, "f_min", round(min(float(v), c.pitch_cfg.f_max - 10.0), 1)),
             log=True,
-            description="Lowest global frequency (assigned to lowest spatial height).",
+            description="Lowest frequency (assigned to lowest gravitational potential).",
         ),
         Control(
             "f_max (Hz)",
-            "source",
+            "sound",
             220.0,
             4000.0,
             lambda c: c.pitch_cfg.f_max,
             lambda c, v: setattr(c.pitch_cfg, "f_max", round(max(float(v), c.pitch_cfg.f_min + 20.0), 1)),
             log=True,
-            description="Highest global frequency (assigned to highest spatial height).",
+            description="Highest frequency (assigned to highest gravitational potential).",
+        ),
+        Control(
+            "node span oct",
+            "sound",
+            0.15,
+            3.0,
+            lambda c: c.pitch_cfg.node_span_oct,
+            lambda c, v: setattr(c.pitch_cfg, "node_span_oct", round(float(v), 2)),
+            step=0.05,
+            description="Local spectral width (octaves) per joint around its height center.",
+        ),
+        Control(
+            "root (Hz)",
+            "sound",
+            55.0,
+            293.7,
+            lambda c: c.root_hz,
+            lambda c, v: setattr(c, "root_hz", round(float(v), 1)),
+            log=True,
+            description="Fundamental root frequency for pentatonic / harmonic / fifths tuning.",
+        ),
+        Control(
+            "reverb decay",
+            "sound",
+            0.0,
+            0.9,
+            lambda c: c.bank.reverb_decay,
+            lambda c, v: setattr(c.bank, "reverb_decay", round(float(v), 2)),
+            step=0.05,
+            description="Acoustic reverb tail decay.",
+        ),
+        Control(
+            "gravity bias",
+            "sound",
+            0.0,
+            1.0,
+            lambda c: c.pitch_cfg.gravity_bias,
+            lambda c, v: setattr(c.pitch_cfg, "gravity_bias", round(float(v), 2)),
+            step=0.05,
+            description="Upward anti-gravity lift vs downward release spectral asymmetry.",
+        ),
+        Control(
+            "accel ref",
+            "sound",
+            0.5,
+            12.0,
+            lambda c: c.pitch_cfg.accel_ref,
+            lambda c, v: setattr(c.pitch_cfg, "accel_ref", round(float(v), 2)),
+            log=True,
+            description="Reference acceleration sensitivity (lower = more responsive to gentle yoga).",
+        ),
+        # --- Flow (gravity-aware graph diffusion) ---
+        Control(
+            "diffusion play",
+            "flow",
+            0,
+            1,
+            lambda c: not c.diffuser.paused,
+            lambda c, v: setattr(c.diffuser, "paused", not bool(v)),
+            toggle=True,
+            description="Play or freeze energy diffusion across the skeleton (hotkey: P).",
+        ),
+        Control(
+            "diffusivity D",
+            "flow",
+            0.0,
+            2.5,
+            lambda c: c.diffuser.diffusivity,
+            _set_diffusivity,
+            step=0.1,
+            description="Graph Laplacian diffusion rate.",
+        ),
+        Control(
+            "gravity beta",
+            "flow",
+            -3.0,
+            4.0,
+            lambda c: c.diffuser.gravity_beta,
+            lambda c, v: setattr(c.diffuser, "gravity_beta", round(float(v), 2)),
+            step=0.1,
+            description="Directed gravity drift: >0 cascades downward from hands to feet.",
+        ),
+        Control(
+            "energy decay",
+            "flow",
+            0.05,
+            2.0,
+            lambda c: c.diffuser.decay,
+            lambda c, v: setattr(c.diffuser, "decay", round(float(v), 2)),
+            step=0.05,
+            description="Dissipation rate of diffused node energy during stillness.",
+        ),
+        Control(
+            "drain energy",
+            "flow",
+            0,
+            1,
+            lambda c: "calm now",
+            lambda c, _v: c.drain_energy(),
+            action=True,
+            description="Calm / clear the current diffusion field immediately (hotkey: C).",
+        ),
+        # --- People & Graph ---
+        Control(
+            "graph",
+            "people",
+            0,
+            0,
+            lambda c: c.graph,
+            lambda c, v: c.set_graph(str(v)),
+            choices=GRAPH_NAMES,
+            description="Active kinematic graph (mp_pose33 full body, hand21, or face10).",
+        ),
+        Control(
+            "max people",
+            "people",
+            1,
+            4,
+            lambda c: c.max_people,
+            lambda c, v: c.set_max_people(int(round(v))),
+            step=1,
+            description="Maximum simultaneous dancers / yogis tracked in view (1..4).",
+        ),
+        Control(
+            "voice preset",
+            "people",
+            0,
+            0,
+            lambda c: c.voice_preset,
+            _set_voice_preset,
+            choices=lambda c: tuple(GRAPH_VOICE_PRESETS[c.graph].keys()),
+            description="Subset of skeleton nodes routed to audio oscillators.",
+        ),
+        Control(
+            "mute",
+            "people",
+            0,
+            1,
+            lambda c: c.muted,
+            lambda c, v: setattr(c, "muted", bool(v)),
+            toggle=True,
+            description="Mute or unmute all audio output (hotkey: Space).",
         ),
     )
-
-
-class HalfBlockImage:
-    """Rich renderable: packs 2 RGB pixel rows per terminal cell using `▀`."""
-
-    def __init__(self, rgb: np.ndarray) -> None:
-        self.rgb = np.asarray(rgb, dtype=np.uint8)
-
-    def __rich_console__(self, console, options):
-        h, w, _ = self.rgb.shape
-        if h % 2 == 1:
-            pad = np.zeros((1, w, 3), dtype=np.uint8)
-            img = np.concatenate([self.rgb, pad], axis=0)
-        else:
-            img = self.rgb
-        top = img[0::2]
-        bot = img[1::2]
-        rows = top.shape[0]
-        for r in range(rows):
-            t_row = top[r]
-            b_row = bot[r]
-            for c in range(w):
-                tr, tg, tb = int(t_row[c, 0]), int(t_row[c, 1]), int(t_row[c, 2])
-                br, bg, bb = int(b_row[c, 0]), int(b_row[c, 1]), int(b_row[c, 2])
-                yield Segment(
-                    "▀",
-                    Style(color=Color.from_rgb(tr, tg, tb), bgcolor=Color.from_rgb(br, bg, bb)),
-                )
-            yield Segment.line()
 
 
 def _heat_to_rgb(unit: np.ndarray) -> np.ndarray:
@@ -461,13 +465,19 @@ def render_pose_rgb(
 
 
 class SonifyTUI(App):
-    """AudioViz-inspired Textual TUI for Kinetic Sonify."""
+    """Kinetic DJ Console — AudioViz-style Textual TUI & TUI-first app launcher."""
 
-    TITLE = "Kinetic Sonify — TUI"
+    TITLE = "Kinetic DJ Console"
     CSS = """
     Screen {
         background: #0d1214;
         color: #d8e2dc;
+    }
+    #perf-bar {
+        height: 1;
+        background: #142228;
+        color: #e8f1f2;
+        padding: 0 1;
     }
     #main {
         height: 1fr;
@@ -477,7 +487,7 @@ class SonifyTUI(App):
         height: 1fr;
     }
     #right-col {
-        width: 56;
+        width: 58;
         height: 1fr;
     }
     .tile {
@@ -521,12 +531,21 @@ class SonifyTUI(App):
         Binding("h,left,minus", "nudge_down", "Decrease", show=False),
         Binding("enter", "activate_row", "Toggle/Cycle", show=False),
         Binding("space", "toggle_mute", "Mute"),
-        Binding("p", "toggle_pause", "Pause diffusion"),
+        Binding("p", "toggle_pause", "Freeze diffusion"),
+        Binding("c", "drain_energy", "Calm/drain"),
+        Binding("left_square_bracket", "vol_down", "Vol -", show=False),
+        Binding("right_square_bracket", "vol_up", "Vol +", show=False),
+        Binding("f1", "scene('yoga-flow')", "Yoga", show=False),
+        Binding("f2", "scene('stillness-cascade')", "Stillness", show=False),
+        Binding("f3", "scene('ecstatic-dance')", "Dance", show=False),
+        Binding("f4", "scene('hand-harp')", "Hand Harp", show=False),
+        Binding("f5", "scene('raw-physics')", "Raw", show=False),
         Binding("1", "select_tab(0)", show=False),
         Binding("2", "select_tab(1)", show=False),
         Binding("3", "select_tab(2)", show=False),
         Binding("4", "select_tab(3)", show=False),
         Binding("5", "select_tab(4)", show=False),
+        Binding("6", "select_tab(5)", show=False),
     ]
 
     def __init__(
@@ -541,6 +560,7 @@ class SonifyTUI(App):
         gravity_bias: float = 0.6,
         height_anchor: float = 0.8,
         max_people: int = 1,
+        scene: str | None = None,
         no_audio: bool = False,
         audio_device: int | str | None = None,
     ) -> None:
@@ -553,6 +573,7 @@ class SonifyTUI(App):
         self._available_outputs: list[tuple[int | None, str]] = [(None, "default output")] + [
             (idx, f"[{idx}] {name}") for idx, name, _sr in list_output_devices()
         ]
+        self.launcher = ProcessLauncher(DEFAULT_APPS)
 
         pitch_cfg = PitchConfig(
             gravity_bias=float(np.clip(gravity_bias, 0.0, 1.0)),
@@ -566,11 +587,13 @@ class SonifyTUI(App):
             diffusion_beta=gravity_beta,
             max_people=max(1, min(4, int(max_people))),
         )
-        self.controls = build_sonify_controls() + self._build_output_controls()
+        if scene is not None:
+            self.ctrl.apply_scene(scene)
+        self.controls = build_sonify_controls() + self._build_output_controls() + self._build_app_controls()
         self.tab_idx = 0
         self.row_idx = 0
 
-        self.source: Any = SyntheticPoseSource(graph=graph, max_people=self.ctrl.max_people)
+        self.source: Any = SyntheticPoseSource(graph=self.ctrl.graph, max_people=self.ctrl.max_people)
         self.audio_engine: AudioEngine | None = None
         self.source_label = "synthetic"
         self.audio_label = "no-audio"
@@ -586,6 +609,7 @@ class SonifyTUI(App):
         self._spec = np.zeros((self._spec_bins, self._spec_cols), dtype=np.float32)
 
     def compose(self) -> ComposeResult:
+        yield Static(id="perf-bar")
         with Horizontal(id="main"):
             with Vertical(id="left-col"):
                 pose_w = Static(id="pose-tile", classes="tile")
@@ -596,12 +620,42 @@ class SonifyTUI(App):
                 yield spec_w
             with Vertical(id="right-col"):
                 ctrl_w = Static(id="controls-tile", classes="tile")
-                ctrl_w.border_title = "controls"
+                ctrl_w.border_title = "dj deck & controls"
                 yield ctrl_w
                 vox_w = Static(id="voices-tile", classes="tile")
                 vox_w.border_title = "active voices"
                 yield vox_w
         yield Static(id="status-bar")
+
+    def _build_app_controls(self) -> tuple[Control, ...]:
+        """TUI-first companion window launchers (TUI stays open while apps run)."""
+        out: list[Control] = []
+        for app_desc in self.launcher.apps:
+            key = app_desc.key
+
+            def _get(_c, k=key) -> bool:
+                return self.launcher.is_running(k)
+
+            def _set(_c, v, k=key) -> None:
+                if bool(v):
+                    extra = ("--synthetic",) if (k == "sonify-visual" and self.use_synthetic) else ()
+                    self.launcher.start(k, extra_args=extra)
+                else:
+                    self.launcher.stop(k)
+
+            out.append(
+                Control(
+                    app_desc.label[:16],
+                    "apps",
+                    0,
+                    1,
+                    _get,
+                    _set,
+                    toggle=True,
+                    description=f"Launch/stop {app_desc.label}: {app_desc.description}",
+                )
+            )
+        return tuple(out)
 
     def _build_output_controls(self) -> tuple[Control, ...]:
         """Multi-select toggle controls for simultaneous audio output devices."""
@@ -656,6 +710,7 @@ class SonifyTUI(App):
     def on_unmount(self) -> None:
         if getattr(self, "_tick_timer", None) is not None:
             self._tick_timer.stop()
+        self.launcher.stop_all()
         if self.audio_engine is not None:
             self.audio_engine.stop()
         if hasattr(self.source, "close"):
@@ -716,34 +771,33 @@ class SonifyTUI(App):
         self._render_all()
 
     def _render_controls(self) -> Text:
-        out = Text()
-        for i, (_, title) in enumerate(TABS):
-            if i == self.tab_idx:
-                out.append(f" {title} ", style="bold black on #f0b857")
-            else:
-                out.append(f" {title} ", style="dim")
-            out.append(" ")
-        out.append("\n\n")
-
         rows = self._active_tab_controls()
         self.row_idx = min(self.row_idx, max(0, len(rows) - 1))
-        bar_w = 14
-        for idx, c in enumerate(rows):
-            sel = idx == self.row_idx
-            marker = "▸ " if sel else "  "
-            name_style = "bold #f0b857" if sel else "#c8d6d0"
-            pos = c.position(self.ctrl)
-            filled = round(pos * bar_w)
-            bar_str = "█" * filled + "─" * (bar_w - filled)
-            val_str = c.format(self.ctrl)
-            out.append(marker, style="bold #f0b857" if sel else "dim")
-            out.append(f"{c.name:<16}", style=name_style)
-            out.append(f" {bar_str} ", style="#7cc4d9" if sel else "#4b6b75")
-            out.append(f" {val_str}\n", style="bold white" if sel else "#d8e2dc")
+        return render_tabbed_controls(TABS, self.tab_idx, rows, self.row_idx, self.ctrl, bar_w=14)
 
-        if rows:
-            out.append("\n")
-            out.append(rows[self.row_idx].description, style="italic #8fa3a8")
+    def _render_perf_bar(self) -> Text:
+        out = Text()
+        scene_lbl = self.ctrl.scene.replace("-", " ").upper()
+        out.append(f" {scene_lbl} ", style="bold black on #f0b857")
+        out.append("  ")
+        n_live = self.ctrl.active_people_count(self._last_ok)
+        out.append(f" {n_live}/{self.ctrl.max_people} people ", style="bold #0d1214 on #7cc4d9")
+        out.append("  ")
+        if self.ctrl.muted:
+            out.append(" MUTED ", style="bold white on #b83b3b")
+        else:
+            out.append(f" VOL {int(round(self.ctrl.master_gain * 100))}% ", style="bold #0d1214 on #82c49b")
+        out.append("  ")
+        out.append(f"{self.ctrl.bank.timbre} · {self.ctrl.tuning}", style="bold #d8e2dc")
+        out.append("   ")
+        if self.ctrl.diffuser.paused:
+            out.append(" FROZEN ", style="bold black on #e8a849")
+        else:
+            out.append(f"FLOW D={self.ctrl.diffuser.diffusivity:.2f}", style="#7cc4d9")
+        out.append("   ")
+        n_out = len(self.selected_audio_devices)
+        n_apps = self.launcher.running_count()
+        out.append(f"out:{n_out} · apps:{n_apps}", style="dim")
         return out
 
     def _render_voices(self) -> Text:
@@ -759,10 +813,10 @@ class SonifyTUI(App):
             out.append("silent (move or wait for lift)\n", style="dim")
             return out
         for freq, gain, name in pairs[:9]:
-            label = name.replace("_", " ")[:15]
+            label = name.replace("_", " ")[:17]
             filled = round(min(1.0, gain) * 16)
             bar_str = "█" * filled + "·" * (16 - filled)
-            out.append(f"{label:<15} ", style="#d8e2dc")
+            out.append(f"{label:<17} ", style="#d8e2dc")
             out.append(f"{freq:>6.0f} Hz ", style="#7cc4d9")
             out.append(f"{bar_str}\n", style="#e8a849")
         return out
@@ -796,14 +850,12 @@ class SonifyTUI(App):
 
         ctrl_w.update(self._render_controls())
         vox_w.update(self._render_voices())
+        self.query_one("#perf-bar", Static).update(self._render_perf_bar())
 
-        d_state = "PAUSED" if self.ctrl.diffuser.paused else f"D={self.ctrl.diffuser.diffusivity:.2f}"
-        mute_tag = " [MUTED]" if self.ctrl.muted else ""
         bar_w.update(
             Text(
-                f"NORMAL{mute_tag} | {self.source_label} · {self.ctrl.graph} · {d_state} · "
-                f"height={self.ctrl.pitch_cfg.height_anchor:.2f} · {self.audio_label}   "
-                f"[Tab] tab  [j/k] row  [h/l] adjust  [P] pause  [Spc] mute  [q] quit"
+                f"{self.source_label} · {self.ctrl.graph} · {self.audio_label}   "
+                f"[F1-F5] scene  [[/]] vol  [Spc] mute  [P] freeze  [C] calm  [Tab] tab  [q] quit"
             )
         )
 
@@ -865,6 +917,22 @@ class SonifyTUI(App):
         self.ctrl.toggle_diffusion_pause()
         self._render_all()
 
+    def action_drain_energy(self) -> None:
+        self.ctrl.drain_energy()
+        self._render_all()
+
+    def action_vol_up(self) -> None:
+        self.ctrl.master_gain = round(min(1.5, self.ctrl.master_gain + 0.05), 2)
+        self._render_all()
+
+    def action_vol_down(self) -> None:
+        self.ctrl.master_gain = round(max(0.0, self.ctrl.master_gain - 0.05), 2)
+        self._render_all()
+
+    def action_scene(self, name: str) -> None:
+        self.ctrl.apply_scene(name)
+        self._render_all()
+
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Kinetic Sonify — AudioViz-style Textual TUI")
@@ -876,6 +944,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--diffusion-beta", type=float, default=1.5, help="gravity diffusion bias beta (default: 1.5)")
     p.add_argument("--gravity-bias", type=float, default=0.6, help="directional gravity bias (default: 0.6)")
     p.add_argument("--height-anchor", type=float, default=0.8, help="3D height spectral centering strength [0..1] (default: 0.8)")
+    p.add_argument("--scene", choices=DJ_SCENES, default=None, help="initial DJ performance scene (e.g. yoga-flow, ecstatic-dance)")
     p.add_argument("--max-people", type=int, default=None, help="maximum simultaneous people/graphs in view (default: 2 camera, 1 synthetic)")
     p.add_argument("--no-audio", action="store_true", help="disable live audio output")
     p.add_argument("--audio-device", type=str, default=None, help="sounddevice output index or name")
@@ -902,6 +971,7 @@ def main(argv: list[str] | None = None) -> int:
         gravity_bias=args.gravity_bias,
         height_anchor=args.height_anchor,
         max_people=max(1, min(4, int(max_ppl))),
+        scene=args.scene,
         no_audio=args.no_audio,
         audio_device=audio_dev,
     )

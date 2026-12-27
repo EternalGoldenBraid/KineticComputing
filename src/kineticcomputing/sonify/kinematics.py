@@ -319,6 +319,43 @@ class KinematicTracker:
         )
 
 
+TUNING_MODES: tuple[str, ...] = ("continuous", "pentatonic", "harmonic", "fifths")
+
+# Semitone offsets within one octave for warm, clash-free studio scales
+_PENTATONIC_SEMITONES = np.array([0.0, 2.0, 4.0, 7.0, 9.0, 12.0], dtype=np.float64)
+_FIFTHS_SEMITONES = np.array([0.0, 7.0, 12.0], dtype=np.float64)
+
+
+def quantize_frequencies(
+    freqs: np.ndarray,
+    tuning: str = "continuous",
+    root_hz: float = 110.0,
+) -> np.ndarray:
+    """Optionally snap continuous frequencies onto a resonant musical lattice.
+
+    ``continuous`` returns ``freqs`` unchanged. ``pentatonic`` and ``fifths`` snap
+    in log-frequency (cents) space; ``harmonic`` snaps to integer overtones of
+    ``root_hz`` so multiple moving dancers form pure resonant chords.
+    """
+    arr = np.asarray(freqs, dtype=np.float64)
+    if tuning == "continuous" or arr.size == 0:
+        return arr.copy()
+    root = max(float(root_hz), 20.0)
+    safe = np.maximum(arr, 1.0)
+    if tuning == "harmonic":
+        k = np.maximum(1.0, np.round(safe / root))
+        return k * root
+    if tuning in ("pentatonic", "fifths"):
+        grid = _PENTATONIC_SEMITONES if tuning == "pentatonic" else _FIFTHS_SEMITONES
+        semi = 12.0 * np.log2(safe / root)
+        octave = np.floor(semi / 12.0)
+        rem = semi - 12.0 * octave
+        idx = np.argmin(np.abs(rem[:, None] - grid[None, :]), axis=1)
+        snapped = 12.0 * octave + grid[idx]
+        return root * (2.0 ** (snapped / 12.0))
+    return arr.copy()
+
+
 @dataclass
 class PitchConfig:
     f_min: float = 110.0

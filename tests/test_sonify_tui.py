@@ -17,24 +17,38 @@ def test_sonify_tui_mounts_navigates_tabs_and_adjusts_controls() -> None:
             await pilot.pause()
 
             assert app.tab_idx == 0
-            # Navigate down to height anchor (index 4 in pitch tab) and nudge down
+            # Navigate down to height anchor (index 7 in deck tab) and nudge down
             h0 = app.ctrl.pitch_cfg.height_anchor
-            for _ in range(4):
+            for _ in range(7):
                 await pilot.press("j")
             await pilot.press("h")
             assert app.ctrl.pitch_cfg.height_anchor < h0
 
-            # Switch to Diffusion tab via Tab and pause diffusion via p
+            # Switch to Sound tab via Tab, apply Yoga Flow scene via f1, adjust master vol via [
             await pilot.press("tab")
             assert app.tab_idx == 1
+            await pilot.press("f1")
+            assert app.ctrl.scene == "yoga-flow"
+            assert app.ctrl.tuning == "pentatonic"
+            assert app.ctrl.bank.timbre == "cello-modal"
+
+            v0 = app.ctrl.master_gain
+            await pilot.press("[")
+            assert app.ctrl.master_gain < v0
+
+            # Freeze diffusion via p and mute via space
             assert app.ctrl.diffuser.paused is False
             await pilot.press("p")
             assert app.ctrl.diffuser.paused is True
 
-            # Mute toggle via space
             assert app.ctrl.muted is False
             await pilot.press("space")
             assert app.ctrl.muted is True
+
+            # Apps tab (6) lists companion visual launchers
+            await pilot.press("6")
+            assert app.tab_idx == 5
+            assert len(app._active_tab_controls()) >= 4
 
     asyncio.run(_run())
 
@@ -42,7 +56,7 @@ def test_sonify_tui_mounts_navigates_tabs_and_adjusts_controls() -> None:
 def test_build_sonify_controls_covers_all_tabs() -> None:
     ctrls = build_sonify_controls()
     cats = {c.category for c in ctrls}
-    assert cats == {"pitch", "diffusion", "voices", "source"}
+    assert cats == {"deck", "sound", "flow", "people"}
 
 
 def test_sonify_tui_multi_person_and_multi_output_toggle() -> None:

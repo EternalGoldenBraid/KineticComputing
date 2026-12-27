@@ -28,9 +28,19 @@ from kineticcomputing.sonify.kinematics import (
     PitchConfig,
     SPECTRAL_PRESETS,
     SlotMatcher,
+    TUNING_MODES,
     VOICE_PRESETS,
     map_kinematics_to_voices,
+    quantize_frequencies,
     replicate_skeleton,
+)
+
+DJ_SCENES: tuple[str, ...] = (
+    "yoga-flow",
+    "stillness-cascade",
+    "ecstatic-dance",
+    "hand-harp",
+    "raw-physics",
 )
 from kineticcomputing.sonify.synth import (
     AudioEngine,
@@ -477,11 +487,130 @@ class SonifyController:
             raise ValueError(f"Unknown spectral_preset {spectral_preset!r}; expected one of {tuple(SPECTRAL_PRESETS)}")
         self.voice_preset = voice_preset
         self.spectral_preset = spectral_preset
+        self.master_gain: float = 1.0
+        self.tuning: str = "continuous"
+        self.root_hz: float = 110.0
+        self.scene: str = "raw-physics"
         self.muted = bool(muted)
         self.paused = bool(paused)
         self._last_state: KinematicState | None = None
         self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
         self._last_gains = np.zeros(n, dtype=float)
+
+    def active_people_count(self, ok: np.ndarray | None = None) -> int:
+        arr = ok if ok is not None else (self._last_state.ok if self._last_state is not None else None)
+        if arr is None:
+            return 0
+        nb = self.base_skeleton.n
+        return sum(1 for p in range(self.max_people) if bool(np.any(arr[p * nb : (p + 1) * nb])))
+
+    def drain_energy(self) -> None:
+        """Smoothly silence the diffusion energy field (DJ calm/reset)."""
+        self.diffuser.reset()
+
+    def apply_scene(self, scene: str) -> str:
+        """Apply a named dance/yoga performance preset in one step."""
+        presets: dict[str, dict[str, object]] = {
+            "yoga-flow": {
+                "timbre": "cello-modal",
+                "tuning": "pentatonic",
+                "root_hz": 110.0,
+                "reverb_mix": 0.55,
+                "reverb_decay": 0.72,
+                "diffusivity": 0.55,
+                "decay": 0.35,
+                "gravity_beta": 1.8,
+                "f_min": 90.0,
+                "f_max": 660.0,
+                "height_anchor": 0.85,
+                "node_span_oct": 0.65,
+                "gravity_bias": 0.75,
+            },
+            "stillness-cascade": {
+                "timbre": "cello-string",
+                "tuning": "harmonic",
+                "root_hz": 73.4,
+                "reverb_mix": 0.62,
+                "reverb_decay": 0.78,
+                "diffusivity": 0.40,
+                "decay": 0.25,
+                "gravity_beta": 2.2,
+                "f_min": 73.4,
+                "f_max": 734.0,
+                "height_anchor": 0.90,
+                "node_span_oct": 0.70,
+                "gravity_bias": 0.85,
+            },
+            "ecstatic-dance": {
+                "timbre": "cello-string",
+                "tuning": "pentatonic",
+                "root_hz": 110.0,
+                "reverb_mix": 0.30,
+                "reverb_decay": 0.48,
+                "diffusivity": 0.25,
+                "decay": 0.95,
+                "gravity_beta": 1.2,
+                "f_min": 80.0,
+                "f_max": 1320.0,
+                "height_anchor": 0.70,
+                "node_span_oct": 1.0,
+                "gravity_bias": 0.60,
+            },
+            "hand-harp": {
+                "graph": "hand21",
+                "timbre": "cello-modal",
+                "tuning": "pentatonic",
+                "root_hz": 146.8,
+                "reverb_mix": 0.45,
+                "reverb_decay": 0.65,
+                "diffusivity": 0.30,
+                "decay": 0.55,
+                "gravity_beta": 1.5,
+                "f_min": 146.8,
+                "f_max": 1760.0,
+                "height_anchor": 0.90,
+                "node_span_oct": 0.75,
+                "gravity_bias": 0.70,
+            },
+            "raw-physics": {
+                "timbre": "sine",
+                "tuning": "continuous",
+                "root_hz": 110.0,
+                "reverb_mix": 0.35,
+                "reverb_decay": 0.55,
+                "diffusivity": 0.40,
+                "decay": 0.45,
+                "gravity_beta": 1.5,
+                "f_min": 110.0,
+                "f_max": 880.0,
+                "height_anchor": 0.80,
+                "node_span_oct": 0.75,
+                "gravity_bias": 0.60,
+            },
+        }
+        cfg = presets.get(scene)
+        if cfg is None:
+            return self.scene
+        if "graph" in cfg and str(cfg["graph"]) != self.graph:
+            self.set_graph(str(cfg["graph"]))
+        self.bank.timbre = str(cfg["timbre"])
+        self.bank.reverb_mix = float(cfg["reverb_mix"])
+        self.bank.reverb_decay = float(cfg["reverb_decay"])
+        self.tuning = str(cfg["tuning"])
+        self.root_hz = float(cfg["root_hz"])
+        self.diffuser.diffusivity = float(cfg["diffusivity"])
+        self.diffuser.decay = float(cfg["decay"])
+        self.diffuser.gravity_beta = float(cfg["gravity_beta"])
+        self.pitch_cfg = replace(
+            self.pitch_cfg,
+            f_min=float(cfg["f_min"]),
+            f_max=float(cfg["f_max"]),
+            height_anchor=float(cfg["height_anchor"]),
+            node_span_oct=float(cfg["node_span_oct"]),
+            gravity_bias=float(cfg["gravity_bias"]),
+        )
+        self.scene = scene
+        return self.scene
 
     def active_nodes(self) -> tuple[int, ...]:
         base = GRAPH_VOICE_PRESETS[self.graph][self.voice_preset]
@@ -555,7 +684,9 @@ class SonifyController:
             )
         else:
             freqs, gains = map_kinematics_to_voices(state, self.pitch_cfg, active_nodes=active)
-        out_gains = np.zeros_like(gains) if self.muted else gains
+        freqs = quantize_frequencies(freqs, tuning=self.tuning, root_hz=self.root_hz)
+        scaled = np.clip(gains * float(self.master_gain), 0.0, 1.5)
+        out_gains = np.zeros_like(scaled) if self.muted else scaled
         self.bank.set_targets(freqs, out_gains)
         self._last_state = state
         self._last_freqs = freqs.copy()

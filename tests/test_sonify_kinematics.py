@@ -297,6 +297,20 @@ def test_slot_matcher_preserves_person_identity_across_detection_reordering() ->
     assert X1[3, 0] > 0 and X2[3, 0] > 0
 
 
+def test_quantize_frequencies_modes() -> None:
+    from kineticcomputing.sonify.kinematics import quantize_frequencies
+
+    raw = np.array([115.0, 212.0, 340.0, 560.0], dtype=np.float64)
+    np.testing.assert_allclose(quantize_frequencies(raw, "continuous", root_hz=110.0), raw)
+
+    harm = quantize_frequencies(raw, "harmonic", root_hz=110.0)
+    np.testing.assert_allclose(harm, [110.0, 220.0, 330.0, 550.0])
+
+    penta = quantize_frequencies(raw, "pentatonic", root_hz=110.0)
+    semi = np.round(12.0 * np.log2(penta / 110.0)) % 12
+    assert set(semi.tolist()).issubset({0.0, 2.0, 4.0, 7.0, 9.0})
+
+
 def test_gravity_direction_biases_ascent_higher_and_descent_lower() -> None:
     """Identical-magnitude acceleration opposing gravity (+y) should yield higher freq & gain than descent (-y)."""
     from kineticcomputing.sonify.kinematics import KinematicState
