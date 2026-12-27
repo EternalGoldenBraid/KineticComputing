@@ -524,6 +524,11 @@ class SonifyController:
         self.bank.reverb_decay = new_decay
         return new_decay
 
+    def step_gravity_bias(self, delta: float) -> float:
+        new_bias = round(float(np.clip(self.pitch_cfg.gravity_bias + float(delta), 0.0, 1.0)), 2)
+        self.pitch_cfg = replace(self.pitch_cfg, gravity_bias=new_bias)
+        return new_bias
+
     def toggle_mute(self) -> bool:
         self.muted = not self.muted
         if self.muted:
@@ -558,6 +563,9 @@ class SonifyController:
             return True
         if key == pg.K_r:
             self.step_reverb_decay(0.05 if (unicode == "R" or shift) else -0.05)
+            return True
+        if key == pg.K_d:
+            self.step_gravity_bias(0.1 if (unicode == "D" or shift) else -0.1)
             return True
         if key == pg.K_SPACE:
             self.toggle_mute()
@@ -874,7 +882,7 @@ class SonifyViewer:
         graph_short = "pose33" if controller.graph == "mp_pose33" else controller.graph
         cards = (
             ("TIMBRE / MODE", f"{controller.bank.timbre} · {mode_short}", T.ACCENT, cfg.quant_strength),
-            ("BAND", f"{controller.spectral_preset} ({band_lbl})", T.MIST, None),
+            ("BAND / GRAVITY", f"{controller.spectral_preset} · grav {cfg.gravity_bias:.1f}", T.MIST, cfg.gravity_bias),
             ("GRAPH / VOICES", f"{graph_short} · {controller.voice_preset}", T.SAGE, None),
             ("REVERB", f"decay {controller.bank.reverb_decay:.2f}", T.GOLD, controller.bank.reverb_decay / 0.9),
         )
@@ -939,7 +947,7 @@ class SonifyViewer:
         fy = rect.bottom - 38
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
         f1 = "T timbre · G graph · M mode · [/] EDO · Q/q · B band"
-        f2 = "V voices · R/r rev · C cam · A aud · I img · F full · Spc"
+        f2 = "D/d grav · V vox · R/r rev · C cam · A aud · I · F · Spc"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
         surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
 
@@ -974,6 +982,7 @@ def _build_parser() -> argparse.ArgumentParser:
     src.add_argument("--camera", type=int, default=None, help="use live webcam at given index (default: try 0, fallback synthetic)")
     p.add_argument("--graph", choices=GRAPH_NAMES, default="mp_pose33", help="pose graph topology (default: mp_pose33)")
     p.add_argument("--timbre", choices=TIMBRE_MODES, default="sine", help="synthesizer timbre/basis (default: sine)")
+    p.add_argument("--gravity-bias", type=float, default=0.6, help="directional gravity bias in [0, 1] (0 = isotropic, default: 0.6)")
     p.add_argument("--ir", type=str, default=None, help="optional WAV impulse response to extract modal basis from")
     p.add_argument("--audio-device", type=int, default=None, help="sounddevice output device index (see --list-devices)")
     p.add_argument("--list-devices", action="store_true", help="list available RGB cameras and audio output devices and exit")
@@ -1020,7 +1029,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     modal_basis = load_ir_wav(args.ir) if args.ir else default_cello_basis()
     source = _open_source(synthetic=use_synthetic, camera=args.camera, graph=args.graph)
-    controller = SonifyController(graph=args.graph, timbre=args.timbre, modal_basis=modal_basis)
+    pitch_cfg = PitchConfig(gravity_bias=float(np.clip(args.gravity_bias, 0.0, 1.0)))
+    controller = SonifyController(pitch_cfg=pitch_cfg, graph=args.graph, timbre=args.timbre, modal_basis=modal_basis)
 
     engine: AudioEngine | None = None
     audio_ok = False

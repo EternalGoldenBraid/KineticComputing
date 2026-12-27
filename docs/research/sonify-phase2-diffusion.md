@@ -42,12 +42,12 @@ For each visible edge $(i, j) \in E$ with unit direction $\hat{d}_{ij} = \frac{x
 
 *(Alternative to test: keep $L$ symmetric and add a gravity potential $V_i = \beta\, (x_i \cdot \hat{\mathbf{g}})$ as a diagonal Schrödinger/Fokker–Planck term $(L + \operatorname{diag}(V))\, e$, which guarantees real eigenvalues and a clean stationary ground-state mode for any pose.)*
 
-## 3. Opposing gravity & "spectral lift" *(next experiment after base diffusion)*
+## 3. Opposing gravity & "spectral lift" *(Step 0 — wired in before diffusion)*
 
-A key physical intuition to investigate once base diffusion is audible:
-
-- **Opposing gravity feels generative ("spectral lift"):** accelerating *against* gravity ($\mathbf{a}_i \cdot (-\hat{\mathbf{g}}) > 0$, doing upward work against weight) should excite, lift, or brighten the spectrum — and may modulate diffusivity $D$ (accelerating how energy spreads through the graph).
-- **The push-vs-fall ambiguity:** from pure kinematics $(x, v, a)$, it is hard to tell whether downward acceleration is active muscular push along gravity or simply falling at the mercy of gravity (especially without ground reaction forces or IMUs). Rather than guessing a complex biomechanical model up front, we start with plain gravity-aware diffusion first and use live listening to see what opposing-gravity terms genuinely add.
+- **Implemented pre-diffusion (`src/kineticcomputing/sonify/kinematics.py`, `app.py`):** Before coupling nodes via the Laplacian, each node's acceleration is projected onto the upward axis $-\hat{\mathbf{g}}$ via $c_i = (\mathbf{a}_i \cdot (-\hat{\mathbf{g}})) / \|\mathbf{a}_i\| \in [-1, +1]$. With tunable `gravity_bias` $\gamma \in [0, 1]$ (default `0.6`, live hotkey `D`/`d`, CLI `--gravity-bias`):
+  - **Spectral axis:** $s_i = s_{\text{base}, i}^{\,\exp(-\gamma\, c_i)}$ shifts ascending / opposing-gravity acceleration ($c_i > 0$, storing potential energy) toward higher frequencies and descending acceleration ($c_i < 0$, releasing potential energy) toward lower frequencies, while leaving purely horizontal motion ($c_i = 0$) and stillness ($s_{\text{base}} = 0$) invariant.
+  - **Imbued energy:** $g_i = \operatorname{clip}\!\big(\tanh(u_i)\,(1 + 0.35\,\gamma\, c_i),\, 0,\, 1\big)$ gives ascending motion brighter energy and descent a softer, deeper release.
+- **The push-vs-fall ambiguity:** from pure kinematics $(x, v, a)$, it is still hard to tell whether downward acceleration is active muscular push along gravity or simply falling at the mercy of gravity (especially without ground reaction forces or IMUs). Auditioning this directional bias live is the fastest way to feel what opposing-gravity terms add before layering on graph diffusion.
 
 ## 4. Stability & computational step size
 

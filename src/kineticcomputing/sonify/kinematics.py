@@ -242,6 +242,8 @@ class PitchConfig:
     mode: str = "continuous"  # one of "continuous", "edo", "harmonic"
     edo_steps: int = 12  # K in 2^(1/K) equal division of the octave
     quant_strength: float = 0.0  # 0.0 = continuous, 1.0 = full snap to grid
+    gravity_dir: tuple[float, float, float] = (0.0, -1.0, 0.0)  # unit downward vector
+    gravity_bias: float = 0.6  # 0.0 = isotropic; >0 lifts opposing-gravity freq & energy
 
 
 def quantize_frequency(freqs: np.ndarray, cfg: PitchConfig) -> np.ndarray:
@@ -275,7 +277,13 @@ def map_kinematics_to_voices(
     cfg: PitchConfig,
     active_nodes: Sequence[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Map per-node kinematic state to voice frequencies (Hz) and gains in [0, 1]."""
+    """Map per-node kinematic state to voice frequencies (Hz) and gains in [0, 1].
+
+    When `cfg.gravity_bias > 0`, projects each node's acceleration onto `-gravity_dir`
+    so opposing gravity (ascension / storing potential energy) shifts toward higher
+    frequency and energy, while descending along gravity shifts toward lower frequency
+    and softer energy. Horizontal motion (`a · g = 0`) is invariant.
+    """
     n = state.accel.shape[0]
     active = np.asarray(state.ok, dtype=bool) & (state.accel > cfg.still_threshold)
     if active_nodes is not None:
@@ -285,10 +293,30 @@ def map_kinematics_to_voices(
         active = active & node_mask
 
     u = np.maximum(0.0, state.accel - cfg.still_threshold) / max(float(cfg.accel_ref), 1e-6)
-    gains = np.where(active, np.tanh(u), 0.0).astype(np.float64)
+    s_base = np.clip(np.tanh(0.7 * u), 0.0, 1.0)
+    g_base = np.tanh(u)
+
+    gamma = float(np.clip(cfg.gravity_bias, 0.0, 1.0))
+    if gamma > 0.0:
+        g_vec = np.asarray(cfg.gravity_dir, dtype=np.float64)
+        g_norm = float(np.linalg.norm(g_vec))
+        if g_norm > 1e-9:
+            up_hat = -g_vec / g_norm
+            # Signed cosine of acceleration against gravity in [-1, +1]
+            cos_up = np.clip((state.a @ up_hat) / np.maximum(state.accel, 1e-9), -1.0, 1.0)
+            s = np.where(s_base > 0.0, np.power(np.maximum(s_base, 1e-12), np.exp(-gamma * cos_up)), 0.0)
+            g_mod = np.clip(g_base * (1.0 + 0.35 * gamma * cos_up), 0.0, 1.0)
+        else:
+            s = s_base
+            g_mod = g_base
+    else:
+        s = s_base
+        g_mod = g_base
+
+    gains = np.where(active, g_mod, 0.0).astype(np.float64)
 
     f_min = max(float(cfg.f_min), 1e-6)
     f_max = max(float(cfg.f_max), 1e-6)
-    raw_freqs = f_min * np.power(f_max / f_min, np.clip(np.tanh(0.7 * u), 0.0, 1.0))
+    raw_freqs = f_min * np.power(f_max / f_min, np.clip(s, 0.0, 1.0))
     freqs_hz = quantize_frequency(raw_freqs, cfg).astype(np.float64)
     return freqs_hz, gains

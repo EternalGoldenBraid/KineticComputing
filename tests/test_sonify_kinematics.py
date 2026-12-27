@@ -235,3 +235,45 @@ def test_sub_audible_spectral_range_allows_below_20hz() -> None:
     assert gains[0] > 0.0
     assert 5.0 <= freqs[0] < 20.0
 
+
+def test_gravity_direction_biases_ascent_higher_and_descent_lower() -> None:
+    """Identical-magnitude acceleration opposing gravity (+y) should yield higher freq & gain than descent (-y)."""
+    from kineticcomputing.sonify.kinematics import KinematicState
+
+    a_mag = 3.0
+    a = np.array(
+        [
+            [0.0, +a_mag, 0.0],  # ascending / opposing gravity (-g_hat)
+            [a_mag, 0.0, 0.0],   # horizontal (orthogonal to gravity)
+            [0.0, -a_mag, 0.0],  # descending / along gravity (+g_hat)
+        ],
+        dtype=np.float64,
+    )
+    zeros = np.zeros_like(a)
+    state = KinematicState(
+        t=1.0,
+        x=zeros,
+        v=zeros,
+        a=a,
+        j=zeros,
+        speed=np.zeros(3),
+        accel=np.linalg.norm(a, axis=-1),
+        jerk=np.zeros(3),
+        ok=np.ones(3, dtype=bool),
+    )
+
+    cfg_g = PitchConfig(f_min=110.0, f_max=880.0, gravity_bias=0.6)
+    freqs_g, gains_g = map_kinematics_to_voices(state, cfg_g)
+    assert freqs_g[0] > freqs_g[1] > freqs_g[2]
+    assert gains_g[0] > gains_g[1] > gains_g[2] > 0.0
+
+    # Zero gravity_bias restores exact isotropic Phase 1 behavior
+    cfg_iso = PitchConfig(f_min=110.0, f_max=880.0, gravity_bias=0.0)
+    freqs_iso, gains_iso = map_kinematics_to_voices(state, cfg_iso)
+    np.testing.assert_allclose(freqs_iso, freqs_iso[1])
+    np.testing.assert_allclose(gains_iso, gains_iso[1])
+    # Horizontal motion is invariant between gravity_bias=0.6 and gravity_bias=0.0
+    np.testing.assert_allclose(freqs_g[1], freqs_iso[1])
+    np.testing.assert_allclose(gains_g[1], gains_iso[1])
+
+
