@@ -68,19 +68,20 @@ Run the first real two-camera test pose-graph only. If the reprojection plot and
 - **Synthetic test:** Project rigid room corners + a nearly planar moving hand into 2–3 cameras with perturbed initial `K` (e.g. 50° guess for a 60° camera); assert that adding static background factors reduces pose error and `focal_sd_px` relative to pose-graph-only.
 - **Risks & deferrals:** Fails on blank walls or >45° viewpoint gaps; adds a one-shot matching step per pair. Deferred: 3D Gaussian splatting (heavy, lighting drift), wall QR/ArUco markers, and camera colour-profile calibration.
 
-## WP7.26c: Calibrated two-hand association (proposal — after single-hand baseline)
+## WP7.26c: Calibrated multi-instance pose-graph association (proposal — after single-hand baseline)
 
-During calibration (`C` screen), a cheap single-hand guard skips any frame where a camera sees more than one hand (`"2 hands, frame skipped"`), while still passing all hands to clap sync (`Z`). Uncalibrated descriptor matching is skipped because the guard covers calibration.
+During calibration (`C` screen), a cheap single-instance guard skips any frame where a camera sees more than one hand (`"2 hands, frame skipped"`), while still passing all hands to clap sync (`Z`). Uncalibrated descriptor matching is skipped because the guard covers calibration.
 
-Once cameras are calibrated, live 3D fusion needs to associate up to two hands across cameras rather than picking `pointer_hand` independently per camera:
+Once cameras are calibrated, live 3D fusion should be **pose-graph agnostic** — working identically for one or two hands, full body (`MP_POSE33`), face, or any `Skeleton(n, edges)` from `graph.py`, rather than picking one hand independently per camera:
 
-- **Two-way assignment (`2×2`):** For two cameras seeing up to two hands, evaluate the two pairings (`(A0↔B0, A1↔B1)` vs `(A0↔B1, A1↔B0)`) using a cheap combined score:
-  1. Mean epipolar / triangulated reprojection error across the 21-node graph.
-  2. 1-hop `HAND21` bone-length consistency of the triangulated 3D hands.
-  3. 3D distance to each hand's previous track.
-  4. MediaPipe `handedness` (`Left`/`Right`) as a soft tie-breaker only (since back-of-hand views flip it).
-- **Two `Fuser3D` tracks:** Maintain one 21-node `Fuser3D` per hand slot in `MultiCamHandInput` instead of a single shared filter.
-- **Synthetic test:** Two moving hands in two calibrated cameras with swapped detection order and flipped handedness in one camera; assert both `Fuser3D` tracks stay locked to the right physical hand without hybridising.
+- **Edge length generalizes bone length:** Every rigid anatomical edge `e = (u, v) ∈ E` (finger bones, limb segments, cranial face edges) has a shared length `L_e`. Non-rigid edges (mouth opening, torso flex) carry a larger length variance `σ_e` (or are excluded from the rigid edge set), so one edge-length factor covers hands, bodies, and faces uniformly.
+- **Graph-agnostic `M × M` cross-camera association:** Given `M` detected instances of a graph in each camera (e.g. `M = 2` for two hands or two people), solve the small linear assignment (`scipy.optimize.linear_sum_assignment`; 2-way check for `M = 2`) using a graph-agnostic pairwise cost:
+  1. Mean epipolar / triangulated reprojection error across shared visible nodes.
+  2. Edge-length consistency over the graph's rigid edges `E` (weighted by `σ_e`).
+  3. 3D distance to each active track's predicted `Fuser3D` state.
+  4. Optional estimator label (e.g. handedness for hands; empty for body/face) as a soft tie-breaker only.
+- **Per-instance `Fuser3D(n)` tracks:** Maintain one `Fuser3D(n)` per active instance slot (matching `slots.py`) instead of a single shared filter.
+- **Synthetic test:** Two moving instances of a generic `Skeleton(n, edges)` (e.g. `HAND21` and `MP_POSE33`) in two calibrated cameras with swapped detection order and flipped/absent labels; assert both `Fuser3D` tracks stay locked to the right physical instance without hybridising.
 
 ## Status
 
