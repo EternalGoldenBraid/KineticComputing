@@ -497,6 +497,15 @@ class CameraSelect:
     def chosen(self) -> list[int]:
         return [d.index for d in self.devices if d.tag in self.on]
 
+    def bg_text(self, label) -> tuple[str, bool] | None:
+        """(line, ok) for the background features of the camera on this row, None for the reference or when nothing was tried."""
+        st = self.bg_state.get(label.split()[0])
+        if not st:
+            return None
+        if st.get("ok"):
+            return f"   bg: {st['n_inliers']} matches ({100 * st['inlier_ratio']:.0f} % inliers), used", True
+        return "   bg: hand only - " + ("; ".join(st.get("reasons") or ["no background match"])), False
+
     def why(self, label, tg) -> list[str]:
         """The calibrator's reasons for the device whose row label starts with its tag."""
         tag = label.split()[0]
@@ -701,6 +710,13 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
             while font.size(txt)[0] > w - x0 - 8 and len(txt) > 8:
                 txt = txt[:-2]
             surf.blit(font.render(txt + ("…" if len(txt) < len(line) + 5 else ""), True, T.DIM), (x0, y - 8))
+            y += 14
+        bg = sel.bg_text(label)
+        if bg:  # background features (WP7.26b): the count that calibrates, or why the hand is used instead
+            text, ok = bg
+            while font.size(text)[0] > w - x0 - 8 and len(text) > 8:
+                text = text[:-2]
+            surf.blit(font.render(text, True, T.SAGE if ok else T.DIM), (x0, y - 8))
             y += 14
     for line in timing_lines(font, sel, w - x0 - 8):
         surf.blit(font.render(line, True, T.TEXT if sel.delays.active() else T.CLAY), (x0, y))

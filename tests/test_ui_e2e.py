@@ -4,6 +4,7 @@ Synthetic capture backend by default (no frame is read or saved); KINETIC_REAL_C
 Screenshots go to tmp_path (data/ui-shots when run by hand through `python -m kineticcomputing.interface.uidriver`)."""
 
 import os
+from pathlib import Path
 
 import numpy as np
 
@@ -432,3 +433,65 @@ def test_j_two_hands_temporal_pairing_calibrates_from_scratch(ui):
     assert "paired" in seen["paired_status"], seen
     assert seen["final_verdicts"].get("4:RGB") == "agree", seen["final_verdicts"]
 
+
+
+def _text_on_screen(png, text, colour, x_min=0) -> bool:
+    """Whether `text` rendered in `colour` appears pixel for pixel in the screenshot at x >= x_min (a perception check without a viewer)."""
+    import pygame as pg
+
+    pg.init()
+    s = pg.font.Font(None, 20).render(text, True, colour)
+    tpl, mask = pg.surfarray.array3d(s).astype(int), pg.surfarray.array_alpha(s) == 255
+    im = pg.surfarray.array3d(pg.image.load(str(png))).astype(int)
+    W, H = tpl.shape[:2]
+    first = np.argwhere(mask)[0]
+    for x, y in np.argwhere((im == tpl[tuple(first)]).all(2)):
+        x0, y0 = x - first[0], y - first[1]
+        if x0 >= x_min and y0 >= 0 and x0 + W <= im.shape[0] and y0 + H <= im.shape[1] and (im[x0:x0 + W, y0:y0 + H][mask] == tpl[mask]).all():
+            return True
+    return False
+
+
+def _bg_scenario(ui, room, no_hand, seen, wait_agree):
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("3")  # the two RGB cameras: the IR camera has no colour, so no background features (it needs the hand)
+        yield from ui.until(lambda: len(ui.select.bg_state) >= 1, 400, "the background state")
+        if wait_agree:
+            yield from ui.until(lambda: all(v in ("agree", "reference") for v in ui.state()["camera_select"]["verdicts"].values()), 900, "all cameras to agree")
+        yield 30
+        seen["bg"] = {k: dict(v) for k, v in ui.select.bg_state.items()}
+        seen["verdicts"] = dict(ui.state()["camera_select"]["verdicts"])
+        seen["text"] = {r[0]: ui.select.bg_text(r[0]) for r in ui.select.rows(ui.select.targets())}
+        ui.shot(f"bg_{room}")
+        ui.press("escape"); yield 5
+        ui.quit()
+
+    return scenario
+
+
+def test_k_background_features_calibrate_without_a_hand_and_a_blank_wall_falls_back(ui):
+    """WP7.26b through the real entry point: a textured wall calibrates the cameras with no hand in view; a blank wall shows why the hand is used."""
+    out = {}
+    try:
+        for room, no_hand in (("texture", True), ("blank", False)):
+            uidriver.GeoWorker.ROOM, uidriver.GeoWorker.NO_HAND = room, no_hand
+            seen = out[room] = {}
+            u = UIDriver(ui.out)
+            u.run(lambda: app.main([]), _bg_scenario(u, room, no_hand, seen, wait_agree=no_hand))
+    finally:
+        uidriver.GeoWorker.ROOM, uidriver.GeoWorker.NO_HAND = None, False
+    tex, blank = out["texture"], out["blank"]
+    rgb = [k for k, v in tex["bg"].items() if v["ok"]]
+    assert rgb and all(tex["bg"][k]["n_inliers"] >= 25 for k in rgb) and all(v in ("agree", "reference") for v in tex["verdicts"].values()), tex
+    assert all(not v["ok"] and v["fallback"] and v["reasons"] for v in blank["bg"].values()), blank["bg"]
+    assert all(t is not None and not t[1] and "hand only" in t[0] for k, t in blank["text"].items() if t), blank["text"]
+    from kineticcomputing.interface import theme as T
+
+    for room, col in (("texture", T.SAGE), ("blank", T.DIM)):  # the line is on the screen, whole, in the right colour (the viewer is not needed for this)
+        shot = next(p for p in sorted(Path(ui.out).glob(f"*bg_{room}.png")))
+        line = next(t for t in out[room]["text"].values() if t)
+        assert _text_on_screen(shot, line[0][:30], col, 700), (room, line)

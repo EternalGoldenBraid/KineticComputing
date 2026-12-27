@@ -59,3 +59,16 @@ Live camera frames exist only as small in-memory RGB copies for on-screen thumbn
 ## Reprojection-error plot (status, 2026-12-27)
 
 `calibproof.ReprojPlot`: one line per camera, mean landmark-to-reprojection distance in px, a fixed 30 s window (bounded in time and in samples), y axis to a 1-2-5 ceiling, x axis "seconds ago", legend with the latest value per camera. It sits in the proof panel (`T`) on the `C` screen and in the in-app pane's proof panel (it is skipped when less than about 200 px remain below the depth line, so the bone bars keep their room). It is a consistency measure between cameras, not accuracy against ground truth. Synthetic only; the plot was checked by pixel tests (nothing drawn outside its rect, each camera's colour present, lower error plots lower), not by eye. Open: in-app pane wiring with Moss, and a taller pane so it fits.
+
+## WP7.26b status: background features on the C screen (Vernier, 2026-05-23)
+
+Status: **finding, synthetic only**. Each non-reference row on the `C` screen now shows the background-feature state under the calibrator reasons: `bg: N matches (X % inliers), used`, or `bg: hand only - <reasons>`.
+
+Driver scenario `test_k` (`tests/test_ui_e2e.py`), through the real entry point with textured synthetic room frames (three depth layers):
+
+- No hand: the RGB camera calibrates from background matches alone (311 inliers, 99 %, verdict agree).
+- Blank wall: falls back cleanly ("too few background features (blank wall?)"), hand used.
+- A single flat textured wall is refused by the calibrator ("little parallax", "points nearly planar"), so a real room needs depth.
+- IR cameras are grey, have no background features and need the hand.
+
+Inspection: the screenshots were checked by a pixel-exact match of the rendered line in the expected colour (no image viewer); an eye check is left to a reviewer.

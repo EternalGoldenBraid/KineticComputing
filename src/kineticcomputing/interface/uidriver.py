@@ -136,11 +136,53 @@ def hand_cloud(t: float) -> np.ndarray:
     return tmpl @ (Ry @ Rx).T + c
 
 
+def room_frame(pose, kind: str, grey: bool = False, wall_z: float = 3.0, seed: int = 7) -> np.ndarray:
+    """(480, 640, 3) uint8 view of a wall at z = `wall_z` m through `pose` (world -> camera). 'texture' is a fixed multi-scale colour noise
+    painted on the wall (same wall for every camera, so features match across views); 'blank' is one tint with faint sensor noise."""
+    import cv2
+
+    w, h = SIZE
+    if kind == "blank":
+        f = np.full((h, w, 3), (120, 140, 165), np.uint8)
+        return np.clip(f + np.random.default_rng(seed).normal(0, 0.7, f.shape), 0, 255).astype(np.uint8)
+    def texture(sd):
+        rng = np.random.default_rng(sd)
+        tex = np.zeros((1024, 1024, 3), np.float32)
+        for sigma, amp in ((1.5, 30), (4, 35), (12, 30)):
+            n = cv2.GaussianBlur(rng.normal(0, 1, tex.shape).astype(np.float32), (0, 0), sigma)
+            tex += amp * n / n.std()
+        return np.clip(128 + tex, 0, 255).astype(np.uint8)
+
+    u, v = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+    rays = (np.linalg.inv(pose.K) @ np.stack([u.ravel(), v.ravel(), np.ones(u.size)])).T @ pose.R  # world-frame directions
+    c = -pose.R.T @ pose.t
+    per_m = 300.0  # texture pixels per metre
+    # a far wall and a nearer shelf in front of part of it: one plane alone is degenerate for pose (no depth structure, little parallax)
+    img, depth = np.zeros((h, w, 3), np.uint8), np.full(h * w, np.inf)
+    for z, box, sd in ((wall_z, None, seed), (1.4, (-0.55, 0.25, -0.35, 0.45), seed + 1), (2.2, (0.1, 0.9, -0.4, 0.2), seed + 2)):
+        s_ = (z - c[2]) / rays[:, 2]
+        X, Y = c[0] + s_ * rays[:, 0], c[1] + s_ * rays[:, 1]
+        hit = (s_ > 0) & (s_ < depth)
+        if box is not None:
+            hit &= (X > box[0]) & (X < box[1]) & (Y > box[2]) & (Y < box[3])
+        layer = cv2.remap(texture(sd), (X * per_m + 512).reshape(h, w).astype(np.float32), (Y * per_m + 512).reshape(h, w).astype(np.float32),
+                          cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        m = hit.reshape(h, w)
+        img[m] = layer[m]
+        depth[hit] = s_[hit]
+    if grey:
+        g = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+        img = np.repeat(g[..., None], 3, 2)
+    return img
+
+
 class GeoWorker:
     """Replaces `sources.CameraWorker`: same interface (`cam`, `fps`, `mean`, `aspect`, `latest()`, `close()`), landmarks computed from the clock
     at 30 Hz; the grey camera is noisier, less confident and misses every third frame. No thread, no frame."""
 
     RANK = {}  # video index -> rank, filled from the emulated devices
+    ROOM = None  # None | 'texture' | 'blank': what latest_frame shows
+    NO_HAND = False  # no hand in view: only the background can calibrate
     LAG = {}  # video index -> seconds the picture trails its stamp (a slow pipeline); the stamp is when the frame was read
     TWO_HANDS = False  # synthetic two-hand mode: two separated 3D hands, swapped order & flipped labels on non-ref cameras
 
@@ -149,6 +191,7 @@ class GeoWorker:
         from .intrinsics import guess_intrinsics
 
         self.pose, self._rng = pose_for(self.RANK.get(cam.index, len(self.RANK))), np.random.default_rng(cam.index)
+        self._room = None
         self.pose.K = guess_intrinsics(cam.name, *SIZE)[0]  # the same K the calibrator assumes for this device name
 
     def latest(self):
@@ -157,7 +200,7 @@ class GeoWorker:
         t = time.perf_counter() - self.t0
         n = int(t * 30)
         ts = n / 30
-        if n == 0 or (self.cam.grey and n % 3 == 0):
+        if n == 0 or self.NO_HAND or (self.cam.grey and n % 3 == 0):
             return n, ts, []
         t_eff = ts - self.LAG.get(self.cam.index, 0.0)
         if self.TWO_HANDS:
@@ -188,7 +231,12 @@ class GeoWorker:
         return n, ts, [HandFrame(ts, lm, np.ones(21), 8.0, px / SIZE, "Right", False, 0, 0.6 if self.cam.grey else 0.95, "Left")]
 
     def latest_frame(self):
-        """A synthetic picture (a gradient that moves with time), so the feed thumbnails can be driven and shot."""
+        """A synthetic picture, so the feed thumbnails can be driven and shot: a gradient, or with `ROOM` set a static textured or blank wall
+        seen through this camera's pose (WP7.26b background features; the grey camera gets grey pixels, as a real IR camera does)."""
+        if self.ROOM is not None:
+            if self._room is None:
+                self._room = room_frame(self.pose, self.ROOM, grey=self.cam.grey)
+            return self._room
         g = np.linspace(0, 255, 64, dtype=np.uint8)
         f = np.zeros((48, 64, 3), np.uint8)
         f[..., 0], f[..., 1], f[:, :, 2] = g[None, :], g[: 48, None], 90 if self.cam.grey else 160
