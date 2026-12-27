@@ -187,6 +187,7 @@ class MultiCamHandInput(HandInput):
         self.error_note = None
         self.delays = None  # calibsync.Delays loaded with the calibration (shown in the HUD, applied as the stamps' to_ref)
         self.f3, self.f3_sizes, self.post3, self.fusion_mode, self.fusion_note = None, None, None, "2D (uncalibrated)", ""
+        self.mf3, self.posts3 = None, {}  # WP7.26c: graph-agnostic multi-instance 3D association & per-instance Fuser3D tracks
         self.pane, self.calibration_path, self._pose_tick = None, None, 0  # CalibPane (made by `ensure_pane`); the file the 3D fuser was loaded from
         self.stats = [{"new": 0.0, "conf": 0.0} for _ in order]  # per camera: share of new frames with a detection, mean confidence (moving averages)
         self._apply_trust()
@@ -209,7 +210,7 @@ class MultiCamHandInput(HandInput):
     def _fail(self, e) -> None:
         with self._lock:
             was3d = self.f3 is not None
-            self.f3, self.post3 = None, None
+            self.f3, self.post3, self.mf3, self.posts3 = None, None, None, {}
             self.fusion_mode = "2D (uncalibrated)"
             self.fusion_note = f"{type(e).__name__}: {e}"
             self.error_note = ("fusion error, falling back to 2D: " if was3d else "tracking error, kept running: ") + self.fusion_note
@@ -283,9 +284,43 @@ class MultiCamHandInput(HandInput):
             mean, ok3 = self.post.mean, None
             if self.f3 is not None:  # calibrated: the 3D posterior drives the hand, shown in the first camera's plane
                 sz = self.f3_sizes
-                self.post3 = self.f3.update(t_fuse, {n: (x * np.asarray(sz[n]), c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
-                mean = project_to_plane(self.post3.mean, self.f3.cams[self.names[0]].pose, sz[self.names[0]])
-                ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
+                if self.mf3 is not None:
+                    from .assoc3d import Obs2D
+
+                    multi = any(sum(h.lm is not None and h.img is not None for h in hs) > 1 for hs in fresh)
+                    if multi:
+                        dets3 = {
+                            n: [
+                                Obs2D(
+                                    np.asarray(h.img, float)[:, :2] * np.asarray(sz[n]),
+                                    np.full(21, float(h.score)),
+                                    np.ones(21, bool),
+                                    person_hand(h.raw_handedness, self.fist.mirrored) or "",
+                                )
+                                for h in hs
+                                if h.lm is not None and h.img is not None
+                            ]
+                            for n, hs in zip(self.names, fresh)
+                        }
+                    else:
+                        dets3 = {
+                            n: ([Obs2D(x * np.asarray(sz[n]), c, o, person_hand(p.raw_handedness, self.fist.mirrored) or "")] if p is not None and o.any() else [])
+                            for n, x, c, o, p in zip(self.names, xs, conf, oks, picks)
+                        }
+                    self.posts3 = self.mf3.update(t_fuse, dets3)
+                    closed = {"Left": self.fist_state.left, "Right": self.fist_state.right}
+                    pick_slot = next((s for s in sorted(self.posts3) if not closed.get(self.mf3.tracks[s].label, False)), next(iter(sorted(self.posts3)), None))
+                    if pick_slot is not None:
+                        self.post3 = self.posts3[pick_slot]
+                        mean = project_to_plane(self.post3.mean, self.f3.cams[self.names[0]].pose, sz[self.names[0]])
+                        ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
+                    else:
+                        self.post3 = None
+                        ok3 = np.zeros(21, bool)
+                else:
+                    self.post3 = self.f3.update(t_fuse, {n: (x * np.asarray(sz[n]), c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
+                    mean = project_to_plane(self.post3.mean, self.f3.cams[self.names[0]].pose, sz[self.names[0]])
+                    ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
             if self.pane is not None:
                 self._sync_poses()
                 from .calibpane import Obs
@@ -305,8 +340,14 @@ class MultiCamHandInput(HandInput):
         from .calib3d import load_fuser3d
 
         f3, sizes, text = load_fuser3d(path, [w.cam for w in self.workers])
+        mf3 = None
+        if f3 is not None:
+            from .assoc3d import MultiFuser3D
+            from .graph import HAND21
+
+            mf3 = MultiFuser3D(HAND21.n, f3.cams, edges=HAND21.edges, capacity=2)
         with self._lock:
-            self.f3, self.f3_sizes, self.post3 = f3, sizes, None
+            self.f3, self.f3_sizes, self.post3, self.mf3, self.posts3 = f3, sizes, None, mf3, {}
             self.calibration_path = str(path) if f3 is not None else None
             self.fusion_mode, self.fusion_note = ("3D (calibrated)", text) if f3 is not None else ("2D (uncalibrated)", text)
         if f3 is not None:
