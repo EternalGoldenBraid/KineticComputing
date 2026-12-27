@@ -9,6 +9,8 @@ status: proposal
 
 **Status: proposal, draft for review.** Nothing is built. Idea from Nicklas; drafted by Helm, reviewed & sharpened by Plumb.
 
+- **Accepted decision (Nicklas, 2026-12-27):** Use **BEAT** (`haiyangliu0/BEAT`, Apache-2.0) for Milestone 1 data check (1 speaker, ~1 h English paired speech + body/hand/face). All other design choices and milestones below remain **proposal**.
+
 ## Idea
 
 Today the sonifier maps pose to sound by hand-written rules (node motion drives sine or cello-modal voices). Instead, learn a joint space of **body pose** and **speech spectrogram** from recorded people speaking, then sample speech-like sound from that space with live pose. The learned space is a warped spectral basis: it only contains sounds a human voice makes in one language (English first), so pose moves through voice-like sound rather than through raw sine frequencies.
@@ -79,7 +81,7 @@ Align both streams on a shared 50 Hz grid (20 ms hop — standard for pretrained
 
 ### Milestones
 
-1. **Data check:** pick BEAT subset (Apache-2.0) or 1 h self-recording, confirm sync and frame alignment at 50 Hz, extract 1 h of paired pose and log-mel. Report counts, missing-frame rate, and quality.
+1. **Data check (done — [BEAT M1 report](/experiments/2026-12-27-beat-m1-data-check)):** pulled 59 clips (61.5 min, 1.31 GB) of speaker `1_wayne` from BEAT (`Apache-2.0`), extracted 184,388 paired 50 Hz frames (`log-mel + 75-joint 3D BVH + 51D ARKit face`, 0 NaNs), audited sync, and caught two data quirks (3 clips with shorter BVH; consistent −140 ms mouth-speed lag vs. +320 ms hand lead).
 2. **Baseline:** train masked two-stream model; evaluate audio → pose and pose → audio on held-out speakers (or held-out sessions if single-speaker) against the four trivial baselines and pose-part ablations.
 3. **Listening test:** vocoded output from pose-only input, judged by ear against the shuffled-pose control and the hand-coded sonifier (`kinetic-sonify`).
 4. **Live:** causal pose → mel with streaming vocoder inside `kinetic-sonify` under the $< 80\,\text{ms}$ latency budget. Only after Milestone 3 sounds promising.
