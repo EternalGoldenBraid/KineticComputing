@@ -91,3 +91,23 @@ def test_pane_proof_adds_lines_numbers_and_draws():
     surf = pg.Surface((800, 700))
     pane.draw(pg, surf, (0, 0, 800, 700), pg.font.Font(None, 20))
     assert pane.sel.set_baseline("zz").startswith("baseline:")
+
+
+def test_small_pane_columns_do_not_paint_into_the_proof_panel():
+    def render(columns):
+        pane = CalibPane([Dev(0), Dev(1)], Cal())
+        pane.sel.toggle(0); pane.sel.toggle(1)
+        pane.sel.proof_on = True
+        pane.sel.set_baseline("c1 0.3 180")
+        pane.feed(0.1, {"c0": obs(POSES[0]), "c1": obs(POSES[1])})
+        if not columns:
+            pane._column = lambda *a, **k: None
+        pg.init()
+        surf = pg.Surface((420, 300))
+        pane.draw(pg, surf, (0, 0, 420, 300), pg.font.Font(None, 20))
+        return pg.surfarray.array3d(surf), 300 - (300 - 300 * 11 // 20) // 2  # y where the proof panel starts
+
+    with_cols, y = render(True)
+    without, _ = render(False)
+    assert (with_cols[:, y:] == without[:, y:]).all()  # identical below the columns
+    assert (without[:, y:] != without[0, 0]).any()  # and the proof is not blank

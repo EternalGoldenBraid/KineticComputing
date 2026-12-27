@@ -173,7 +173,11 @@ class CalibPane:
             return
         w = rect.w // len(on)
         for k, d in enumerate(on):
-            self._column(pg, surf, pg.Rect(rect.x + k * w, top.bottom, w, rect.bottom - top.bottom), font, d.tag, tg[d.tag][2], (frames or {}).get(d.tag))
+            col = pg.Rect(rect.x + k * w, top.bottom, w, rect.bottom - top.bottom)
+            old = surf.get_clip()
+            surf.set_clip(col.clip(old))  # a column never paints into the proof panel below it, however small the pane
+            self._column(pg, surf, col, font, d.tag, tg[d.tag][2], (frames or {}).get(d.tag))
+            surf.set_clip(old)
 
     def _column(self, pg, surf, r, font, tag, state, frame=None) -> None:
         verdict = _get(state, "verdict", "uncalibrated") if state is not None else "uncalibrated"
