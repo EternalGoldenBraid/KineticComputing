@@ -110,6 +110,10 @@ class UncertaintyTrack:
         self.depth, self.trace = deque(maxlen=n), deque(maxlen=n)
         self.first_depth = self.first_trace = np.nan
 
+    def reset(self) -> None:
+        """Forget the history (the unit of the numbers changed, e.g. a baseline set the metric scale)."""
+        self.__init__(self.depth.maxlen)
+
     def add(self, cov, axis=(0.0, 0.0, 1.0)) -> None:
         cov = np.asarray(cov, float)
         good = ~np.isnan(cov).reshape(len(cov), -1).any(1)
@@ -137,6 +141,9 @@ class BoneStats:
         self.hist = deque(maxlen=n)
         self.known = known_hand_length  # metres, wrist to middle fingertip; sets `scale` once the chain is seen
         self.chain = (0, 9, 10, 11, 12)  # wrist, middle mcp, pip, dip, tip
+
+    def reset(self) -> None:
+        self.hist.clear()
 
     def add(self, X) -> None:
         self.hist.append(np.asarray(X, float))

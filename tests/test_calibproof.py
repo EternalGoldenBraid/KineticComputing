@@ -111,3 +111,13 @@ def test_small_pane_columns_do_not_paint_into_the_proof_panel():
     without, _ = render(False)
     assert (with_cols[:, y:] == without[:, y:]).all()  # identical below the columns
     assert (without[:, y:] != without[0, 0]).any()  # and the proof is not blank
+
+
+def test_setting_a_baseline_drops_history_taken_in_the_old_unit():
+    pane = CalibPane([Dev(0), Dev(1)], Cal())
+    pane.sel.toggle(0); pane.sel.toggle(1)
+    for k in range(3):
+        pane.feed(0.1 * k, {"c0": obs(POSES[0]), "c1": obs(POSES[1])})
+    assert len(pane.proof.bones.hist) == 3 and len(pane.proof.unc.depth) == 3
+    pane.sel.set_baseline("c1 0.3 180")
+    assert len(pane.proof.bones.hist) == 0 and len(pane.proof.unc.depth) == 0 and np.isnan(pane.proof.unc.first_depth)

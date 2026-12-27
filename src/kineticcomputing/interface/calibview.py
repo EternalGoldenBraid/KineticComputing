@@ -317,6 +317,7 @@ class CameraSelect:
         if hasattr(self.cal, "set_known_baseline"):
             direction = {0.0: (1.0, 0.0, 0.0), 180.0: (-1.0, 0.0, 0.0)}.get(ang)  # only sideways baselines have a direction without a sign ambiguity
             self.cal.set_known_baseline(tag, m, direction)
+        self.proof.bones.reset(); self.proof.unc.reset()  # samples from before the baseline are in another unit
         self.proof_on = True
         self.message = f"baseline to {tag}: {m:.3f} m" + ("" if ang is None else f" at {ang:.0f} deg")
         return self.message
@@ -514,11 +515,14 @@ def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None,
             P = np.stack([1 - P[:, 0], P[:, 1]], 1)
         P = np.stack([rect.x + P[:, 0] * rect.w, rect.y + P[:, 1] * rect.h], 1)
         col = conf_colour or T.ACCENT
+        old = surf.get_clip()
+        surf.set_clip(rect.clip(old))  # landmarks outside the picture are cut at its border
         for i, j in HAND21.edges:
             if ok[i] and ok[j]:
                 pg.draw.line(surf, col, P[i], P[j], 2)
         for i in np.flatnonzero(ok):
             pg.draw.circle(surf, T.GOLD, P[i].astype(int), 3)
+        surf.set_clip(old)
     pg.draw.rect(surf, T.BARK, rect, 1)
     if font is not None and label:
         surf.blit(font.render(label, True, T.TEXT), (rect.x + 4, rect.bottom - 18))
@@ -628,6 +632,20 @@ def _make_sync(cams, t0):
 SYNC_FACTORY = _make_sync
 
 
+def timing_lines(font, sel, width: int) -> list[str]:
+    """The delay per camera and the paired gap, wrapped to `width` px (one camera per item, so three or more cameras take two lines)."""
+    gap = "paired gap " + ("-" if not sel.gap[1] else f"{sel.gap[0]:.0f} ms (n={sel.gap[1]})")
+    items = ["timing:"] + (sel.delays.text().split("  ") if sel.delays.active() else ["unsynced"]) + [gap]
+    lines, cur = [], ""
+    for it in items:
+        trial = (cur + "   " + it) if cur else it
+        if cur and font.size(trial)[0] > width:
+            lines.append(cur)
+            trial = it
+        cur = trial
+    return lines + [cur]
+
+
 def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> None:
     tg = tg or sel.targets()
     surf.fill(T.BG)
@@ -657,8 +675,9 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
                 txt = txt[:-2]
             surf.blit(font.render(txt + ("…" if len(txt) < len(line) + 5 else ""), True, T.DIM), (x0, y - 8))
             y += 14
-    surf.blit(font.render(f"timing: {sel.delays.text()}   paired gap " + ("-" if not sel.gap[1] else f"{sel.gap[0]:.0f} ms (n={sel.gap[1]})"), True, T.TEXT if sel.delays.active() else T.CLAY), (x0, y))
-    y += 22
+    for line in timing_lines(font, sel, w - x0 - 8):
+        surf.blit(font.render(line, True, T.TEXT if sel.delays.active() else T.CLAY), (x0, y))
+        y += 18
     drift = sel.drift()
     if drift:
         surf.blit(font.render("moved? " + drift, True, T.CLAY), (x0, y))

@@ -315,7 +315,7 @@ def test_h_c_screen_flow_with_the_pose_graph_only(ui, tmp_path):
         ui.press("c")
         yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
         yield 3
-        ui.press("1"); ui.press("2"); yield 5  # RGB and IR (the third synthetic camera sits 0.6 m off and turned 20 deg and converges slowly)
+        ui.press("1"); ui.press("2"); ui.press("3"); yield 5  # all three synthetic cameras (RGB, IR, external)
         yield 20
         sel = ui.select
         seen["why"] = [sel.why(r[0], sel.targets()) for r in sel.rows(sel.targets()) if r[1] == "calibrating"]
@@ -323,7 +323,7 @@ def test_h_c_screen_flow_with_the_pose_graph_only(ui, tmp_path):
         ui.press("z")
         yield from ui.until(lambda: ui.select.delays.active(), 200, "the sync to finish")
         seen["delays"] = ui.select.delays.text()
-        yield from ui.until(lambda: set(ui.state()["camera_select"]["verdicts"].values()) <= {"agree", "reference"} and len(ui.state()["camera_select"]["verdicts"]) == 2, 900, "both cameras to agree")
+        yield from ui.until(lambda: set(ui.state()["camera_select"]["verdicts"].values()) <= {"agree", "reference"} and len(ui.state()["camera_select"]["verdicts"]) == 3, 900, "all three cameras to agree")
         seen["verdicts"] = dict(ui.state()["camera_select"]["verdicts"])
         ui.shot("flow_agree")
         ui.press("s"); yield 3

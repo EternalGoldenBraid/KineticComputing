@@ -145,7 +145,10 @@ class GeoWorker:
 
     def __init__(self, cam, t0):
         self.cam, self.t0, self.fps, self.mean, self.aspect = cam, t0, 30.0, 0.15 if cam.grey else 0.4, SIZE[0] / SIZE[1]
+        from .intrinsics import guess_intrinsics
+
         self.pose, self._rng = pose_for(self.RANK.get(cam.index, len(self.RANK))), np.random.default_rng(cam.index)
+        self.pose.K = guess_intrinsics(cam.name, *SIZE)[0]  # the same K the calibrator assumes for this device name
 
     def latest(self):
         from .hand import HandFrame

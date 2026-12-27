@@ -36,3 +36,17 @@ def test_pairing_by_corrected_stamps_cuts_the_error_when_one_camera_lags():
 
     assert err(Delays()) > 0.1 and err(Delays({"a": 0.0, "b": 0.12}, "a")) < 0.03  # left over: 0.12 s is not a whole number of frames
     assert np.isnan(pair_gap([])[0])
+
+
+def test_timing_lines_wrap_to_the_width_and_keep_every_camera():
+    import pygame as pg
+
+    from kineticcomputing.interface.calibview import timing_lines
+
+    pg.init()
+    font = pg.font.Font(None, 20)
+    sel = uidriver.SimpleNamespace(delays=Delays({"0:RGB": 0.0, "2:IR": 0.12, "4:Logitech C930e": 0.03}, "0:RGB"), gap=(20.0, 200))
+    lines = timing_lines(font, sel, 220)
+    assert len(lines) >= 2 and all(font.size(x)[0] <= 220 for x in lines)
+    joined = " ".join(lines)
+    assert "+120 ms" in joined and "n=200" in joined and "4:Logitech C930e" in joined
