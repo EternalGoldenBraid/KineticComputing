@@ -127,3 +127,23 @@ def test_same_device_pair_is_flagged():
         oc.update(t, o)
     st = oc.state()[1]
     assert st["verdict"] == "disagree" and any("same device" in r for r in st["reasons"])
+
+
+def test_warm_up_reports_nan_and_calibrating_not_garbage():
+    from kineticcomputing.interface.camgeom import calibrate
+
+    rng = np.random.default_rng(7)
+    t, o = next(stream(rng, 1, (0, 1), n=8))
+    cal = calibrate(K, K, [(o[0][0], o[1][0], None)])
+    assert not cal.defined and cal.verdict == "calibrating" and np.isnan(cal.reproj_px).all() and np.isnan(cal.epipolar_px)
+    oc = OnlineCalibrator([K, K], min_frames=1, solve_every=1)
+    assert oc.update(t, o)
+    st = oc.state()[1]
+    assert st["verdict"] == "calibrating" and not st["calibrated"] and np.isnan(st["reproj_px"]) and np.isnan(st["rotation_sd_deg"])
+    assert "match" in st["reasons"][0]
+    # with unrelated random points (no geometry) a solve must never report a runaway magnitude
+    junk = OnlineCalibrator([K, K], min_frames=2, solve_every=1, min_div_px=0)
+    for k in range(10):
+        junk.update(float(k), {0: (rng.uniform(0, 640, (21, 2)), None), 1: (rng.uniform(0, 640, (21, 2)), None)})
+    r = junk.state()[1]["reproj_px"]
+    assert np.isnan(r) or r < 1e3

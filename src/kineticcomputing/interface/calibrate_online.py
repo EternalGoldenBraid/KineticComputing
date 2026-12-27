@@ -116,7 +116,7 @@ class OnlineCalibrator:
         self.active = set(self.K)
         self.frames, self._next_id, self._accepted = [], 0, 0
         self._info, self._pose = {}, {}
-        self._since, self._joint, self._saved, self._live = {}, {}, {}, {}
+        self._since, self._joint, self._saved, self._live, self._matches = {}, {}, {}, {}, {}
         self.identities, self.K_source, self._unit = {}, {i: "fov-guess" for i in self.K}, 1.0
         self._layout = layout("sphere", len(self.K), K_list=list(self.K.values()))
 
@@ -210,6 +210,9 @@ class OnlineCalibrator:
             try:
                 c = calibrate(self.K[self.ref], self.K[i], fr, scale=self.scale, thresh_px=self.thresh, boot=self.boot, seed=self.seed)
             except (ValueError, np.linalg.LinAlgError):
+                continue
+            if not c.defined:  # warm-up: keep any earlier pose, report the match count instead of garbage numbers
+                self._matches[i] = len(c.points)
                 continue
             keys = {(ids[f], int(n)): x for f, n, x in zip(c.frame, c.node, c.points)}
             self._info[i] = {"cal": c, "keys": keys, "n_frames": len(fr)}
@@ -358,8 +361,10 @@ class OnlineCalibrator:
             else:
                 n = sum(1 for f in self.frames if i in f["obs"])
                 pl = self._layout[i] if i < len(self._layout) else None
-                out[i] = {**base, "pose": pl, "calibrated": False, "placeholder": True, "verdict": "pending",
-                          "reasons": [f"collecting frames ({n}/{self.min_frames})"], "n_frames": n, "reproj_px": float("nan"),
+                m = self._matches.get(i)
+                why = f"collecting frames ({n}/{self.min_frames})" if m is None else f"collecting matches ({m} usable so far)"
+                out[i] = {**base, "pose": pl, "calibrated": False, "placeholder": True, "verdict": "calibrating" if n else "pending",
+                          "reasons": [why], "n_frames": n, "reproj_px": float("nan"),
                           "rotation_sd_deg": float("nan"), "direction_sd_deg": float("nan")}
                 continue
             if self._same_device(i):

@@ -56,6 +56,6 @@ def test_degenerate_cases_are_flagged():
 
 def test_sampson_zero_on_exact_matches():
     rng = np.random.default_rng(4)
-    frames, _ = scene(rng, noise=0.0, frames=1)
+    frames, _ = scene(rng, noise=0.0, frames=2)
     cal = calibrate(K, K, frames, boot=0)
     assert cal.epipolar_px < 1e-3

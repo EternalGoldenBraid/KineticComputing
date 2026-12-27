@@ -158,11 +158,12 @@ class Calibration:
     rotation_sd_deg: float = np.nan
     direction_sd_deg: float = np.nan  # spread of the baseline direction
     verdict: str = "disagree"
+    defined: bool = True  # False: too few matches (or a runaway solve) for the numbers above to mean anything; they are then NaN
     reasons: list = field(default_factory=list)
 
 
 def calibrate(K1, K2, frames, scale=None, thresh_px: float = 3.0, boot: int = 20, min_parallax_deg: float = 2.0,
-              min_planarity: float = 0.02, min_conditioning: float = 3e-3, max_rotation_sd_deg: float = 2.0, seed: int = 0, iters: int = 200, _bootstrap: bool = True, _direct: bool = False) -> Calibration:
+              min_planarity: float = 0.02, min_conditioning: float = 3e-3, min_matches: int = 30, max_reproj_px: float = 1e3, max_rotation_sd_deg: float = 2.0, seed: int = 0, iters: int = 200, _bootstrap: bool = True, _direct: bool = False) -> Calibration:
     """Relative pose of camera 2 w.r.t. camera 1 from matched keypoints over several frames, with a bootstrap over frames.
 
     `thresh_px` is the inlier and the "agree" threshold on the median reprojection error. The verdict is `agree` only if the pose
@@ -228,8 +229,14 @@ def calibrate(K1, K2, frames, scale=None, thresh_px: float = 3.0, boot: int = 20
             cal.direction_sd_deg = float(np.sqrt(np.mean([np.degrees(np.arccos(np.clip(ti @ u, -1, 1))) ** 2 for ti in ts])))
 
     why = cal.reasons
-    if len(X) < 8:
-        why.append("too few matches in front of both cameras")
+    if len(y1) < min_matches or len(X) < 8 or not np.isfinite([r1, r2]).all() or max(r1, r2) > max_reproj_px:
+        cal.defined = False
+        cal.reproj_px = cal.reproj_norm = (float("nan"), float("nan"))
+        cal.epipolar_px, cal.parallax_deg, cal.planarity = float("nan"), float("nan"), float("nan")
+        cal.per_node_px = {}
+        cal.verdict = "calibrating"
+        why.append(f"too few usable matches ({len(X)} of {len(y1)} offered, {min_matches} needed) for a defined solution")
+        return cal
     if parallax < min_parallax_deg:
         why.append(f"little parallax ({parallax:.1f} deg): near pure rotation or a very distant scene, translation unreliable")
     if planarity < min_planarity or cal.conditioning < min_conditioning:
