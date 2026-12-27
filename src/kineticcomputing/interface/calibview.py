@@ -341,7 +341,8 @@ class CameraSelect:
         """The 'moved?' warning from the calibrator's `drift_check()` (text or None), else empty."""
         f = getattr(self.cal, "drift_check", None)
         r = f() if f else None
-        return "" if not r else (r if isinstance(r, str) else str(_get(r, "message", r)))
+        r = r if isinstance(r, str) else (str(_get(r, "message", r)) if r else "")
+        return "" if r in ("", "ok") else r
 
     def toggle(self, k: int) -> None:
         if not 0 <= k < len(self.devices):

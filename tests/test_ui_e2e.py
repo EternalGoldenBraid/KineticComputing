@@ -1,0 +1,169 @@
+"""WP7 UI end to end: the real start menu, camera screen and app driven by key events under SDL's dummy drivers (see interface/uidriver.py).
+
+Synthetic capture backend by default (no frame is read or saved); KINETIC_REAL_CAMERAS=1 uses the real devices, state only.
+Screenshots go to tmp_path (data/ui-shots when run by hand through `python -m kineticcomputing.interface.uidriver`)."""
+
+import os
+
+import pytest
+
+from kineticcomputing.interface import app, uidriver
+from kineticcomputing.interface.uidriver import UIDriver
+
+
+@pytest.fixture
+def ui(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # data/calibration and data/kinetic_settings.json land here
+    return UIDriver(os.environ.get("KINETIC_UI_SHOTS") or tmp_path / "shots")
+
+
+def test_menu_lists_devices_from_the_real_probe_and_cycles_modes(ui):
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        seen["cams"] = [c.label for c in ui.menu.cams]
+        ui.press("m"); yield 2
+        seen["mode"] = ui.menu.mode
+        ui.shot("menu")
+        ui.press("space"); yield 2
+        seen["picked"] = list(ui.menu.picked)
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["cams"] == ["0 Integrated RGB (RGB)", "2 Integrated IR (IR, grey)", "4 Logitech C930e (RGB)"]  # the metadata node is skipped
+    assert seen["mode"] == "plane" and seen["picked"] == [0]
+    assert ui.shots[0].stat().st_size > 1000
+
+
+def test_c_opens_the_camera_screen_without_crashing(ui):
+    """Nicklas's crash: menu -> C -> AttributeError (cameras.Device has no .tag in CairnCalibrator)."""
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 2
+        seen["state"] = ui.state()
+        ui.shot("camera_select")
+        ui.press("escape")
+        yield from ui.until(lambda: ui.screen == "start_menu", 60, "back at the menu")
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["state"]["screen"] == "camera_select"
+
+
+def _launch_and_wait(ui, what):
+    yield from ui.until(lambda: ui.screen == "app", 120, "the app")
+    yield from ui.until(lambda: ui.hud, 300, "the HUD line")
+
+
+def test_a_menu_cycles_modes_ticks_cameras_and_launches(ui):
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("m"); ui.press("m"); yield 2
+        seen["mode"] = ui.menu.mode  # sphere -> plane -> canvas
+        ui.press("space"); ui.press("l"); ui.press("space"); yield 2
+        seen["picked"] = list(ui.menu.picked)
+        ui.press("return")
+        yield from _launch_and_wait(ui, "app")
+        yield 20
+        seen["hud"] = ui.hud
+        seen["shot"] = ui.shot("app_canvas")
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["mode"] == "canvas" and seen["picked"] == [0, 2]
+    assert "fusion: 2D (uncalibrated)" in seen["hud"] and "0:RGB" in seen["hud"] and "2:IR" in seen["hud"], seen["hud"]
+
+
+def test_b_calibrate_save_and_launch_with_the_saved_calibration(ui, tmp_path):
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("2")
+        yield from ui.until(lambda: ui.state()["camera_select"]["verdicts"].get("2:IR") == "agree", 900, "the IR camera to agree with the reference")
+        seen["cal"] = ui.state()["camera_select"]
+        ui.shot("calibrated")
+        ui.press("s"); yield 3
+        seen["saved"] = ui.select.message
+        ui.press("return")  # use these cameras
+        yield from ui.until(lambda: ui.screen == "start_menu", 60, "the menu again")
+        seen["menu"] = ui.state()["menu"]
+        ui.press("return")
+        yield from ui.until(lambda: ui.screen == "app", 120, "the app")
+        yield from ui.until(lambda: "3D (calibrated)" in ui.hud, 300, "the calibrated 3D fuser in the HUD")
+        yield 30
+        seen["hud"] = ui.hud
+        ui.shot("app_fusion3d")
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["saved"].startswith("saved ") and "calib-" in seen["saved"]
+    assert seen["menu"]["picked"] == [0, 2] and seen["menu"]["calibration"].startswith("data/calibration/")
+    assert "fusion: 3D (calibrated)" in seen["hud"], seen["hud"]
+
+
+def test_c_canvas_gesture_rec_stop_play(ui):
+    """x records, x stops (saved to data/gestures), z plays, and ':gesture list' goes through the command line."""
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("m"); ui.press("m")
+        ui.press("space"); ui.press("l"); ui.press("space"); ui.press("return")  # two cameras: the single-camera path opens the real detector
+        yield from _launch_and_wait(ui, "canvas")
+        yield 10
+        ui.press("x")  # rec
+        yield from ui.until(lambda: ui.canvas.rec is not None, 60, "recording")
+        yield 45
+        ui.press("x")  # stop: saved
+        yield from ui.until(lambda: ui.canvas.rec is None and ui.canvas.store.names, 60, "the gesture saved")
+        seen["names"] = list(ui.canvas.store.names)
+        ui.press("z")  # play
+        yield from ui.until(lambda: ui.canvas.play is not None, 60, "playback")
+        ui.shot("canvas_play")
+        ui.command("gesture list"); yield 3
+        seen["list"] = ui.replies[-1][1]
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["names"] == ["g1"] and "g1" in seen["list"], seen
+
+
+def test_d_tui_flag_opens_the_panel_on_the_telemetry_port_and_serves_it(ui):
+    import socket
+
+    from kineticcomputing.interface.telemetry import PORT, TelemetryClient
+
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", PORT)) == 0:
+            pytest.skip(f"port {PORT} is in use (a Kinetic app is running); --tui uses the default telemetry port")
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("t"); ui.press("return")
+        yield from _launch_and_wait(ui, "tui")
+        seen["port"] = ui.telemetry.port
+        c = TelemetryClient(seen["port"])
+        try:
+            yield from ui.until(lambda: c.poll() is not None, 120, "telemetry")
+            yield 10
+            seen["telemetry"] = c.poll()["telemetry"]
+            c.send("fusion")
+            yield from ui.until(lambda: "fusion" in str(c.poll().get("reply", "")), 120, "the reply to the ':' command")
+            seen["reply"] = c.poll()["reply"]
+        finally:
+            c.close()
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert ui.spawned == [seen["port"]] and seen["reply"].startswith("fusion view")
+    assert seen["telemetry"]["source"] == "hand" and seen["telemetry"]["cams"][0]["fps"] > 0, seen["telemetry"]
