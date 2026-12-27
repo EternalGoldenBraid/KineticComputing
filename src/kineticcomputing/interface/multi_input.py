@@ -114,6 +114,21 @@ class MultiInput:
         return f"{who} {self.slots.count}, {self.latency_ms:.0f} ms"
 
 
+def open_capture(camera: int):
+    """The camera capture (cv2.VideoCapture); replaceable, so tests can feed synthetic frames."""
+    import cv2
+
+    cv2.setNumThreads(1)  # OpenCV's pool spin-waits across cores for ~1 ms of work
+    return cv2.VideoCapture(camera)
+
+
+def make_hand_detector(capacity: int):
+    """The hand detector (MediaPipe); replaceable like `open_capture`."""
+    from .hand import MediaPipeHand
+
+    return MediaPipeHand(num_hands=capacity)
+
+
 class MultiLiveInput(MultiInput):
     """Webcam thread feeding the tracker; sampling never blocks the viewer."""
 
@@ -125,17 +140,12 @@ class MultiLiveInput(MultiInput):
             self._cam = LiveCamera(camera, num_poses=capacity)
             aspect = 4 / 3
         else:
-            import cv2
-            cv2.setNumThreads(1)  # OpenCV's pool spin-waits across cores for ~1 ms of work
-
-            from .hand import MediaPipeHand
-
-            self._cap = cv2.VideoCapture(camera)
+            self._cap = open_capture(camera)
             if not self._cap.isOpened():
                 raise SystemExit(f"cannot open camera {camera}")
-            w, h = self._cap.get(cv2.CAP_PROP_FRAME_WIDTH), self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+            w, h = self._cap.get(3), self._cap.get(4)  # cv2.CAP_PROP_FRAME_WIDTH, HEIGHT
             aspect = w / h if w and h else 4 / 3
-            self._det, self._t0 = MediaPipeHand(num_hands=capacity), time.perf_counter()
+            self._det, self._t0 = make_hand_detector(capacity), time.perf_counter()
         super().__init__(kind, capacity, mirror, aspect)
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()

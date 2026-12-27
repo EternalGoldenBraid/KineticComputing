@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import os
+import re
 import time
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def new_trial(rng, sphere, cells):
             return Trial(target=tgt, cell_of=cells.cell_of)
 
 
-HUD_H, LEGEND_H = 128, 28  # text strip above and one quiet key line below the scene, so neither overlaps the cube
+HUD_H, LEGEND_H = 148, 28  # text strip above and one quiet key line below the scene, so neither overlaps the cube
 LEGEND = "? keys   Space reset   R cue   P pause   C recal   B reach   Tab panel   : cmd"
 
 
@@ -140,6 +141,23 @@ def draw_pill(pg, surf, font, x, y, title, colour):
     return r
 
 
+def wrap2(font, text: str, width: int) -> list[str]:
+    """The text on at most two lines, broken at a separator ('   ' or ' · '); the second line is cut with an ellipsis when it is still too long."""
+    if font.size(text)[0] <= width:
+        return [text]
+    parts = re.split(r"(?<=\S)(?:   | · )(?=\S)", text)
+    first = ""
+    for k, part in enumerate(parts):
+        trial = part if not first else first + "   " + part
+        if font.size(trial)[0] > width:
+            break
+        first = trial
+    else:
+        return [first]
+    rest = "   ".join(parts[k:]) if first else text
+    return [T.fit(font, first, width), T.fit(font, rest, width)] if first else [T.fit(font, text[: len(text) // 2], width), T.fit(font, text[len(text) // 2:], width)]
+
+
 def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mode, status="", backdrop=None,
          rect=None, title_font=None, extra=None, viz=None, loop=None, plane=None, inp=None, clean=False, notext=False):
     """Scene into `rect` (cam must be sized to it), HUD text above, key legend below. `extra(scene)` draws on top of the scene."""
@@ -175,7 +193,8 @@ def draw(pg, surf, font, cam, sphere, trial, field: Field, force, trail, log, mo
         r = log[-1]
         last = f"last: {'reached' if r['success'] else 'timeout'} in {r['time_to_acquire']:.1f} s"
     tail = "   ".join(x for x in (last, status) if x)
-    surf.blit(font.render(T.fit(font, tail, rect.width - 24), True, DIM), (12, 64 + 40))
+    for k, line in enumerate(wrap2(font, tail, rect.width - 24)):
+        surf.blit(font.render(line, True, DIM), (12, 64 + 40 + 20 * k))
     surf.blit(font.render(T.fit(font, LEGEND, rect.width - 24), True, DIM), (12, surf.get_height() - LEGEND_H + 6))
 
 
@@ -464,7 +483,9 @@ def run(args):
     if args.telemetry:
         from .telemetry import TelemetryServer
 
-        tele = TelemetryServer(args.telemetry)
+        tele = TelemetryServer(args.telemetry, fallback=True)
+        if tele.port != args.telemetry:
+            print(f"port {args.telemetry} is taken (another Kinetic app?), using {tele.port}")
         print(f"telemetry on 127.0.0.1:{tele.port}  (kinetic-tui --port {tele.port})")
         if args.tui and not args.headless:
             from .telemetry import spawn_panel

@@ -13,8 +13,14 @@ PORT = 7077
 
 
 class TelemetryServer:
-    def __init__(self, port: int = PORT):
-        self._srv = socket.create_server(("127.0.0.1", port))
+    def __init__(self, port: int = PORT, fallback: bool = False):
+        """`fallback`: when the port is taken (another Kinetic app), bind a free one; the real port is `.port`."""
+        try:
+            self._srv = socket.create_server(("127.0.0.1", port))
+        except OSError:
+            if not fallback:
+                raise
+            self._srv = socket.create_server(("127.0.0.1", 0))
         self.port = self._srv.getsockname()[1]
         self._clients, self._lock, self._cmds, self._stop = [], threading.Lock(), queue.Queue(), False
         threading.Thread(target=self._accept, daemon=True).start()
