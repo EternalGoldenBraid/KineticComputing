@@ -49,9 +49,10 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 - **Coupling $e_i(t)$ to node playback (open to experiment):**
   - Candidate starting points: $e_i(t)$ controls **node gain / loudness** (so sound cascades down the body from the source), voice gating/envelope, or state blending via the diffusion spectrum above.
 
-## 3. Standalone app boundary & multi-camera path
+## 3. Module boundary & multi-camera path
 
-- **Independent application first:** self-contained Python app using `sounddevice` for low-latency real-time audio synthesis and a lightweight live visualiser showing the pose graph, active source node $s(t)$, per-node energy $e_i(t)$, and active voice frequencies.
+- **Standalone packaged module in this repo:** `src/kineticcomputing/sonify/` (`kineticcomputing.sonify`, runnable via its own entry point such as `kinetic-sonify`), using the existing `audio` (`sounddevice`) dependency group in `pyproject.toml`.
+- **Reuse shared computational blocks, avoid blind duplication or over-constraining:** import existing graph definitions (`MP_POSE33`, etc.) and camera/pose capture blocks rather than re-implementing them, while keeping `sonify` cleanly packaged with a narrow public API so it — and the underlying pose-graph blocks — can be imported at the repo level or from outside this repository in the future.
 - **Clean input contract:** `(t, X (N, 3), ok (N,), edges)` — decoupled from sensing and inference (`AGENTS.md`).
   - **Now:** single webcam (`mp_pose33`) or replay from recorded pose logs / synthetic test trajectories.
   - **Later:** plug directly into Kinetic Computing's calibrated multi-camera 3D `mp_pose33` stream (`UnifiedStream` / `MultiFuser3D`), which will help significantly in low light and under self-occlusion.
@@ -75,6 +76,5 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 ## Open questions
 
 1. **Energy-to-sound coupling (Phase 2):** Start with $e_i(t)$ driving **amplitude (gain)** of each node's voice, or diffusing the kinematic state itself along the 0–1 cohesion spectrum?
-2. **Where to live:** A standalone module under this repo (e.g. `src/kineticcomputing/sonify/`) or an independent repo/directory?
 
-*(Resolved: **stillness = silence**, transitions excite sound; **voice selection** is a runtime variable — default to major joints in Phase 1, continuous diffusion time $\tau$ in Phase 2; **pitch space** is a runtime variable — continuous or soft-quantised to $2^{1/K}$ EDO with configurable $K$ or harmonic series, not a hardcoded scale.)*
+*(Resolved: **stillness = silence**, transitions excite sound; **voice selection** is a runtime variable — default to major joints in Phase 1, continuous diffusion time $\tau$ in Phase 2; **pitch space** is a runtime variable — continuous or soft-quantised to $2^{1/K}$ EDO with configurable $K$ or harmonic series, not a hardcoded scale; **location** is a standalone packaged module `src/kineticcomputing/sonify/` reusing existing pose-graph/capture blocks.)*
