@@ -1,0 +1,275 @@
+"""WP7.25 visual proof of the calibration (landmarks and numbers only, no frames): unprojection, uncertainty, ground truth, bone lengths.
+
+Pure functions and small state classes, drawn by the calibration screen and the in-app pane (`ProofPanel.draw`). Built on `camgeom.CameraPose`
+(world -> camera) only, so it does not wait for `Fuser3D` or Cairn's report API; `Posterior3D` is used for the uncertainty when it is given.
+
+  unproject(pose, pts, size)        rays (origin, directions) through observed landmarks (normalised image coordinates)
+  unprojection_view(...)            scene lines: camera rays, the triangulated points, and ray-to-point distance lines (the unprojection error)
+  ellipsoid_segments(mean, cov)     three great ellipses per node, drawn as scene lines
+  triangulation_cov(poses, X, ok)   hypothesis: covariance of each triangulated point from `sigma_px` pixel noise; excludes calibration error
+  UncertaintyTrack                  depth_sd and covariance trace over time, and the first value to compare with
+  BoneStats                         per-bone length mean/sd over time (constant if the triangulation and scale are right)
+  baseline_report(...)              entered vs estimated baseline length and direction between two cameras
+"""
+
+from __future__ import annotations
+
+from collections import deque
+
+import numpy as np
+
+from . import theme as T
+from .graph import HAND21
+
+WARNING = "covariance covers detection noise only, not calibration error"
+VIEWS = ("projection", "unprojection", "both")
+BONES = tuple(HAND21.edges)
+
+
+def unproject(pose, pts, size):
+    """(origin (3,), dirs (N, 3)): world-frame unit rays through normalised image points `pts` (N, 2) for a camera of pixel `size`."""
+    px = np.asarray(pts, float) * np.asarray(size, float)
+    x = np.linalg.solve(pose.K, np.vstack([px.T, np.ones(len(px))])).T
+    d = x @ np.asarray(pose.R)  # R^T x for each row x
+    return np.asarray(pose.centre, float), d / np.linalg.norm(d, axis=1, keepdims=True)
+
+
+def ray_point_distance(origin, dirs, X):
+    """(distance (N,), foot points (N, 3)): from each 3D point to its own ray; the foot is the closest point on the ray (in front only)."""
+    v = np.asarray(X, float) - origin
+    s = np.maximum(np.einsum("ij,ij->i", v, dirs), 0.0)
+    foot = origin + s[:, None] * dirs
+    return np.linalg.norm(X - foot, axis=1), foot
+
+
+def unprojection_view(poses: dict, sizes: dict, obs: dict, X, colours: dict, nodes=range(21)):
+    """Scene lines for `draw_scene(rays=...)` and the per-camera unprojection error.
+    poses/sizes/obs/colours are by tag (obs: tag -> (pts, ok)); X (N, 3) the triangulated points (NaN where missing).
+    Returns (lines [(a, b, colour)], error {tag: mean distance of the points to that camera's rays, scene units})."""
+    lines, err = [], {}
+    good = ~np.isnan(X).any(1)
+    for tag, (pts, ok) in obs.items():
+        if tag not in poses:
+            continue
+        o, d = unproject(poses[tag], np.nan_to_num(pts), sizes[tag])
+        use = np.array([k in nodes for k in range(len(X))]) & ok & good
+        if not use.any():
+            continue
+        d = d[use]
+        dist, foot = ray_point_distance(o, d, X[use])
+        far = np.linalg.norm(X[use] - o, axis=1) * 1.15
+        for k, e in enumerate(np.flatnonzero(use)):
+            lines.append((o, o + d[k] * far[k], colours[tag]))
+            lines.append((foot[k], X[e], T.CLAY))  # the miss: how far the ray passes from the triangulated point
+        err[tag] = float(dist.mean())
+    return lines, err
+
+
+def ellipsoid_segments(mean, cov, colour, nsig=2.0, n=24):
+    """Three ellipses (the principal planes of the covariance ellipsoid at `nsig` sigma) as [(a, b, colour)] line segments."""
+    w, V = np.linalg.eigh(np.asarray(cov, float))
+    ax = V * (nsig * np.sqrt(np.maximum(w, 0)))[None, :]
+    a = np.linspace(0, 2 * np.pi, n + 1)
+    out = []
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        ring = mean + np.outer(np.cos(a), ax[:, i]) + np.outer(np.sin(a), ax[:, j])
+        out += [(ring[k], ring[k + 1], colour) for k in range(n)]
+    return out
+
+
+def triangulation_cov(poses, X, ok, sigma_px=1.0):
+    """(N, 3, 3) covariance of each point `X` (N, 3) given the cameras `poses` that saw it (ok: (C, N)): (sum_c J_c^T J_c / sigma^2)^-1.
+    NaN for points seen by fewer than two cameras. Detection noise only; the calibration error is not in it."""
+    N = len(X)
+    info = np.zeros((N, 3, 3))
+    n = np.zeros(N, int)
+    for c, p in enumerate(poses):
+        Xc = X @ p.R.T + p.t
+        z = np.where(np.abs(Xc[:, 2]) < 1e-9, 1e-9, Xc[:, 2])
+        fx, fy = p.K[0, 0], p.K[1, 1]
+        J = np.zeros((N, 2, 3))
+        J[:, 0, 0], J[:, 0, 2] = fx / z, -fx * Xc[:, 0] / z**2
+        J[:, 1, 1], J[:, 1, 2] = fy / z, -fy * Xc[:, 1] / z**2
+        J = J @ p.R
+        seen = ok[c] & (Xc[:, 2] > 0)
+        info[seen] += np.einsum("nki,nkj->nij", J[seen], J[seen]) / sigma_px**2
+        n += seen
+    cov = np.full((N, 3, 3), np.nan)
+    for i in np.flatnonzero(n >= 2):
+        try:
+            cov[i] = np.linalg.inv(info[i])
+        except np.linalg.LinAlgError:
+            pass
+    return cov
+
+
+class UncertaintyTrack:
+    """Mean depth sd (along the reference camera's axis, `axis`) and mean covariance trace over time; `first` is the first finite value."""
+
+    def __init__(self, n=300):
+        self.depth, self.trace = deque(maxlen=n), deque(maxlen=n)
+        self.first_depth = self.first_trace = np.nan
+
+    def add(self, cov, axis=(0.0, 0.0, 1.0)) -> None:
+        cov = np.asarray(cov, float)
+        good = ~np.isnan(cov).reshape(len(cov), -1).any(1)
+        if not good.any():
+            self.depth.append(np.nan); self.trace.append(np.nan)
+            return
+        a = np.asarray(axis, float)
+        d = float(np.mean(np.sqrt(np.einsum("i,nij,j->n", a, cov[good], a))))
+        tr = float(np.mean(np.trace(cov[good], axis1=-2, axis2=-1)))
+        self.depth.append(d); self.trace.append(tr)
+        if np.isnan(self.first_depth):
+            self.first_depth, self.first_trace = d, tr
+
+    def now(self) -> float:
+        return next((v for v in reversed(self.depth) if np.isfinite(v)), np.nan)
+
+    def trace_now(self) -> float:
+        return next((v for v in reversed(self.trace) if np.isfinite(v)), np.nan)
+
+
+class BoneStats:
+    """Bone lengths of the triangulated skeleton per frame (scene units, times `scale`); a rigid hand gives constant bones."""
+
+    def __init__(self, n=200, known_hand_length=None):
+        self.hist = deque(maxlen=n)
+        self.known = known_hand_length  # metres, wrist to middle fingertip; sets `scale` once the chain is seen
+        self.chain = (0, 9, 10, 11, 12)  # wrist, middle mcp, pip, dip, tip
+
+    def add(self, X) -> None:
+        a, b = np.array([e[0] for e in BONES]), np.array([e[1] for e in BONES])
+        self.hist.append(np.linalg.norm(X[a] - X[b], axis=1))
+        self.last = np.asarray(X, float)
+
+
+    def scale(self) -> float:
+        """Metres per scene unit if a hand length is known and the middle-finger chain was triangulated, else 1."""
+        if not self.known or not self.hist:
+            return 1.0
+        P = self.last[list(self.chain)]
+        length = np.linalg.norm(np.diff(P, axis=0), axis=1).sum()
+        return float(self.known / length) if np.isfinite(length) and length > 0 else 1.0
+
+    def stats(self):
+        """(mean (B,), sd (B,), cv (B,)) over the history (NaN where never seen); cv = sd / mean, the consistency number."""
+        if not self.hist:
+            e = np.full(len(BONES), np.nan)
+            return e, e, e
+        H = np.array(self.hist) * self.scale()
+        with np.errstate(all="ignore"):
+            m, s = np.nanmean(H, 0), np.nanstd(H, 0)
+            return m, s, s / m
+
+
+def baseline_report(poses: dict, ref: str, tag: str, entered=None, angle=None, unit_m=None):
+    """Entered vs estimated baseline between camera `ref` and `tag`. Estimated length is in scene units unless `unit_m` (metres per unit) is
+    given; the direction is the angle (deg) of the baseline in the reference camera's frame from its x axis (0 = side by side, 90 = along
+    the optical axis). Returns a dict: length, angle, entered, entered_angle, length_err (m or ratio), angle_err (deg), metric (bool)."""
+    pr, pt = poses[ref], poses[tag]
+    v = (np.asarray(pt.centre) - np.asarray(pr.centre))
+    length = float(np.linalg.norm(v))
+    vr = np.asarray(pr.R) @ v / max(length, 1e-12)  # in the reference camera frame
+    ang = float(np.degrees(np.arccos(np.clip(vr[0], -1, 1))))
+    out = dict(length=length * (unit_m or 1.0), angle=ang, entered=entered, entered_angle=angle, metric=unit_m is not None,
+               length_err=np.nan, angle_err=np.nan)
+    if entered:
+        out["length_err"] = (length * unit_m - entered) if unit_m else length / entered  # metres, else estimate per entered (scale needed)
+    if angle is not None:
+        out["angle_err"] = ang - angle
+    return out
+
+
+def err_colour(rel):
+    """Colour for a relative error: sage under 10 %, amber under 25 %, clay above (hypothesis thresholds)."""
+    return T.DIM if not np.isfinite(rel) else T.SAGE if abs(rel) < 0.10 else T.ACCENT if abs(rel) < 0.25 else T.CLAY
+
+
+def run_checkerboard_intrinsics(device):
+    """Entry point for a checkerboard intrinsics capture (not built yet); the calibrator will take the K and mark its source 'checkerboard'."""
+    raise NotImplementedError("checkerboard intrinsics capture is not implemented yet; K comes from the spec FOV table or a guess")
+
+
+def _line(pg, surf, rect, vals, col, lo=None, hi=None):
+    a = np.array(list(vals), float)
+    if len(a) < 2 or not np.isfinite(a).any():
+        return
+    lo = np.nanmin(a) if lo is None else lo
+    hi = np.nanmax(a) if hi is None else hi
+    span = (hi - lo) or 1.0
+    xs = np.linspace(rect.x, rect.right, len(a))
+    ys = rect.bottom - rect.h * (a - lo) / span
+    ok = np.isfinite(ys)
+    if ok.sum() > 1:
+        pg.draw.lines(surf, col, False, list(zip(xs[ok], ys[ok])), 2)
+
+
+class ProofPanel:
+    """State and drawing of the proof panel: uncertainty timeline, baseline ground truth, bone consistency, K sources, unprojection errors."""
+
+    def __init__(self):
+        self.view = "both"
+        self.unc, self.bones = UncertaintyTrack(), BoneStats()
+        self.baseline_in = None  # (tag, metres, angle or None) entered by the user
+        self.unproj_err, self.k_source, self.unit_m = {}, {}, None
+
+    def cycle_view(self) -> str:
+        self.view = VIEWS[(VIEWS.index(self.view) + 1) % 3]
+        return self.view
+
+    def draw(self, pg, surf, rect, font, poses=None, ref=None) -> None:
+        rect = pg.Rect(rect)
+        pg.draw.rect(surf, T.PANEL, rect)
+        pg.draw.rect(surf, T.BARK, rect, 1)
+        x, y, w = rect.x + 8, rect.y + 6, rect.w - 16
+        prev = surf.get_clip()
+        surf.set_clip(rect)
+
+        def say(txt, col=T.TEXT):
+            nonlocal y
+            line = ""
+            for word in txt.split(" "):
+                if line and font.size(line + " " + word)[0] > w:
+                    surf.blit(font.render(line, True, col), (x, y))
+                    y += 16
+                    line = word
+                else:
+                    line = (line + " " + word) if line else word
+            surf.blit(font.render(line, True, col), (x, y))
+            y += 17
+
+        say(f"proof   view: {self.view} (U cycles)")
+        d0, dn = self.unc.first_depth, self.unc.now()
+        say(f"depth sd  start {'-' if np.isnan(d0) else f'{d0:.3f}'} -> now {'-' if np.isnan(dn) else f'{dn:.3f}'}   cov trace {self.unc.first_trace:.2g} -> {self.unc.trace_now():.2g}", T.TEXT)
+        _line(pg, surf, pg.Rect(x, y, w, 34), self.unc.depth, T.SAGE)
+        y += 38
+        say(WARNING, T.CLAY)
+        if self.unproj_err:
+            say("unprojection error  " + "  ".join(f"{k} {v:.3f}" for k, v in self.unproj_err.items()), T.DIM)
+        if self.k_source:
+            say("K source  " + "  ".join(f"{k}: {v}" for k, v in self.k_source.items()), T.DIM)
+        if self.baseline_in and poses:
+            tag, m, ang = self.baseline_in
+            if tag in poses and ref in poses and tag != ref:
+                r = baseline_report(poses, ref, tag, m, ang, self.unit_m)
+                rel = (r["length_err"] / m) if self.unit_m else (r["length_err"] - 1.0)
+                unit = "m" if self.unit_m else "u"
+                say(f"baseline {ref}-{tag}: entered {m:.2f} m" + (f" at {ang:.0f} deg" if ang is not None else "")
+                    + f"   estimated {r['length']:.3f} {unit} at {r['angle']:.0f} deg", err_colour(rel))
+                say(("error " + (f"{r['length_err']:+.3f} m" if self.unit_m else f"x{r['length_err']:.2f} (scale needed {1 / r['length_err']:.2f} m/u)"))
+                    + ("" if not np.isfinite(r["angle_err"]) else f"   direction {r['angle_err']:+.1f} deg"), err_colour(rel))
+        elif poses and len(poses) > 1:
+            say("baseline ground truth: press B, then 'tag metres [deg]'", T.DIM)
+        m, s, cv = self.bones.stats()
+        say(f"bone lengths (cv = sd/mean, constant if correct): median cv {np.nanmedian(cv) if np.isfinite(cv).any() else float('nan'):.2f}"
+            + ("" if not self.bones.known else f"   scale {self.bones.scale():.3f} m/u from {self.bones.known:.3f} m hand"), T.TEXT)
+        bh = max(rect.bottom - y - 6, 20)
+        for k in range(len(BONES)):
+            if not np.isfinite(cv[k]):
+                continue
+            bw = max(w // len(BONES) - 2, 2)
+            h = int(min(cv[k] / 0.3, 1.0) * bh)  # full bar = 30 % variation
+            col = T.SAGE if cv[k] < 0.05 else T.ACCENT if cv[k] < 0.15 else T.CLAY
+            pg.draw.rect(surf, col, (x + k * (bw + 2), y + bh - h, bw, max(h, 1)))
+        surf.set_clip(prev)

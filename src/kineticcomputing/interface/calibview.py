@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from . import theme as T
+from .calibproof import ProofPanel, run_checkerboard_intrinsics
 
 VERDICT_COLOUR = {"uncalibrated": T.DIM, "reference": T.SAGE, "calibrating": T.ACCENT, "agree": T.SAGE, "disagree": T.CLAY}
 LAYOUTS = ("grid", "sphere")
@@ -253,7 +254,7 @@ class CairnCalibrator:
         out = {}
         for i, st in self.cal.state().items():
             v = {"pending": "calibrating" if st["n_frames"] else "uncalibrated"}.get(st["verdict"], st["verdict"])
-            out[names[i]] = {"pose": st["pose"], "verdict": v, "rotation_sd_deg": st["rotation_sd_deg"], "reproj_px": st["reproj_px"], "n_matches": st["n_frames"], "reasons": st["reasons"]}
+            out[names[i]] = {"pose": st["pose"], "verdict": v, "rotation_sd_deg": st["rotation_sd_deg"], "reproj_px": st["reproj_px"], "n_matches": st["n_frames"], "reasons": st["reasons"], "K_source": st.get("K_source")}
         return out
 
 
@@ -279,8 +280,26 @@ class CameraSelect:
         self.shown = {}  # tag -> (centre, R) currently drawn (eased toward the target)
         self.message = ""
         self.cal_dir, self.saved, self.pick = cal_dir, [], 0
+        self.proof, self.proof_on, self.entering = ProofPanel(), False, None  # T shows the proof panel, U cycles the view, B enters a baseline
         self.feed_on, self.mirror = True, False  # V shows or hides the camera thumbnails, M mirrors them (and their landmarks)
         self.refresh_saved()
+
+    def set_baseline(self, text: str) -> str:
+        """'tag metres [deg]' (the tag or its number on the screen), e.g. '2:IR 0.06' or '2 0.06 0': the known distance between the first camera and that one."""
+        parts = text.split()
+        try:
+            tag = parts[0] if parts[0] in [d.tag for d in self.devices] else self.devices[int(parts[0]) - 1].tag
+            m = float(parts[1])
+            ang = float(parts[2]) if len(parts) > 2 else None
+            if m <= 0:
+                raise ValueError
+        except (ValueError, IndexError):
+            self.message = "baseline: type 'camera metres [degrees]', e.g. '2 0.06 0'"
+            return self.message
+        self.proof.baseline_in = (tag, m, ang)
+        self.proof_on = True
+        self.message = f"baseline to {tag}: {m:.3f} m" + ("" if ang is None else f" at {ang:.0f} deg")
+        return self.message
 
     def refresh_saved(self) -> None:
         matcher = getattr(self.cal, "identity_matches", None)
@@ -477,6 +496,12 @@ def feed_worker_class():
     return FeedWorker
 
 
+def HAND21_EDGES():
+    from .graph import HAND21
+
+    return HAND21.edges
+
+
 def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=None, rays=(), bars=None) -> None:
     """The 3D scene into `rect` of `surf` (pure draw, no events): floor, the world origin, a frustum per device (estimated pose, or its
     placeholder when off or uncalibrated; colour = verdict), and optionally
@@ -527,13 +552,14 @@ def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=Non
     surf.set_clip(prev)
 
 
-def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None) -> None:
+def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> None:
     tg = tg or sel.targets()
     surf.fill(T.BG)
     w, h = surf.get_size()
     scene = (w * 2 // 3, h)
     FEED_RECTS.clear()
-    draw_scene(pg, surf, (0, 0, *scene), sel.orbit, sel.devices, tg, sel.shown, sel.on, font)
+    sk = (pane.fused, HAND21_EDGES()) if pane is not None and pane.fused is not None else None
+    draw_scene(pg, surf, (0, 0, *scene), sel.orbit, sel.devices, tg, sel.shown, sel.on, font, skeleton=sk, rays=pane.rays if pane is not None else ())
     if sel.feed_on and sel.on:  # a thumbnail per toggled camera along the bottom of the scene, landmarks on it
         th = thumbs() if thumbs else {}
         tw = min(scene[0] // max(len(sel.on), 1) - 8, 240)
@@ -552,19 +578,26 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None) -> None:
     if drift:
         surf.blit(font.render("moved? " + drift, True, T.CLAY), (x0, y))
         y += 22
-    surf.blit(font.render(f"saved calibrations ({sel.cal_dir})", True, T.TEXT), (x0, y + 4))
-    y += 26
-    for k, it in enumerate(sel.saved[:6]):
+    if sel.proof_on and pane is not None:
+        sel.proof.draw(pg, surf, pg.Rect(x0 - 6, y, w - x0 + 2, h - 58 - y), font, pane.poses, pane.ref)
+        saved = []
+    else:
+        saved = sel.saved[:6]
+        surf.blit(font.render(f"saved calibrations ({sel.cal_dir})", True, T.TEXT), (x0, y + 4))
+        y += 26
+    for k, it in enumerate(saved):
         col = T.ACCENT if k == sel.pick else T.TEXT if it["match"] else T.DIM
         surf.blit(font.render(f"{'>' if k == sel.pick else ' '} {'✓' if it['match'] else '-'} {Path(it['path']).name}  {it['date']}", True, col), (x0, y))
         surf.blit(font.render(f"     {','.join(it['cameras']) or '-'}  {it['verdict']}", True, T.DIM), (x0, y + 16))
         y += 36
-    if not sel.saved:
+    if not sel.saved and not sel.proof_on:
         surf.blit(font.render("  none yet (S saves the current one)", True, T.DIM), (x0, y))
         y += 22
     if sel.message:
-        surf.blit(font.render(sel.message, True, T.CLAY if "not" in sel.message or "cannot" in sel.message else T.SAGE), (x0, y + 6))
-    foot = f"1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] pick saved   Y load   N fresh   S save   P path   Enter use   Esc cancel"
+        surf.blit(font.render(sel.message, True, T.CLAY if "not" in sel.message or "cannot" in sel.message else T.SAGE), (x0, h - 50 if sel.proof_on else y + 6))
+    if sel.entering is not None:
+        surf.blit(font.render("baseline (camera metres [deg]): " + sel.entering + "_", True, T.ACCENT), (x0, h - 50))
+    foot = f"T proof   U view   B baseline   K intrinsics   1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] saved   Y load   N fresh   S save   Enter use   Esc cancel"
     surf.blit(font.render(foot, True, T.DIM), (12, h - 22))
 
 
@@ -581,9 +614,25 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
     sel, n = CameraSelect(devices, calibrator, on_toggle, cal_dir=cal_dir), 0
     thumbs = thumbs or getattr(getattr(pump, "__self__", None), "thumbs", None)  # LiveFeed.pump brings its thumbnails along
     result = None
+    feed = getattr(pump, "__self__", None)
+    if feed is not None and getattr(feed, "pane", 0) is None:  # the screen computes its views (rays, uncertainty, bones) with a pane on its own state
+        from .calibpane import CalibPane
+
+        feed.pane = CalibPane(devices, calibrator, sel=sel)
+    pane = getattr(feed, "pane", None)
     while result is None and (frames is None or n < frames):
         dt = clock.tick(30) / 1000
         for e in pg.event.get():
+            if sel.entering is not None and e.type == pg.KEYDOWN:
+                if e.key == pg.K_ESCAPE:
+                    sel.entering = None
+                elif e.key in (pg.K_RETURN, pg.K_KP_ENTER):
+                    sel.set_baseline(sel.entering); sel.entering = None
+                elif e.key == pg.K_BACKSPACE:
+                    sel.entering = sel.entering[:-1]
+                elif e.unicode and e.unicode.isprintable():
+                    sel.entering += e.unicode
+                continue
             if e.type == pg.QUIT or (e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE):
                 result = []
             elif e.type == pg.KEYDOWN and e.key in (pg.K_RETURN, pg.K_KP_ENTER):
@@ -594,6 +643,17 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
                 sel.feed_on = not sel.feed_on
             elif e.type == pg.KEYDOWN and e.key == pg.K_m:
                 sel.mirror = not sel.mirror
+            elif e.type == pg.KEYDOWN and e.key == pg.K_t:
+                sel.proof_on = not sel.proof_on
+            elif e.type == pg.KEYDOWN and e.key == pg.K_u:
+                sel.message = "view: " + sel.proof.cycle_view()
+            elif e.type == pg.KEYDOWN and e.key == pg.K_b:
+                sel.entering = ""
+            elif e.type == pg.KEYDOWN and e.key == pg.K_k:
+                try:
+                    run_checkerboard_intrinsics(sel.devices[0])
+                except NotImplementedError as ex:
+                    sel.message = f"cannot: {ex}"
             elif e.type == pg.KEYDOWN and e.key in (pg.K_LEFTBRACKET, pg.K_RIGHTBRACKET):
                 sel.move_pick(-1 if e.key == pg.K_LEFTBRACKET else 1)
             elif e.type == pg.KEYDOWN and e.key == pg.K_y:
@@ -611,7 +671,7 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
         if pump:
             pump(time.perf_counter())
         tg = sel.step(dt)
-        draw(pg, surf, sel, font, tg, thumbs)
+        draw(pg, surf, sel, font, tg, thumbs, pane)
         pg.display.flip()
         n += 1
     if sel.on and hasattr(sel.cal, "save"):  # auto-save on exit, so the next start can keep refining

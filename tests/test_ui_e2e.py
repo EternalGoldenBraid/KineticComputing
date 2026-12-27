@@ -5,6 +5,8 @@ Screenshots go to tmp_path (data/ui-shots when run by hand through `python -m ki
 
 import os
 
+import numpy as np
+
 import pytest
 
 from kineticcomputing.interface import app, uidriver
@@ -195,3 +197,42 @@ def test_e_feed_thumbnails_show_per_camera_with_hide_and_mirror_keys(ui):
 
     ui.run(lambda: app.main([]), scenario)
     assert seen["on"] == 2 and seen["mirror"] and seen["off"] == 0 and not seen["flag"]
+
+
+def test_f_proof_panel_unprojection_uncertainty_baseline_and_bones(ui):
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("2")
+        yield from ui.until(lambda: ui.state()["camera_select"]["verdicts"].get("2:IR") == "agree", 900, "the IR camera to agree")
+        yield 30
+        ui.press("t"); yield 3
+        ui.press("b"); yield 2
+        for ch in "2 0.06 0":
+            ui.char(ch)
+        yield 2
+        seen["typing"] = ui.select.entering
+        ui.press("return"); yield 40
+        seen["baseline"] = ui.select.proof.baseline_in
+        seen["unproj"] = dict(ui.select.proof.unproj_err)
+        seen["depth"] = (ui.select.proof.unc.first_depth, ui.select.proof.unc.now())
+        seen["bones"] = len(ui.select.proof.bones.hist)
+        ui.shot("proof_both")
+        ui.press("u"); yield 3
+        ui.press("u"); yield 5
+        seen["view"] = ui.select.proof.view
+        ui.shot("proof_unprojection")
+        ui.press("k"); yield 3
+        seen["k"] = ui.select.message
+        ui.press("escape")
+        yield 5
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["typing"] == "2 0.06 0" and seen["baseline"][1:] == (0.06, 0.0)
+    assert seen["unproj"] and seen["bones"] > 5 and seen["view"] == "unprojection"
+    assert all(np.isfinite(seen["depth"])) and "not implemented" in seen["k"]

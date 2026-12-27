@@ -15,6 +15,7 @@ import numpy as np
 
 from . import theme as T
 from .calibview import CameraSelect, _get, FEED_RECTS, draw_feed, draw_scene, pose_of
+from .calibproof import ProofPanel, ellipsoid_segments, triangulation_cov, unprojection_view
 from .graph import HAND21
 
 RAY_NODES = (0, 4, 8, 12, 16, 20)  # wrist and fingertips
@@ -73,10 +74,11 @@ class Health:
 
 
 class CalibPane:
-    def __init__(self, devices, calibrator, cal_dir="data/calibration"):
-        self.sel = CameraSelect(devices, calibrator, cal_dir=cal_dir)
+    def __init__(self, devices, calibrator, cal_dir="data/calibration", sel=None):
+        self.sel = sel or CameraSelect(devices, calibrator, cal_dir=cal_dir)  # `sel`: share the camera screen's state (the screen computes its views with a pane)
         self.health, self.obs, self.fused, self.reproj, self.rays = Health(), {}, None, {}, []
         self.frames_fn = None  # callable -> {tag: RGB frame}, e.g. `lambda: {t: w.latest_frame() for ...}`; only read while the feed is on
+        self.proof, self.poses, self.ref = self.sel.proof, {}, None  # proof panel (P toggles it), U cycles projection/unprojection/both
         self.feed_on, self.mirror = False, False  # camera thumbnails in the tracker boxes (off until toggled: `toggle_feed()`)
 
     def feed(self, t: float, obs: dict) -> None:
@@ -96,10 +98,7 @@ class CalibPane:
                 proj = p.project(np.nan_to_num(self.fused, nan=0.0)) / sz
                 bad = np.isnan(self.fused).any(1)
                 self.reproj[tag] = np.where(bad[:, None], np.nan, proj)
-            for tag, p in zip(cams, poses):
-                for k in RAY_NODES:
-                    if not np.isnan(self.fused[k]).any():
-                        self.rays.append((p.centre, self.fused[k], T.FAINT))
+            self._proof(cams, poses, size, have)
         for tag, o in have.items():
             r = np.nan
             if tag in self.reproj:
@@ -110,6 +109,35 @@ class CalibPane:
         for tag in self.sel.on:
             if tag not in have:
                 self.health.update(tag, t, None)
+
+    COLOURS = (T.ACCENT, T.SAGE, T.GOLD, T.CLAY)
+
+    def _proof(self, cams, poses, size, have) -> None:
+        """Scene lines for the view (projection: rays to the fused nodes; unprojection: rays through the observed landmarks, ray-to-point
+        distances; ellipsoids for 2 sigma) and the numbers of the proof panel."""
+        P, view = self.proof, self.proof.view
+        self.poses, self.ref = dict(zip(cams, poses)), cams[0]
+        st = self.sel.cal.state()
+        for tag in cams:
+            P.k_source[tag] = str(_get(st.get(tag), "K_source", None) or "?")
+        P.unit_m = 1.0 if getattr(getattr(self.sel.cal, "cal", None), "scale", None) else None  # metric scale given: scene units are metres
+        col = {tag: self.COLOURS[k % 4] for k, tag in enumerate(cams)}
+        if view in ("projection", "both"):
+            for tag, p in zip(cams, poses):
+                self.rays += [(p.centre, self.fused[k], T.FAINT) for k in RAY_NODES if not np.isnan(self.fused[k]).any()]
+        if view in ("unprojection", "both"):
+            sz = {tag: s for tag, s in zip(cams, size)}
+            lines, P.unproj_err = unprojection_view(self.poses, sz, {t: (have[t].pts, have[t].ok) for t in cams}, self.fused, col, RAY_NODES)
+            self.rays += lines
+        okm = np.stack([have[t].ok for t in cams])
+        cov = triangulation_cov(poses, np.nan_to_num(self.fused), okm)
+        cov[np.isnan(self.fused).any(1)] = np.nan
+        P.unc.add(cov, poses[0].R[2])  # depth = along the reference camera's optical axis
+        for k in RAY_NODES:
+            if not np.isnan(cov[k]).any():
+                self.rays += ellipsoid_segments(self.fused[k], cov[k], T.GOLD)
+        if all(_get(st[t], "verdict") in ("agree", "reference") for t in cams):  # bone lengths only count once the poses are settled
+            P.bones.add(self.fused)
 
     def toggle_feed(self, on=None) -> bool:
         self.feed_on = (not self.feed_on) if on is None else bool(on)
@@ -130,6 +158,10 @@ class CalibPane:
             sk = (self.fused, HAND21.edges)
         draw_scene(pg, surf, top, self.sel.orbit, self.sel.devices, tg, self.sel.shown, self.sel.on, font, skeleton=sk, rays=self.rays, bars=bars)
         on = [d for d in self.sel.devices if d.tag in self.sel.on]
+        if self.sel.proof_on:
+            h = (rect.bottom - top.bottom) // 2
+            self.proof.draw(pg, surf, pg.Rect(rect.x, rect.bottom - h, rect.w, h), font, self.poses, self.ref)
+            rect = pg.Rect(rect.x, rect.y, rect.w, rect.h - h)
         if not on:
             surf.blit(font.render("calibration: toggle cameras on (camera selection) to start", True, T.DIM), (rect.x + 8, top.bottom + 8))
             return

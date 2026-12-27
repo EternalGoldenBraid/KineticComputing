@@ -1,0 +1,93 @@
+import os
+
+import numpy as np
+
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+import pygame as pg
+
+from kineticcomputing.interface import calibproof as cp
+from kineticcomputing.interface.calibpane import CalibPane, Obs
+from kineticcomputing.interface.camgeom import CameraPose, intrinsics
+from kineticcomputing.interface.calibview import FakeCalibrator
+
+K = intrinsics(640, 480)
+POSES = [CameraPose(np.eye(3), np.zeros(3), K), CameraPose(np.eye(3), np.array([-0.3, 0, 0]), K)]
+X = np.random.default_rng(0).uniform([-0.1, -0.1, 0.5], [0.1, 0.1, 0.7], (21, 3))
+
+
+class Dev:
+    def __init__(self, i):
+        self.index, self.tag, self.name = i, f"c{i}", ""
+
+
+class Cal(FakeCalibrator):
+    def state(self):
+        return {f"c{i}": {"pose": p, "verdict": "agree", "K_source": "spec", "rotation_sd_deg": 1.0, "n_matches": 50} for i, p in enumerate(POSES)}
+
+
+def obs(p):
+    return Obs(p.project(X) / [640, 480], np.ones(21, bool), 0.9, 12.0)
+
+
+def test_unprojected_rays_pass_through_the_points_and_a_pixel_error_shows_as_a_miss():
+    size = (640, 480)
+    o, d = cp.unproject(POSES[1], POSES[1].project(X) / size, size)
+    dist, _ = cp.ray_point_distance(o, d, X)
+    assert dist.max() < 1e-9 and np.allclose(o, POSES[1].centre)
+    c, sn = np.cos(0.3), np.sin(0.3)
+    rot = CameraPose(np.array([[c, 0, sn], [0, 1, 0], [-sn, 0, c]]), np.array([0.2, 0.0, 0.1]), K)  # a turned camera: R^T, not R, takes rays to the world
+    o, d = cp.unproject(rot, rot.project(X) / size, size)
+    assert cp.ray_point_distance(o, d, X)[0].max() < 1e-9
+    o, d = cp.unproject(POSES[1], (POSES[1].project(X) + [3, 0]) / size, size)
+    dist, _ = cp.ray_point_distance(o, d, X)
+    assert 0.5 * (3 * X[:, 2].mean() / K[0, 0]) < dist.mean() < 1.5 * (3 * X[:, 2].mean() / K[0, 0])  # ~ pixels * depth / f
+
+
+def test_covariance_shrinks_with_baseline_and_depth_is_the_weak_axis():
+    ok = np.ones((2, 21), bool)
+    wide = cp.triangulation_cov(POSES, X, ok)
+    narrow = cp.triangulation_cov([POSES[0], CameraPose(np.eye(3), np.array([-0.01, 0, 0]), K)], X, ok)
+    assert np.nanmean(wide[:, 2, 2]) < np.nanmean(narrow[:, 2, 2])
+    assert np.all(wide[:, 2, 2] > wide[:, 0, 0])
+    one = cp.triangulation_cov(POSES[:1], X, ok[:1])
+    assert np.isnan(one).all()  # a single camera leaves the depth unconstrained
+
+
+def test_track_reports_first_and_now_and_bones_are_constant_for_a_rigid_hand():
+    u = cp.UncertaintyTrack()
+    for s in (1.0, 0.5, 0.2):
+        u.add(np.tile(np.eye(3) * s**2, (21, 1, 1)))
+    assert u.first_depth == 1.0 and abs(u.now() - 0.2) < 1e-12
+    b = cp.BoneStats(known_hand_length=0.18)
+    R = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1.0]])
+    for k in range(5):
+        b.add(X @ np.linalg.matrix_power(R, k).T * (1 if k < 3 else 1) + k * 0.01)
+    m, s, cv = b.stats()
+    assert np.nanmax(cv) < 1e-9
+    assert abs(np.linalg.norm(np.diff((X[list(b.chain)] * b.scale()), axis=0), axis=1).sum() - 0.18) < 1e-9
+
+
+def test_baseline_report_length_direction_and_error():
+    r = cp.baseline_report({"a": POSES[0], "b": POSES[1]}, "a", "b", 0.25, 0.0, unit_m=1.0)
+    assert abs(r["length"] - 0.3) < 1e-9 and abs(r["angle"] - 180.0) < 1e-6 or abs(r["angle"]) < 1e-6
+    assert abs(r["length_err"] - 0.05) < 1e-9
+    r = cp.baseline_report({"a": POSES[0], "b": POSES[1]}, "a", "b", 0.3)
+    assert abs(r["length_err"] - 1.0) < 1e-9  # unit scale: estimate per entered metre
+    assert cp.err_colour(0.05) != cp.err_colour(0.5)
+
+
+def test_pane_proof_adds_lines_numbers_and_draws():
+    pane = CalibPane([Dev(0), Dev(1)], Cal())
+    pane.sel.toggle(0); pane.sel.toggle(1)
+    pane.sel.proof_on = True
+    pane.sel.set_baseline("c1 0.3 180")
+    for v in ("projection", "unprojection", "both"):
+        pane.proof.view = v
+        pane.feed(0.1, {"c0": obs(POSES[0]), "c1": obs(POSES[1])})
+        assert (len(pane.rays) > 0)
+    assert pane.proof.unproj_err and max(pane.proof.unproj_err.values()) < 1e-6
+    assert np.isfinite(pane.proof.unc.now()) and len(pane.proof.bones.hist) == 3
+    pg.init()
+    surf = pg.Surface((800, 700))
+    pane.draw(pg, surf, (0, 0, 800, 700), pg.font.Font(None, 20))
+    assert pane.sel.set_baseline("zz").startswith("baseline:")

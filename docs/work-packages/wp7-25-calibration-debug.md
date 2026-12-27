@@ -103,3 +103,15 @@ Proposal; synthetic data only. Code in `interface/calibrate_online.py`, `fuse3d.
 - **Intrinsics.** V4L2 gives the resolution, not the focal length. `intrinsics.guess_intrinsics(label, w, h)` uses a spec table (only the C930e is a datasheet value; the Trust and the integrated camera are flagged `assumed: not verified`) and otherwise a blanket 60° guess, with a source string. `calibrate_intrinsics(corner_views, board, size)` is Zhang's method with radial k1, k2; saved per device under `data/calibration/intrinsics/` (corners only, no frames), `OnlineCalibrator.use_device_intrinsics(i)` prefers it. `OnlineCalibrator(refine_focal=True)` refines each focal in the bundle adjustment with a prior (sd 0.2 in log f) and reports `focal_px`, `focal_sd_px`, `focal_weak` in `state()`. Synthetic: a 75° guess (417 px) for a 60° camera (554 px) converged to within 1% with sd about 5 px.
 - **Hand against checkerboard.** Both feed `camgeom.calibrate`/`OnlineCalibrator` and return the same `Calibration`; the board path was tested with corner frames and a board-square scale. The real-camera comparison is not yet run.
 - `Fuser3D.cov_trace()` returns times and per-node covariance traces, `trajectory()` the posterior means, `unproject(cam, px)` rays in the reference frame (`fuse3d.unproject` for a bare pose).
+
+## Visual proof of the calibration (status, 2026-12-27)
+
+`interface/calibproof.py`, drawn by the `C` screen and the in-app pane (`CalibPane.proof`, `sel.proof_on`). Keys on the `C` screen: `T` proof panel, `U` cycles the view (projection, unprojection, both), `B` enters the ground-truth baseline (`camera metres [deg]`, e.g. `2 0.06 0`), `K` checkerboard intrinsics (stub: reports not implemented).
+
+- **Unprojection:** rays from each camera centre through its observed landmarks, the triangulated points, and a red line from every ray to its point (the miss); the panel gives the mean miss per camera in scene units. Confirmed on synthetic data: exact observations give 1e-9, a 3 px error gives about 3 px × depth / f.
+- **Uncertainty:** covariance ellipsoids (2 sigma) on the wrist and fingertips and a depth-sd timeline with the first value next to the current one. Hypothesis: the covariance comes from 1 px detection noise through the projection Jacobian (`triangulation_cov`), not from `Fuser3D`; it excludes calibration error, and the panel says so.
+- **Ground truth:** entered vs estimated baseline length and direction (angle from the reference camera's x axis). Without a metric scale the estimate is in scene units and the panel shows the scale needed; colour sage under 10 %, amber under 25 %, clay above (thresholds are hypotheses). Cairn's constraint and `bone_stats()` are not consumed yet.
+- **Bones:** per-bone length cv (sd/mean) over the settled frames; optional known hand length (`BoneStats(known_hand_length=...)`) sets the scale.
+- **K source:** per camera, from the calibrator state.
+
+Status: confirmed on synthetic data only (`tests/test_calibproof.py`, `test_ui_e2e.py::test_f_proof…`); not tried on real cameras. A bug found by the unit test with a turned camera (R instead of R^T for rays) is fixed.
