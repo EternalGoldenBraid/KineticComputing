@@ -180,3 +180,180 @@ def test_multicam_hand_input_tracks_two_hands_via_assoc3d(tmp_path):
 
     assert len(inp.posts3) == 2
     assert inp.post3 is not None and inp.post3.ok.any()
+
+
+def _norm_cloud(center, n=21, radius=0.04, rng=None):
+    rng = rng or np.random.default_rng(0)
+    return np.asarray(center, float) + rng.normal(0.0, radius, (n, 2))
+
+
+def test_track_pairer_one_moving_one_still_without_calibration():
+    """Uncalibrated temporal evidence: one hand moves, one is still, detector order shuffled every frame."""
+    from kineticcomputing.interface.assoc3d import TrackPairer
+
+    rng = np.random.default_rng(11)
+    base_a0, base_a1 = _norm_cloud([0.25, 0.50], rng=rng), _norm_cloud([0.75, 0.50], rng=rng)
+    base_b0, base_b1 = _norm_cloud([0.72, 0.48], rng=rng), _norm_cloud([0.28, 0.52], rng=rng)
+    ok = np.ones(21, bool)
+    tp = TrackPairer(ref="cam0", edges=HAND21.edges)
+
+    decided_frames = []
+    for k in range(30):
+        t = k / 30.0
+        # Physical hand H0 moves in both cameras (with different scale in cam1); H1 is still
+        dx = 0.08 * np.sin(2.0 * np.pi * 1.5 * t)
+        dy = 0.05 * np.cos(2.0 * np.pi * 1.5 * t)
+        pa_H0 = base_a0 + [dx, dy]
+        pa_H1 = base_a1.copy()
+        pb_H0 = base_b0 + [0.6 * dx, 0.6 * dy]
+        pb_H1 = base_b1.copy()
+
+        # Deliberately shuffle detector list order on every frame
+        da = [(pa_H0, ok, "H0"), (pa_H1, ok, "H1")]
+        db = [(pb_H0, ok, "H0"), (pb_H1, ok, "H1")]
+        if k % 2 == 1:
+            da.reverse()
+        if k % 3 != 0:
+            db.reverse()
+        step = tp.update(t, {"cam0": da, "cam1": db})
+        if step.status in ("decided", "revised"):
+            decided_frames.extend(step.frames)
+
+    assert decided_frames, "expected temporal evidence to resolve pairing"
+    # Every emitted paired frame must match the same true physical hand across cam0 and cam1
+    assert all(f["cam0"] == f["cam1"] for _, f in decided_frames)
+    assert {"H0", "H1"} == {f["cam0"] for _, f in decided_frames}
+
+
+def test_track_pairer_both_moving_differently_without_calibration():
+    """Uncalibrated temporal evidence: both hands move with distinct waveforms and different camera scales."""
+    from kineticcomputing.interface.assoc3d import TrackPairer
+
+    rng = np.random.default_rng(12)
+    base_a0, base_a1 = _norm_cloud([0.25, 0.50], rng=rng), _norm_cloud([0.75, 0.50], rng=rng)
+    base_b0, base_b1 = _norm_cloud([0.70, 0.50], rng=rng), _norm_cloud([0.30, 0.50], rng=rng)
+    ok = np.ones(21, bool)
+    tp = TrackPairer(ref="cam0", edges=HAND21.edges)
+
+    decided_frames = []
+    for k in range(50):
+        t = k / 30.0
+        # H0 moves in bursts on the first half of each cycle; H1 moves in bursts on the opposite half
+        amp0 = 0.06 if (k % 16) < 8 else 0.0
+        amp1 = 0.0 if (k % 16) < 8 else 0.06
+        m0 = np.array([amp0 * np.sin(0.9 * k), amp0 * np.cos(0.9 * k)])
+        m1 = np.array([amp1 * np.sin(1.3 * k), amp1 * np.cos(1.3 * k)])
+        pa_H0, pa_H1 = base_a0 + m0, base_a1 + m1
+        # Different camera distance scale (1.4x vs 0.7x)
+        pb_H0, pb_H1 = base_b0 + 1.4 * m0, base_b1 + 0.7 * m1
+        da = [(pa_H0, ok, "H0"), (pa_H1, ok, "H1")]
+        db = [(pb_H1, ok, "H1"), (pb_H0, ok, "H0")]
+        step = tp.update(t, {"cam0": da, "cam1": db})
+        if step.status in ("decided", "revised"):
+            decided_frames.extend(step.frames)
+
+    assert decided_frames, "expected distinct motion waveforms to resolve pairing"
+    assert all(f["cam0"] == f["cam1"] for _, f in decided_frames)
+
+
+def test_track_pairer_both_still_and_identical_motion_stay_undecided():
+    """Both hands still OR both hands moving identically give zero disambiguating signal -> stays undecided."""
+    from kineticcomputing.interface.assoc3d import TrackPairer
+
+    rng = np.random.default_rng(13)
+    base_a0, base_a1 = _norm_cloud([0.25, 0.50], rng=rng), _norm_cloud([0.75, 0.50], rng=rng)
+    base_b0, base_b1 = _norm_cloud([0.75, 0.50], rng=rng), _norm_cloud([0.25, 0.50], rng=rng)
+    ok = np.ones(21, bool)
+
+    # Case 1: both completely still
+    tp_still = TrackPairer(ref="cam0", edges=HAND21.edges)
+    for k in range(30):
+        step = tp_still.update(k / 30.0, {
+            "cam0": [(base_a0, ok, "H0"), (base_a1, ok, "H1")],
+            "cam1": [(base_b0, ok, "H0"), (base_b1, ok, "H1")],
+        })
+        assert step.status == "undecided"
+        assert step.frames == []
+
+    # Case 2: both moving identically
+    tp_ident = TrackPairer(ref="cam0", edges=HAND21.edges)
+    for k in range(30):
+        t = k / 30.0
+        shift = np.array([0.07 * np.sin(2.0 * np.pi * 1.5 * t), 0.04 * np.cos(2.0 * np.pi * 1.5 * t)])
+        step = tp_ident.update(t, {
+            "cam0": [(base_a0 + shift, ok, "H0"), (base_a1 + shift, ok, "H1")],
+            "cam1": [(base_b0 + shift, ok, "H0"), (base_b1 + shift, ok, "H1")],
+        })
+        assert step.status == "undecided"
+        assert step.frames == []
+
+
+def test_track_pairer_revises_on_mid_sequence_swap():
+    """Loop closure over time: if evidence flips mid-sequence, TrackPairer revises and re-assigns buffered frames."""
+    from kineticcomputing.interface.assoc3d import TrackPairer
+
+    rng = np.random.default_rng(14)
+    base_a0, base_a1 = _norm_cloud([0.25, 0.50], rng=rng), _norm_cloud([0.75, 0.50], rng=rng)
+    base_b0, base_b1 = _norm_cloud([0.25, 0.50], rng=rng), _norm_cloud([0.75, 0.50], rng=rng)
+    ok = np.ones(21, bool)
+    tp = TrackPairer(ref="cam0", edges=HAND21.edges, window=30)
+
+    initial_map = None
+    revised_step = None
+    # Phase 1: track 0 in cam0 moves with track 0 in cam1; track 1 is still
+    for k in range(25):
+        t = k / 30.0
+        m = np.array([0.07 * np.sin(2.0 * np.pi * 1.5 * t), 0.04 * np.cos(2.0 * np.pi * 1.5 * t)])
+        step = tp.update(t, {
+            "cam0": [(base_a0 + m, ok, "A0"), (base_a1, ok, "A1")],
+            "cam1": [(base_b0 + m, ok, "B0"), (base_b1, ok, "B1")],
+        })
+        if step.status == "decided" and initial_map is None:
+            initial_map = dict(tp.decided["cam1"])
+
+    assert initial_map == {0: 0, 1: 1}
+
+    # Phase 2: evidence flips — track 0 in cam0 now moves with track 1 in cam1!
+    for k in range(25, 75):
+        t = k / 30.0
+        m = np.array([0.07 * np.sin(2.0 * np.pi * 1.5 * t), 0.04 * np.cos(2.0 * np.pi * 1.5 * t)])
+        step = tp.update(t, {
+            "cam0": [(base_a0 + m, ok, "A0"), (base_a1, ok, "A1")],
+            "cam1": [(base_b0, ok, "B0"), (base_b1 + m, ok, "B1")],
+        })
+        if step.revised:
+            revised_step = step
+            break
+
+    assert revised_step is not None, "expected TrackPairer to revise pairing after mid-sequence flip"
+    assert revised_step.status == "revised"
+    assert tp.decided["cam1"] == {0: 1, 1: 0}
+    assert any(f["cam0"] == "A0" and f["cam1"] == "B1" for _, f in revised_step.frames)
+
+
+def test_track_pairer_rough_calibration_resolves_still_hands():
+    """Once rough Camera3D poses exist, geometric pair_cost resolves even completely still hands."""
+    from kineticcomputing.interface.assoc3d import TrackPairer
+
+    rng = np.random.default_rng(15)
+    cams = _stereo_cams()
+    X_L = _skeleton_cloud(HAND21.n, [-0.15, 0.0, 0.75], 0.03, rng)
+    X_R = _skeleton_cloud(HAND21.n, [0.15, 0.02, 0.80], 0.03, rng)
+    sz = np.array([640.0, 480.0])
+    ok = np.ones(HAND21.n, bool)
+    p0_L, p0_R = cams["c0"].pose.project(X_L) / sz, cams["c0"].pose.project(X_R) / sz
+    p1_L, p1_R = cams["c1"].pose.project(X_L) / sz, cams["c1"].pose.project(X_R) / sz
+
+    tp = TrackPairer(ref="c0", edges=HAND21.edges)
+    step = None
+    for k in range(4):
+        step = tp.update(
+            k / 30.0,
+            {"c0": [(p0_L, ok, "L"), (p0_R, ok, "R")], "c1": [(p1_R, ok, "R"), (p1_L, ok, "L")]},
+            cams=cams,
+            sizes={"c0": (640.0, 480.0), "c1": (640.0, 480.0)},
+        )
+    assert step is not None and step.status == "decided"
+    assert "geometry" in step.source
+    assert all(f["c0"] == f["c1"] for _, f in step.frames)
+

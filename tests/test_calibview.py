@@ -217,3 +217,45 @@ def test_live_feed_skips_two_hand_frames_for_calibration_but_keeps_sync():
     feed.pump(0.10)
     assert not feed.two_hands
     assert any(set(obs) == {"0:RGB", "4:RGB"} for _, obs in cal.calls)
+
+
+def test_live_feed_resolves_two_hands_temporally_for_calibration():
+    """LiveFeed keeps undecided two-hand frames out of BA, then feeds paired instances once motion resolves them."""
+    class _Cal:
+        def __init__(self):
+            self.calls = []
+        def update(self, t, obs):
+            self.calls.append((t, obs))
+
+    class _Worker:
+        def __init__(self):
+            self.seq, self.t, self.hands = 0, 0.0, []
+        def latest(self):
+            return self.seq, self.t, self.hands
+        def close(self):
+            pass
+
+    rng = np.random.default_rng(21)
+    b0_a = np.array([0.25, 0.50]) + rng.normal(0.0, 0.03, (21, 2))
+    b1_a = np.array([0.75, 0.50]) + rng.normal(0.0, 0.03, (21, 2))
+    b0_b = np.array([0.72, 0.48]) + rng.normal(0.0, 0.03, (21, 2))
+    b1_b = np.array([0.28, 0.52]) + rng.normal(0.0, 0.03, (21, 2))
+    mk = lambda pts: NS(lm=np.zeros((21, 3)), img=pts, score=0.95, latency_ms=1.0)
+
+    cal = _Cal()
+    feed = cv.LiveFeed(cal)
+    w0, w1 = _Worker(), _Worker()
+    feed.workers = {"0:RGB": w0, "4:RGB": w1}
+
+    for k in range(25):
+        t = (k + 1) / 30.0
+        m = np.array([0.08 * np.sin(2.0 * np.pi * 1.5 * t), 0.05 * np.cos(2.0 * np.pi * 1.5 * t)])
+        w0.seq, w0.t, w0.hands = k + 1, t, [mk(b0_a + m), mk(b1_a)]
+        # Reversed order in camera 4
+        w1.seq, w1.t, w1.hands = k + 1, t, [mk(b1_b), mk(b0_b + 0.7 * m)]
+        feed.pump(t)
+
+    assert "paired" in feed.pair_status
+    assert len(cal.calls) > 0
+    assert all(set(obs) == {"0:RGB", "4:RGB"} for _, obs in cal.calls)
+

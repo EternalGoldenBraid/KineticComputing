@@ -390,3 +390,45 @@ def test_i_two_hands_calibrated_tracks_both_without_cross_fusion(ui):
     # Wrists of the two tracked hands stay clearly separated in 3D
     w0, w1 = seen["wrists"][0], seen["wrists"][1]
     assert np.isfinite(w0).all() and np.isfinite(w1).all() and np.linalg.norm(w0 - w1) > 0.15, seen["wrists"]
+
+
+def test_j_two_hands_temporal_pairing_calibrates_from_scratch(ui):
+    """Calibrate two synthetic RGB cameras from scratch WITH two hands in view:
+    1) both hands still -> stays undecided, zero frames leak into BA;
+    2) one hand moves, one still (swapped order & flipped labels in cam 2) -> temporal evidence resolves pairing
+       and calibrator reaches 'agree' without ever skipping two-hand mode or needing background features."""
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        uidriver.GeoWorker.TWO_HANDS = "both_still"
+        ui.press("1"); ui.press("3")  # 0:RGB + 4:RGB
+        yield 40
+        seen["still_status"] = ui.select.pair_status
+        seen["still_verdicts"] = dict(ui.state()["camera_select"]["verdicts"])
+        seen["shot_undecided"] = ui.shot("c_two_hands_undecided")
+
+        # Now one hand moves while the other stays still: temporal evidence resolves pairing -> calibration converges
+        uidriver.GeoWorker.TWO_HANDS = "one_moving"
+        yield from ui.until(lambda: "paired" in ui.select.pair_status, 200, "temporal pairing to decide")
+        seen["paired_status"] = ui.select.pair_status
+        yield from ui.until(lambda: ui.state()["camera_select"]["verdicts"].get("4:RGB") == "agree", 900, "4:RGB to agree with two hands")
+        seen["final_status"] = ui.select.pair_status
+        seen["final_verdicts"] = dict(ui.state()["camera_select"]["verdicts"])
+        seen["shot_paired"] = ui.shot("c_two_hands_paired_agree")
+        ui.press("escape"); yield 5
+        ui.quit()
+
+    try:
+        ui.run(lambda: app.main([]), scenario)
+    finally:
+        uidriver.GeoWorker.TWO_HANDS = False
+
+    assert "undecided" in seen["still_status"], seen
+    assert seen["still_verdicts"].get("4:RGB") in (None, "uncalibrated"), seen["still_verdicts"]
+    assert "paired" in seen["paired_status"], seen
+    assert seen["final_verdicts"].get("4:RGB") == "agree", seen["final_verdicts"]
+

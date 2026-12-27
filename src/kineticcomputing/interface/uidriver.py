@@ -161,8 +161,15 @@ class GeoWorker:
             return n, ts, []
         t_eff = ts - self.LAG.get(self.cam.index, 0.0)
         if self.TWO_HANDS:
-            X0 = hand_cloud(t_eff) + np.array([-0.14, 0.0, 0.15])
-            X1 = hand_cloud(t_eff + 1.7) + np.array([0.16, 0.04, 0.25])
+            if self.TWO_HANDS == "both_still":
+                X0 = hand_cloud(0.0) + np.array([-0.14, 0.0, 0.15])
+                X1 = hand_cloud(1.7) + np.array([0.16, 0.04, 0.25])
+            elif self.TWO_HANDS == "one_moving":
+                X0 = hand_cloud(t_eff) + np.array([-0.14, 0.0, 0.15])
+                X1 = hand_cloud(1.7) + np.array([0.16, 0.04, 0.25])
+            else:
+                X0 = hand_cloud(t_eff) + np.array([-0.14, 0.0, 0.15])
+                X1 = hand_cloud(t_eff + 1.7) + np.array([0.16, 0.04, 0.25])
             rank = self.RANK.get(self.cam.index, 0)
             # Non-reference cameras emit [X1, X0] with flipped handedness to stress cross-camera association
             pairs = [(X0, "Left", "Right"), (X1, "Right", "Left")] if rank == 0 else [(X1, "Left", "Right"), (X0, "Right", "Left")]

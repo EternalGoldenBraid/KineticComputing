@@ -15,7 +15,8 @@ Across frames, detections in each camera match active 3D tracks via Hungarian as
 new tracks via cross-camera Hungarian assignment on `pair_cost`.
 """
 
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -321,3 +322,369 @@ class MultiFuser3D:
             old_c1 = {s: assigned[s][c1] for s in both_slots}
             for i, j in zip(ri, cj):
                 assigned[both_slots[i]][c1] = old_c1[both_slots[j]]
+
+
+@dataclass
+class Track2D:
+    """One persistent 2D pose-graph track in a single camera (normalised [0, 1] coordinates)."""
+
+    tid: int
+    pts: np.ndarray  # (N, 2) last observed normalised coordinates
+    ok: np.ndarray  # (N,) bool
+    vel: np.ndarray  # (N, 2) EMA 2D velocity (units/s)
+    t_last: float
+    speed: float = 0.0  # centroid + global 2D translation speed (units/s)
+    pose_rate: float = 0.0  # internal articulation rate relative to centroid (units/s)
+    energy: float = 0.0  # speed + pose_rate
+
+
+class Tracker2D:
+    """Per-camera 2D tracker that keeps persistent track IDs across frames independent of detector order or labels."""
+
+    def __init__(self, max_jump: float = 0.25, timeout: float = 0.5, vel_alpha: float = 0.4):
+        self.max_jump = float(max_jump)
+        self.timeout = float(timeout)
+        self.vel_alpha = float(vel_alpha)
+        self.tracks: dict[int, Track2D] = {}
+        self._next_tid = 0
+
+    def reset(self) -> None:
+        self.tracks.clear()
+        self._next_tid = 0
+
+    def update(self, t: float, dets: list[tuple[np.ndarray, np.ndarray, object]]) -> list[tuple[int, object, float, float, float]]:
+        """Match `dets` = `[(pts_norm (N,2), ok (N,), payload), ...]` to persistent 2D tracks.
+
+        Returns `[(tid, payload, energy, speed, pose_rate), ...]`.
+        """
+        t = float(t)
+        for tid in [k for k, tr in self.tracks.items() if t - tr.t_last > self.timeout]:
+            del self.tracks[tid]
+
+        tids = sorted(self.tracks)
+        matched_det: dict[int, int] = {}  # det_idx -> tid
+        if tids and dets:
+            cost = np.full((len(dets), len(tids)), _BIG)
+            for i, (pts, ok, _) in enumerate(dets):
+                pts = np.asarray(pts, float)
+                ok = np.asarray(ok, bool)
+                for j, tid in enumerate(tids):
+                    tr = self.tracks[tid]
+                    dt = min(max(t - tr.t_last, 0.0), 0.15)
+                    pred = tr.pts + tr.vel * dt
+                    both = ok & tr.ok & np.isfinite(pts).all(1) & np.isfinite(pred).all(1)
+                    if not both.any():
+                        continue
+                    d = float(np.median(np.linalg.norm(pts[both] - pred[both], axis=1)))
+                    if d <= self.max_jump:
+                        cost[i, j] = d
+            for i, j in zip(*linear_sum_assignment(cost)):
+                if cost[i, j] < _BIG:
+                    matched_det[i] = tids[j]
+
+        out: list[tuple[int, object, float, float, float]] = []
+        for i, (pts, ok, payload) in enumerate(dets):
+            pts = np.asarray(pts, float)
+            ok = np.asarray(ok, bool)
+            if i in matched_det:
+                tid = matched_det[i]
+                tr = self.tracks[tid]
+                dt = max(t - tr.t_last, 1e-3)
+                both = ok & tr.ok & np.isfinite(pts).all(1) & np.isfinite(tr.pts).all(1)
+                if both.any():
+                    dp = pts[both] - tr.pts[both]
+                    c_new = np.mean(pts[both], axis=0)
+                    c_old = np.mean(tr.pts[both], axis=0)
+                    speed = float(np.linalg.norm(c_new - c_old) / dt)
+                    rel_new = pts[both] - c_new
+                    rel_old = tr.pts[both] - c_old
+                    pose_rate = float(np.mean(np.linalg.norm(rel_new - rel_old, axis=1)) / dt)
+                    inst_vel = np.zeros_like(tr.vel)
+                    inst_vel[both] = dp / dt
+                    tr.vel = (1.0 - self.vel_alpha) * tr.vel + self.vel_alpha * inst_vel
+                else:
+                    speed, pose_rate = 0.0, 0.0
+                tr.pts = np.where(ok[:, None] & np.isfinite(pts), pts, tr.pts)
+                tr.ok = ok.copy()
+                tr.t_last = t
+                tr.speed = speed
+                tr.pose_rate = pose_rate
+                tr.energy = speed + pose_rate
+                out.append((tid, payload, tr.energy, tr.speed, tr.pose_rate))
+            else:
+                tid = self._next_tid
+                self._next_tid += 1
+                self.tracks[tid] = Track2D(
+                    tid=tid,
+                    pts=pts.copy(),
+                    ok=ok.copy(),
+                    vel=np.zeros_like(pts, float),
+                    t_last=t,
+                )
+                out.append((tid, payload, 0.0, 0.0, 0.0))
+        return out
+
+
+def _best_two_assignments(score: np.ndarray) -> tuple[dict[int, int], float, float]:
+    """Maximise total `score[i, j]` over 1-to-1 assignments; return `(best_map, best_score, second_best_score)`."""
+    m, n = score.shape
+    k = min(m, n)
+    if k == 0:
+        return {}, 0.0, 0.0
+    cost = -np.asarray(score, float)
+    ri, cj = linear_sum_assignment(cost)
+    best_map = {int(i): int(j) for i, j in zip(ri, cj)}
+    best_score = float(sum(score[i, j] for i, j in best_map.items()))
+    if k == 1 and max(m, n) == 1:
+        return best_map, best_score, -float("inf")
+    # Second-best distinct assignment via single-edge exclusion (exact for small M, N)
+    second = -float("inf")
+    for i_ex, j_ex in best_map.items():
+        c2 = cost.copy()
+        c2[i_ex, j_ex] = _BIG
+        r2, c2_j = linear_sum_assignment(c2)
+        if any(c2[a, b] >= _BIG * 0.5 for a, b in zip(r2, c2_j)):
+            continue
+        s2 = float(sum(score[a, b] for a, b in zip(r2, c2_j)))
+        if s2 > second:
+            second = s2
+    return best_map, best_score, second
+
+
+@dataclass
+class PairingStep:
+    """Result of feeding one multi-camera frame into `TrackPairer`."""
+
+    status: str  # "single" | "undecided" | "decided" | "revised"
+    source: str  # "single" | "temporal" | "geometry" | "temporal+geometry" | "none"
+    margin: float
+    frames: list[tuple[float, dict[str, object]]] = field(default_factory=list)  # (t, {cam: payload}) ready for BA
+    revised: bool = False  # True when a previously decided pairing flipped and `frames` are re-assigned history
+
+
+class TrackPairer:
+    """Persistent cross-camera track-pairing hypothesis over time (pose-graph agnostic).
+
+    Uses per-camera `Tracker2D` IDs (never detector order or handedness labels).
+    - Before calibration: accumulates temporal motion-energy/pose-rate coincidence and Pearson correlation.
+    - Once rough calibration exists (`cams` supplied): adds `pair_cost` (epipolar/reprojection + edge length).
+    - Buffers undecided frames out of BA; decides only when best-vs-second-best margin >= `decide_margin`.
+    - Supports loop-closure revision over time: if later evidence flips the decided pairing by >= `revise_margin`,
+      re-assigns buffered historical frames under the new pairing and reports `revised=True`.
+    """
+
+    def __init__(
+        self,
+        ref: str,
+        edges=(),
+        edge_sigma=None,
+        window: int = 50,
+        motion_thresh: float = 0.08,
+        min_active_frames: int = 5,
+        decide_margin: float = 2.0,
+        revise_margin: float = 2.5,
+        max_buffer: int = 120,
+        max_jump: float = 0.25,
+        timeout: float = 0.5,
+    ):
+        self.ref = ref
+        self.edges = tuple((int(a), int(b)) for a, b in edges)
+        self.edge_sigma = None if edge_sigma is None else np.asarray(edge_sigma, float)
+        self.window = int(window)
+        self.motion_thresh = float(motion_thresh)
+        self.min_active_frames = int(min_active_frames)
+        self.decide_margin = float(decide_margin)
+        self.revise_margin = float(revise_margin)
+        self.max_buffer = int(max_buffer)
+        self.max_jump = float(max_jump)
+        self.timeout = float(timeout)
+
+        self.trackers: dict[str, Tracker2D] = {}
+        # Per non-ref camera `cam`:
+        # - pair_hist[cam][(tid_ref, tid_cam)] = deque of (e_ref, e_cam, geo_or_nan)
+        # - decided[cam] = dict[tid_ref -> tid_cam] | None
+        # - buf[cam] = deque of (t, {tid_ref: payload}, {tid_cam: payload})
+        # - flushed[cam] = set of frame seqs already emitted for the current hypothesis
+        self.pair_hist: dict[str, dict[tuple[int, int], deque]] = {}
+        self.decided: dict[str, dict[int, int] | None] = {}
+        self.buf: dict[str, deque] = {}
+        self._flushed: dict[str, set[int]] = {}
+        self._seq = 0
+
+    def reset(self) -> None:
+        self.trackers.clear()
+        self.pair_hist.clear()
+        self.decided.clear()
+        self.buf.clear()
+        self._flushed.clear()
+        self._seq = 0
+
+    def _tracker(self, cam: str) -> Tracker2D:
+        if cam not in self.trackers:
+            self.trackers[cam] = Tracker2D(max_jump=self.max_jump, timeout=self.timeout)
+        return self.trackers[cam]
+
+    def _pair_score(self, samples: deque) -> tuple[float, bool, bool]:
+        """Return `(score, has_temporal, has_geo)` for one `(tid_ref, tid_cam)` candidate pair."""
+        if not samples:
+            return 0.0, False, False
+        ea = np.array([s[0] for s in samples], float)
+        eb = np.array([s[1] for s in samples], float)
+        geo = np.array([s[2] for s in samples], float)
+
+        t_score, has_t = 0.0, False
+        active = np.maximum(ea, eb) > self.motion_thresh
+        n_act = int(active.sum())
+        if n_act >= self.min_active_frames:
+            has_t = True
+            aa = np.minimum(ea[active] / self.motion_thresh, 1.0)
+            ab = np.minimum(eb[active] / self.motion_thresh, 1.0)
+            # +1 when both active, -1 when one active and one still
+            act_term = float(np.mean(1.0 - 2.0 * np.abs(aa - ab)))
+            corr_term = 0.0
+            sa, sb = float(np.std(ea)), float(np.std(eb))
+            if sa > 0.1 * self.motion_thresh and sb > 0.1 * self.motion_thresh:
+                corr_term = float(np.clip(np.corrcoef(ea, eb)[0, 1], -1.0, 1.0))
+            weight = min(n_act, 30) / 10.0
+            t_score = (act_term + corr_term) * weight
+
+        g_score, has_g = 0.0, False
+        g_fin = geo[np.isfinite(geo)]
+        if len(g_fin) >= 1:
+            has_g = True
+            # Lower pair_cost is better: 2 px -> -0.2, 50 px -> -5.0; scaled gently by sample count
+            g_score = float(-np.median(np.minimum(g_fin, 100.0)) / 10.0) * min(len(g_fin), 5) / 2.0
+
+        return t_score + g_score, has_t, has_g
+
+    def update(
+        self,
+        t: float,
+        dets: dict[str, list[tuple[np.ndarray, np.ndarray, object]]],
+        cams: dict[str, Camera3D] | None = None,
+        sizes: dict[str, tuple[float, float]] | None = None,
+    ) -> PairingStep:
+        """Process one time-paired multi-camera frame.
+
+        `dets`: `{cam: [(pts_norm (N, 2), ok (N,), payload), ...]}`
+        `cams`: optional `{cam: Camera3D}` when rough calibration is available (adds geometric evidence).
+        `sizes`: optional `{cam: (w, h)}` pixel sizes used when converting `pts_norm` to pixels for `pair_cost`.
+        """
+        t = float(t)
+        self._seq += 1
+        seq = self._seq
+        tracked: dict[str, list[tuple[int, object, float, float, float]]] = {}
+        raw_pts: dict[str, dict[int, tuple[np.ndarray, np.ndarray]]] = {}
+        for cam, items in dets.items():
+            res = self._tracker(cam).update(t, items)
+            tracked[cam] = res
+            raw_pts[cam] = {tid: (np.asarray(items[idx][0], float), np.asarray(items[idx][1], bool)) for idx, (tid, *_) in enumerate(res)}
+
+        ref_list = tracked.get(self.ref, [])
+        others = [c for c in tracked if c != self.ref and tracked[c]]
+        if not ref_list or not others:
+            return PairingStep("undecided", "none", 0.0)
+
+        # Single-instance fast path: every present camera sees <= 1 instance
+        if len(ref_list) == 1 and all(len(tracked[c]) == 1 for c in others):
+            frame = {self.ref: ref_list[0][1]}
+            for c in others:
+                frame[c] = tracked[c][0][1]
+            return PairingStep("single", "single", float("inf"), frames=[(t, frame)])
+
+        # Multi-instance path: accumulate temporal + optional geometric evidence per (ref, cam)
+        ref_tids = [x[0] for x in ref_list]
+        ref_energy = {x[0]: x[2] for x in ref_list}
+        ref_payload = {x[0]: x[1] for x in ref_list}
+
+        out_frames: list[tuple[float, dict[str, object]]] = []
+        any_revised = False
+        all_decided = True
+        min_margin = float("inf")
+        used_t, used_g = False, False
+
+        for cam in others:
+            cam_list = tracked[cam]
+            cam_tids = [x[0] for x in cam_list]
+            cam_energy = {x[0]: x[2] for x in cam_list}
+            cam_payload = {x[0]: x[1] for x in cam_list}
+
+            hist = self.pair_hist.setdefault(cam, {})
+            buf = self.buf.setdefault(cam, deque(maxlen=self.max_buffer))
+            flushed = self._flushed.setdefault(cam, set())
+            buf.append((seq, t, dict(ref_payload), dict(cam_payload)))
+
+            has_geo_cams = bool(cams and self.ref in cams and cam in cams)
+            sz_r = np.asarray(sizes[self.ref], float) if (sizes and self.ref in sizes) else np.array([640.0, 480.0])
+            sz_c = np.asarray(sizes[cam], float) if (sizes and cam in sizes) else np.array([640.0, 480.0])
+
+            for tr in ref_tids:
+                for tc in cam_tids:
+                    g_val = np.nan
+                    if has_geo_cams:
+                        pr, okr = raw_pts[self.ref][tr]
+                        pc, okc = raw_pts[cam][tc]
+                        oa = Obs2D(pr * sz_r, np.ones(len(pr)), okr)
+                        ob = Obs2D(pc * sz_c, np.ones(len(pc)), okc)
+                        g_val, _ = pair_cost(cams[self.ref], cams[cam], oa, ob, self.edges, self.edge_sigma)
+                    dq = hist.setdefault((tr, tc), deque(maxlen=self.window))
+                    dq.append((ref_energy[tr], cam_energy[tc], g_val))
+
+            score = np.zeros((len(ref_tids), len(cam_tids)), float)
+            for i, tr in enumerate(ref_tids):
+                for j, tc in enumerate(cam_tids):
+                    s, ht, hg = self._pair_score(hist.get((tr, tc), ()))
+                    score[i, j] = s
+                    used_t = used_t or ht
+                    used_g = used_g or hg
+
+            best_idx, best_s, second_s = _best_two_assignments(score)
+            margin = best_s - second_s
+            min_margin = min(min_margin, margin)
+            best_map = {ref_tids[i]: cam_tids[j] for i, j in best_idx.items()}
+
+            cur = self.decided.get(cam)
+            if cur is None:
+                if margin >= self.decide_margin and best_map:
+                    self.decided[cam] = best_map
+                    # Flush buffered frames under the newly decided pairing
+                    for b_seq, b_t, b_ref, b_cam in buf:
+                        if b_seq in flushed:
+                            continue
+                        for tr, tc in best_map.items():
+                            if tr in b_ref and tc in b_cam:
+                                out_frames.append((b_t, {self.ref: b_ref[tr], cam: b_cam[tc]}))
+                        flushed.add(b_seq)
+                else:
+                    all_decided = False
+            else:
+                # Check if the current pairing covers active tracks or if evidence flipped strongly
+                cur_on_active = {tr: cur[tr] for tr in ref_tids if tr in cur and cur[tr] in cam_tids}
+                if cur_on_active != best_map and margin >= self.revise_margin and best_map:
+                    # Loop-closure revision: flip hypothesis and re-assign buffered frames
+                    self.decided[cam] = best_map
+                    any_revised = True
+                    flushed.clear()
+                    for b_seq, b_t, b_ref, b_cam in buf:
+                        for tr, tc in best_map.items():
+                            if tr in b_ref and tc in b_cam:
+                                out_frames.append((b_t, {self.ref: b_ref[tr], cam: b_cam[tc]}))
+                        flushed.add(b_seq)
+                else:
+                    # Keep using decided pairing for this frame (only for currently active mapped tracks)
+                    active_map = cur_on_active or best_map if margin >= self.decide_margin else cur_on_active
+                    if active_map:
+                        for tr, tc in active_map.items():
+                            if tr in ref_payload and tc in cam_payload:
+                                out_frames.append((t, {self.ref: ref_payload[tr], cam: cam_payload[tc]}))
+                        flushed.add(seq)
+                    else:
+                        all_decided = False
+
+        src = "temporal+geometry" if (used_t and used_g) else ("geometry" if used_g else ("temporal" if used_t else "none"))
+        if any_revised:
+            return PairingStep("revised", src, min_margin, frames=out_frames, revised=True)
+        if all_decided and out_frames:
+            return PairingStep("decided", src, min_margin, frames=out_frames)
+        return PairingStep("undecided", src, 0.0 if not np.isfinite(min_margin) else min_margin)
+

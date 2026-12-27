@@ -265,6 +265,23 @@ class CairnCalibrator:
     def update(self, t, obs):
         self.cal.update(t, {self.k[tag]: (np.asarray(pts, float) * self.size[tag], ok) for tag, (pts, ok) in obs.items() if tag in self.on})
 
+    def reset(self) -> None:
+        """Clear accumulated calibration frames while keeping active cameras and known baselines (used on track-pairing revision)."""
+        from .calibrate_online import OnlineCalibrator
+
+        on = list(self.on)
+        known = dict(self.cal.known)
+        K_list = [self.cal.K[self.k[d.tag]] for d in self.devices]
+        K_src = dict(self.cal.K_source)
+        self.cal = OnlineCalibrator(K_list, ref=self.k[on[0]] if on else 0)
+        self.cal.K_source.update(K_src)
+        self.cal.known.update(known)
+        self.cal.active = set()
+        self.on = []
+        self._identify()
+        for tag in on:
+            self.add(tag)
+
     def state(self):
         names = {i: tag for tag, i in self.k.items()}
         out = {}
@@ -298,7 +315,7 @@ class CameraSelect:
         self.cal_dir, self.saved, self.pick = cal_dir, [], 0
         self.proof, self.proof_on, self.entering = ProofPanel(), False, None  # T shows the proof panel, U cycles the view, B enters a baseline
         self.delays, self.syncrun, self.gap = Delays(), None, (float('nan'), 0)  # Z: clap sync; delays are applied by the LiveFeed that pairs the frames
-        self.feed_on, self.mirror, self.two_hands = True, False, False  # V: thumbnails, M: mirror, two_hands: >1 hand seen, calibration frame skipped
+        self.feed_on, self.mirror, self.two_hands, self.pair_status = True, False, False, ""  # V: thumbnails, M: mirror, pair_status: multi-instance pairing state
         self.refresh_saved()
 
     def set_baseline(self, text: str) -> str:
@@ -682,8 +699,12 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
     if drift:
         surf.blit(font.render("moved? " + drift, True, T.CLAY), (x0, y))
         y += 22
-    if sel.two_hands:
-        surf.blit(font.render("2 hands, frame skipped", True, T.CLAY), (x0, y))
+    if sel.pair_status:
+        col = T.SAGE if "paired" in sel.pair_status else T.CLAY
+        surf.blit(font.render(sel.pair_status, True, col), (x0, y))
+        y += 22
+    elif sel.two_hands:
+        surf.blit(font.render("2 hands: pairing undecided (move one hand)", True, T.CLAY), (x0, y))
         y += 22
     if sel.proof_on and pane is not None:
         sel.proof.draw(pg, surf, pg.Rect(x0 - 6, y, w - x0 + 2, h - 58 - y), font, pane.poses, pane.ref)
@@ -785,6 +806,7 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
             sel.sync_tick(feed)
         if feed is not None:
             sel.two_hands = bool(getattr(feed, "two_hands", False))
+            sel.pair_status = str(getattr(feed, "pair_status", ""))
             if feed.pairer is not None:
                 sel.gap = pair_gap(feed.pairer.skew)
         tg = sel.step(dt)
@@ -807,6 +829,7 @@ class LiveFeed:
         self.to_ref = to_ref or (lambda tag, t: self.delays.to_ref(tag, t))
         self.syncrun = None  # a SyncRun while Z is active: it is given every hand the workers produce
         self.pairer, self.last, self.two_hands = None, {}, set()  # last: tag -> (pts, ok); two_hands: tags currently seeing >1 hand
+        self.track_pairer, self.pair_status = None, ""  # persistent cross-camera TrackPairer + human-readable status for C screen
 
     def thumbs(self) -> dict:
         """{tag: (frame RGB or None, landmarks or None, ok or None)} for the screen: the frame is in memory only and is only drawn."""
@@ -837,8 +860,34 @@ class LiveFeed:
             self.two_hands.discard(dev.tag)
         return ""
 
+    def _track_pairer(self, ref: str):
+        from .assoc3d import TrackPairer
+        from .graph import HAND21
+
+        if self.track_pairer is None or self.track_pairer.ref != ref:
+            self.track_pairer = TrackPairer(ref=ref, edges=HAND21.edges)
+        return self.track_pairer
+
+    def _rough_cams(self) -> tuple[dict, dict]:
+        """Return `(cams, sizes)` for cameras that already have a rough pose (`verdict != 'calibrating'`)."""
+        if not hasattr(self.cal, "state"):
+            return {}, {}
+        from .fuse3d import Camera3D
+
+        st = self.cal.state()
+        cams, sizes = {}, {}
+        for tag, s in st.items():
+            pose = _get(s, "pose")
+            verdict = _get(s, "verdict")
+            if pose is not None and verdict not in (None, "uncalibrated", "calibrating"):
+                w = float(2 * pose.K[0, 2]) if getattr(pose, "K", None) is not None else 640.0
+                h = float(2 * pose.K[1, 2]) if getattr(pose, "K", None) is not None else 480.0
+                cams[tag] = Camera3D(pose)
+                sizes[tag] = (w, h)
+        return cams, sizes
+
     def pump(self, t: float) -> None:
-        """New hands from every worker are queued by their capture stamp and paired by time (nearest within `tol`), never by arrival."""
+        """New hands from every worker are queued by their capture stamp, paired by time (`Pairer`), and cross-camera associated over time (`TrackPairer`)."""
         from .calibpane import Obs
 
         if not self.workers:
@@ -854,19 +903,35 @@ class LiveFeed:
             valid = [x for x in hands if x.lm is not None and x.img is not None]
             if len(valid) > 1:
                 self.two_hands.add(tag)
-                h = None
             else:
                 self.two_hands.discard(tag)
-                h = valid[0] if valid else None
-            self.last[tag] = (None, None) if h is None else (np.asarray(h.img, float), np.ones(len(h.img), bool))
-            pr.push(tag, tt, None if h is None else Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)))
+            obs_list = [Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)) for h in valid]
+            self.last[tag] = (obs_list[0].pts, obs_list[0].ok) if obs_list else (None, None)
+            pr.push(tag, tt, obs_list)
+
+        tp = self._track_pairer(pr.ref)
         for tr, got in pr.pairs(float(self.to_ref(pr.ref, time.perf_counter() - self.t0)) if self.to_ref else time.perf_counter() - self.t0):
-            if self.pane is not None:
-                self.pane.feed(tr, got)
+            dets = {tag: [(o.pts, o.ok, o) for o in (lst or [])] for tag, lst in got.items()}
+            cams, sizes = self._rough_cams()
+            step = tp.update(tr, dets, cams=cams if len(cams) >= 2 else None, sizes=sizes)
+            multi = any(len(lst or []) > 1 for lst in got.values())
+            if not multi:
+                self.pair_status = ""
+            elif step.status == "undecided":
+                self.pair_status = "2 hands: pairing undecided (move one hand)"
+            elif step.status == "revised":
+                self.pair_status = f"2 hands: paired ({step.source}, revised)"
             else:
-                have = {tag: (o.pts, o.ok) for tag, o in got.items() if o is not None}
-                if have:
-                    self.cal.update(tr, have)
+                self.pair_status = f"2 hands: paired ({step.source})"
+            if step.revised and hasattr(self.cal, "reset"):
+                self.cal.reset()
+            for ft, frame_obs in step.frames:
+                if self.pane is not None:
+                    self.pane.feed(ft, frame_obs)
+                else:
+                    have = {tag: (o.pts, o.ok) for tag, o in frame_obs.items() if o is not None}
+                    if have:
+                        self.cal.update(ft, have)
 
     def close(self):
         for wk in self.workers.values():
