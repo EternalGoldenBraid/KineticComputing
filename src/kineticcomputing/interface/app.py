@@ -333,12 +333,17 @@ def _build_live(args, pg, fist_tracker):
 
     mirror = not args.no_mirror
 
+    def calibrated(inp):
+        if args.calibration:
+            print(inp.use_calibration(args.calibration))
+        return inp
+
     def build(source, cams, w):
         if args.headless:
             if source == "hand":
                 from .sources import DemoWorker, MultiCamHandInput
 
-                return MultiCamHandInput([DemoWorker(c) for c in cams], mirror, 4 / 3, fist_tracker, w), "HAND (synthetic cameras, headless)"
+                return calibrated(MultiCamHandInput([DemoWorker(c) for c in cams], mirror, 4 / 3, fist_tracker, w)), "HAND (synthetic cameras, headless)"
             if source == "face":
                 from .face_input import FaceDemoInput
 
@@ -357,7 +362,7 @@ def _build_live(args, pg, fist_tracker):
                 for wk in workers:
                     wk.close()
                 raise
-            return MultiCamHandInput(workers, mirror, workers[0].aspect, fist_tracker, w), f"HAND ({'+'.join(c.tag for c in cams)}, MediaPipe hand)"
+            return calibrated(MultiCamHandInput(workers, mirror, workers[0].aspect, fist_tracker, w)), f"HAND ({'+'.join(c.tag for c in cams)}, MediaPipe hand)"
         if source == "face":
             from .face_input import FaceLiveInput
 
@@ -441,7 +446,7 @@ def run(args):
     view = {"overlay": args.overlay or args.pose_live or args.hand_live or args.face_live, "graph": bool(getattr(args, "graph", False)),
             "predict": args.predict, "learn": "on", "cells": args.cells,
             "coarsen": args.coarsen, "reach": POINTER_ELL if args.coarsen != "off" else 0.0, "pointer": args.coarsen != "off",
-            "clean": args.clean, "fusion": False, "cb": None, "fist": None,
+            "clean": args.clean, "fusion": False, "calib": False, "cb": None, "fist": None,
             "mapping": args.mapping or ("absolute" if args.hand_live or args.pose_live or args.face_live else "relative")}
     cb = ClutchBrake()
     view["cb"], view["fist"] = cb, fist_tracker
@@ -564,6 +569,11 @@ def run(args):
             fb.say("toast", f"tracking {value} slot(s), restarted", sphere.t, C_NEUTRAL)
         if key == "fusion" and value:
             view["overlay"] = True
+        if key == "calib":
+            if value and hasattr(inp, "ensure_pane"):
+                inp.ensure_pane()
+            elif not value and hasattr(inp, "drop_pane"):
+                inp.drop_pane()
         if key == "graph" and value and hasattr(inp, "map"):
             view["overlay"] = True  # the graph lives in image space
         if key == "overlay" and not value:
@@ -575,6 +585,8 @@ def run(args):
             running = False
         elif name == "fusion":
             set_view("fusion", not view["fusion"])
+        elif name == "calib":
+            set_view("calib", not view["calib"] and hasattr(inp, "ensure_pane"))
         elif name == "graph" and hasattr(inp, "map"):
             set_view("graph", not view["graph"])
             fb.say("toast", f"graph view {'on' if view['graph'] else 'off'}", sphere.t, dur=1.5)
@@ -688,6 +700,15 @@ def run(args):
         set_view("clean", a[0] == "off")
         return f"ui {a[0]}"
 
+    def cmd_calib(a):
+        if not hasattr(inp, "ensure_pane"):
+            return "calib needs the hand input with cameras (:source hand)"
+        if a and a[0] in ("on", "off"):
+            set_view("calib", a[0] == "on")
+        elif a:
+            return "usage: calib on|off   (Y toggles; camera poses in 3D, per-camera health and reprojection)"
+        return f"calibration pane {'on' if view['calib'] else 'off'}; fusion {getattr(inp, 'fusion_mode', 'n/a')}"
+
     def cmd_fusion(a):
         if a and a[0] in ("on", "off"):
             set_view("fusion", a[0] == "on")
@@ -774,7 +795,7 @@ def run(args):
             return "gestures need --canvas"
         return cvm.command(a, sphere.t)
 
-    actions.update(prints=cmd_prints, fusion=cmd_fusion, gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
+    actions.update(prints=cmd_prints, fusion=cmd_fusion, calib=cmd_calib, gesture=cmd_gesture, select=cmd_select, group=cmd_group, trial=cmd_trial, predict=cmd_predict, learn=cmd_learn, cells=cmd_cells, wells=cmd_wells, coarsen=cmd_coarsen, ui=cmd_ui, mapping=cmd_mapping, reach_box=cmd_reach_box)
     from .sources import SOURCES, SwitchInput, label as cams_label, subsets
 
     def rebuild_panel():
@@ -869,7 +890,7 @@ def run(args):
         view["switch"] = {"source": lambda: inp.source, "sources": SOURCES, "cams": lambda: cams_label(inp.cams), "cam_choices": tuple(opts), "go": do_switch, "opts": opts,
                           "blend": lambda: inp.w, "set_blend": lambda v: inp.set_blend(v), "two": lambda: inp.two_cameras}
     panel = ControlPanel(build_params(getattr(inp, "map", None), view, lambda: act("recal"), set_view, fx, loop), actions)
-    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal", pg.K_u: "fusion"}
+    keymap = {pg.K_SPACE: "reset", pg.K_r: "cue", pg.K_p: "pause", pg.K_c: "recal", pg.K_g: "graph", pg.K_k: "calibrate", pg.K_t: "trial", pg.K_n: "cue", pg.K_o: "predict", pg.K_b: "reachcal", pg.K_u: "fusion", pg.K_y: "calib"}
     if args.trials:
         trials_on(True)
     prof = Profiler(keep_all=args.profile)
@@ -1167,6 +1188,9 @@ def run(args):
                 gesturepanel.draw(pg, screen, font, rect, cvm, sphere.t)
             else:
                 screen.blit(font.render(f"cue {cvm.canvas.cue_text}", True, T.TEXT, T.PANEL), (rect.x + 8, rect.y + 6))
+        if view["calib"] and hasattr(inp, "draw_pane"):
+            pg.draw.rect(screen, T.PANEL, area)
+            inp.draw_pane(pg, screen, area, font)
         draw_fist_flags(pg, screen, font, rect, cb.clutch.gain < 1.0, cb.brake.gain > 0.0, clean)
         if calib.active:
             rem = calib.remaining(sphere.t)
@@ -1277,7 +1301,7 @@ def main(argv=None):
     ap.add_argument("--cell-labels", default="", metavar="TEXT", help="cell labels: one per character ('abc') or comma separated ('a,b,SPC'); default A-Z and 12 controls")
     ap.add_argument("--coarsen", default="off", metavar="LEVEL", help="pointer mode (WP7.20): coarsen the skeleton graph to this level, one local gust per cluster: N or top (anatomical levels for pose and hand, heavy-edge matching otherwise), anat:N or edge:N to force a method; off (default) = the global flux")
     ap.add_argument("--well-depth", type=float, default=0.0, help="lattice well depth (0 = readout only, the physics is unchanged; try 0.5)")
-    ap.add_argument("--calibration", default=None, metavar="FILE", help="saved camera calibration (data/calibration/*.json, from the menu's C screen or kinetic-calib); recorded for the run")
+    ap.add_argument("--calibration", default=None, metavar="FILE", help="saved camera calibration (data/calibration/*.json): hand input with matching cameras then uses the 3D fuser with these poses (HUD: fusion 3D), else the 2D fuser")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--shots", type=float, nargs="*", default=[1.0, 4.0])
@@ -1293,8 +1317,6 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.tui and not args.telemetry:
         args.telemetry = 7077
-    if args.calibration:
-        print(f"calibration: {args.calibration} (recorded; the fuser does not read camera poses yet)")
     from . import cameras
 
     specs = [x for x in str(args.camera).split(",") if x.strip()]

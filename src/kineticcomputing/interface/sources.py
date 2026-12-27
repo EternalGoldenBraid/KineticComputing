@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .calib3d import project_to_plane
 from .fist import FistTracker, person_hand
 from .fuse_joint import Camera, JointFuser, trust_from_blend
 from .fuse_online import OnlineMapping
@@ -158,6 +159,8 @@ class MultiCamHandInput(HandInput):
         self.share_ema, self.syncrun, self.sync_report = None, None, None
         self.aligner, self._ts = None, [None] * len(order)  # clap-sync alignment (syncalign.Aligner) once :sync has finished  # :sync recorder and its last result
         self.fusion = None  # FusionView for the live view
+        self.f3, self.f3_sizes, self.post3, self.fusion_mode, self.fusion_note = None, None, None, "2D (uncalibrated)", ""
+        self.pane = None  # CalibPane, created by `ensure_pane`
         self.stats = [{"new": 0.0, "conf": 0.0} for _ in order]  # per camera: share of new frames with a detection, mean confidence (moving averages)
         self._apply_trust()
         self._seq = [0] * len(order)
@@ -233,19 +236,65 @@ class MultiCamHandInput(HandInput):
                 cm = self.fuser.cams[n]
                 common.append((n, (x - cm.b) @ np.linalg.inv(cm.A).T, o))
             self.fusion = FusionView(self.post, common)
+            mean, ok3 = self.post.mean, None
+            if self.f3 is not None:  # calibrated: the 3D posterior drives the hand, shown in the first camera's plane
+                sz = self.f3_sizes
+                self.post3 = self.f3.update(t_fuse, {n: (x * np.asarray(sz[n]), c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
+                mean = project_to_plane(self.post3.mean, self.f3.cams[self.names[0]].pose, sz[self.names[0]])
+                ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
+                ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
+            if self.pane is not None:
+                from .calibpane import Obs
+
+                self.pane.feed(t_fuse, {n: Obs(x, o, float(c.mean())) if p is not None else None for n, x, o, c, p in zip(self.names, xs, oks, conf, picks)})
             sh = self.post.share.sum(0) / max(self.post.share.sum(), 1e-9)
             self.share_ema = sh if self.share_ema is None else self.share_ema + 0.05 * (sh - self.share_ema)
             base = next((p for p in picks if p is not None), None)
-            ok = self.post.ok
+            ok = self.post.ok if ok3 is None else ok3
             if base is None or not ok.any():
                 self.push(HandFrame(t, None, None))
                 return
-            self.push(HandFrame(t, base.lm, base.vis * ok, base.latency_ms, self.post.mean, base.handedness, base.per_node_vis, base.track_id, base.score, base.raw_handedness))
+            self.push(HandFrame(t, base.lm, base.vis * ok, base.latency_ms, mean, base.handedness, base.per_node_vis, base.track_id, base.score, base.raw_handedness))
+
+    def use_calibration(self, path) -> str:
+        """Switch to the 3D fuser with the poses of a saved calibration; on failure the 2D fuser stays and the reason is returned."""
+        from .calib3d import load_fuser3d
+
+        f3, sizes, text = load_fuser3d(path, [w.cam for w in self.workers])
+        with self._lock:
+            self.f3, self.f3_sizes, self.post3 = f3, sizes, None
+            self.fusion_mode, self.fusion_note = ("3D (calibrated)", text) if f3 is not None else ("2D (uncalibrated)", text)
+        return text
+
+    def ensure_pane(self):
+        """The calibration pane over this input's cameras (fed from `step`, so the cameras are never opened twice)."""
+        from .calibpane import CalibPane
+        from .calibview import CairnCalibrator
+
+        with self._lock:
+            if self.pane is None:
+                devs = [w.cam for w in self.workers]
+                cal = CairnCalibrator(devs)
+                self.pane = CalibPane(devs, cal)
+                for k in range(len(devs)):
+                    self.pane.sel.toggle(k)
+            return self.pane
+
+    def drop_pane(self):
+        with self._lock:
+            self.pane = None
+
+    def draw_pane(self, pg, surf, rect, font):
+        with self._lock:
+            if self.pane is not None:
+                self.pane.draw(pg, surf, rect, font, self.post3)
 
     def _apply_trust(self):
         t = trust_from_blend(self.w) if len(self.names) == 2 else (1.0,)
         for n, v in zip(self.names, t):
             self.fuser.set_trust(n, v)
+            if self.f3 is not None:
+                self.f3.set_trust(n, v)
 
     def sample(self, sphere, trial, t):
         with self._lock:
@@ -255,6 +304,8 @@ class MultiCamHandInput(HandInput):
         with self._lock:
             super().recalibrate()
             self.fuser.reset()
+            if self.f3 is not None:
+                self.f3.reset()
 
     @property
     def cams_text(self) -> str:
@@ -263,7 +314,7 @@ class MultiCamHandInput(HandInput):
             share = "" if self.post is None else " share " + "/".join(f"{x:.0%}" for x in self.post.share.sum(0) / max(self.post.share.sum(), 1e-9))
             cal = "no fit" if self.online is None else "calibration: ok" if self.online.converged else "calibration: converging (approximate)"
             parts.append(f"trust {self.w:.2f}{share}  {cal}")
-        return "cams " + " · ".join(parts)
+        return f"fusion: {self.fusion_mode} · cams " + " · ".join(parts)
 
     @property
     def status(self) -> str:
@@ -292,7 +343,10 @@ class MultiCamHandInput(HandInput):
             share = {} if self.share_ema is None else {n: round(float(x), 2) for n, x in zip(self.names, self.share_ema)}
             dom = max(share, key=share.get) if share and max(share.values()) > 0 else None
             om = self.online
-            return {"cams": cams, "share": share, "dominant": dom, "trust": self.w,
+            p3 = self.post3
+            f3 = {} if p3 is None else {"reproj_px": {k: round(float(v), 2) if np.isfinite(v) else None for k, v in p3.reproj_median().items()},
+                                         "depth_sd": round(float(np.nanmean(p3.depth_sd)), 3) if np.isfinite(p3.depth_sd).any() else None}
+            return {"fusion_mode": self.fusion_mode, **f3, "cams": cams, "share": share, "dominant": dom, "trust": self.w,
                     "mapping": "none" if om is None else "converged" if om.converged else "fitting", "map_status": "" if om is None else _map_text(om.status), **self._sync_telemetry(), "map_residual": None if om is None else round(float(om.status.bias_floor), 4), "jump": False if om is None else bool(om.status.jump),
                     "offset_ms": 0.0 if om is None else round(1000 * om.status.offset_s, 1)}
 

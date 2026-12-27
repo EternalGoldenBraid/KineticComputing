@@ -377,3 +377,37 @@ def test_hand_diag_window_speed_and_force_split_by_slot():
     assert np.allclose(d.force[0], gust_force(r, p[0], u[0], 0.4)[:2]) and np.allclose(d.force[1], gust_force(r, p[1], u[1], 0.4)[:2])
     s = d.snapshot()
     assert np.allclose(s["force_sum"], np.round(d.force[0] + d.force[1], 3))
+
+
+def _calibration_file(path, labels=("rgb", "ir"), baseline=0.1):
+    import json
+
+    from kineticcomputing.interface.camgeom import intrinsics
+
+    K = intrinsics(640, 480, 60.0).tolist()
+    cams = {str(i): {"identity": {"label": lab, "width": 640, "height": 480, "index": i}, "K": K, "K_source": "fov", "pose": {"R": np.eye(3).tolist(), "t": [-baseline * i, 0, 0]},
+                     "verdict": "agree", "reasons": [], "uncertainty": {"rotation_sd_deg": 0.5, "direction_sd_deg": 0.5}, "n_frames": 100, "reproj_px": 1.0} for i, lab in enumerate(labels)}
+    path.write_text(json.dumps({"version": 1, "saved": "2026-12-26", "ref": 0, "scale": {"known": False, "anchor_cam": 1, "anchor_norm": baseline}, "cameras": cams}))
+    return K
+
+
+def test_calibrated_cameras_switch_to_the_3d_fuser_and_report_reprojection(tmp_path):
+    from kineticcomputing.interface.sources import Cam, MultiCamHandInput
+
+    K = np.array(_calibration_file(tmp_path / "c.json"))
+    rgb, ir = _FakeWorker(Cam(0, "rgb", False)), _FakeWorker(Cam(2, "ir", True))
+    inp = MultiCamHandInput([rgb, ir], start=False)
+    assert inp.fusion_mode == "2D (uncalibrated)" and "fusion: 2D (uncalibrated)" in inp.cams_text
+    assert "cannot" in inp.use_calibration(tmp_path / "missing.json") and inp.fusion_mode.startswith("2D")
+    assert inp.use_calibration(tmp_path / "c.json").startswith("calibration c.json") and "fusion: 3D (calibrated)" in inp.cams_text
+    hand = np.array([0.05, 0.02, 1.0]) + np.vstack([[0.0, 0.0, 0.0], np.column_stack([np.linspace(-0.05, 0.05, 20), np.linspace(0, 0.12, 20), np.linspace(0, 0.03, 20)])])
+    px = lambda off: np.stack([K[0, 0] * (hand[:, 0] + off) / hand[:, 2] + K[0, 2], K[1, 1] * hand[:, 1] / hand[:, 2] + K[1, 2]], 1) / [640, 480]
+    for k in range(30):
+        rgb.push(k / 30, px(0.0))
+        ir.push(k / 30, px(-0.1))  # the second camera has t_x = -0.1
+        inp.step()
+    p3 = inp.post3
+    assert p3.ok.all() and np.allclose(p3.mean[:, 2], hand[:, 2], atol=0.02)
+    tele = inp.telemetry()
+    assert tele["fusion_mode"] == "3D (calibrated)" and max(v for v in tele["reproj_px"].values() if v is not None) < 1.0 and tele["depth_sd"] < 0.1
+    assert np.allclose(inp.graph[0], px(0.0), atol=0.01)  # the hand is the posterior projected into the first camera's plane

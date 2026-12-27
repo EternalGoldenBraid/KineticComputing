@@ -22,7 +22,7 @@ class HandDiag:
         for s in range(len(X)):
             ok = np.asarray(st.m[s]) >= 0.5
             h = self.hist.setdefault(s, deque())
-            h.append((st.t, bool(ok.mean() >= 0.5)))
+            h.append((st.t, bool(ok.size and ok.mean() >= 0.5)))
             while h and h[0][0] < st.t - self.window:
                 h.popleft()
             prev = self.prev.get(s)
