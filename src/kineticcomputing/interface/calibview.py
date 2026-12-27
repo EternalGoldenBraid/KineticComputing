@@ -279,6 +279,7 @@ class CameraSelect:
         self.shown = {}  # tag -> (centre, R) currently drawn (eased toward the target)
         self.message = ""
         self.cal_dir, self.saved, self.pick = cal_dir, [], 0
+        self.feed_on, self.mirror = True, False  # V shows or hides the camera thumbnails, M mirrors them (and their landmarks)
         self.refresh_saved()
 
     def refresh_saved(self) -> None:
@@ -406,6 +407,76 @@ class CameraSelect:
         return rows
 
 
+FEED_RECTS: list = []  # screen rects that showed a camera frame in the last draw: the UI driver blanks them (a camera frame is never saved)
+THUMB_W = 192  # width of a kept frame (in memory, screen only)
+
+
+def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None, label="", conf_colour=None) -> None:
+    """A camera thumbnail in `rect` with the detected hand skeleton on it (normalised coordinates, as the detector gives them). `frame` is an RGB
+    uint8 array (h, w, 3) or None; it is only blitted, never stored. `mirror` flips the picture and the landmarks together."""
+    from .graph import HAND21
+
+    rect = pg.Rect(rect)
+    pg.draw.rect(surf, T.PANEL, rect)
+    if frame is not None:
+        img = pg.surfarray.make_surface(np.ascontiguousarray(np.asarray(frame, np.uint8).swapaxes(0, 1)))
+        img = pg.transform.smoothscale(img, rect.size)
+        surf.blit(pg.transform.flip(img, True, False) if mirror else img, rect)
+        FEED_RECTS.append(rect.copy())
+    elif font is not None:
+        surf.blit(font.render("no frame", True, T.DIM), (rect.x + 6, rect.y + 6))
+    if pts is not None and ok is not None and len(pts) == len(ok):
+        P = np.nan_to_num(np.asarray(pts, float))
+        if mirror:
+            P = np.stack([1 - P[:, 0], P[:, 1]], 1)
+        P = np.stack([rect.x + P[:, 0] * rect.w, rect.y + P[:, 1] * rect.h], 1)
+        col = conf_colour or T.ACCENT
+        for i, j in HAND21.edges:
+            if ok[i] and ok[j]:
+                pg.draw.line(surf, col, P[i], P[j], 2)
+        for i in np.flatnonzero(ok):
+            pg.draw.circle(surf, T.GOLD, P[i].astype(int), 3)
+    pg.draw.rect(surf, T.BARK, rect, 1)
+    if font is not None and label:
+        surf.blit(font.render(label, True, T.TEXT), (rect.x + 4, rect.bottom - 18))
+
+
+def feed_worker_class():
+    """The capture worker class that also keeps a small frame for the screen: `sources.CameraWorker` as it is when it already has
+    `latest_frame`, else a subclass whose reader thread keeps a THUMB_W-wide RGB copy of the newest frame in memory (never written anywhere)."""
+    from . import sources
+
+    base = sources.CameraWorker
+    if hasattr(base, "latest_frame"):
+        return base
+
+    class FeedWorker(base):
+        def _run(self):
+            import cv2
+
+            prev, self._thumb = None, None
+            while not self._stop:
+                ok, img = self._cap.read()
+                if not ok:
+                    break
+                t = time.perf_counter() - self.t0
+                self.mean = float(img[::16, ::16].mean()) / 255.0
+                h, w = img.shape[:2]
+                small = cv2.resize(img, (THUMB_W, max(1, THUMB_W * h // max(w, 1))))
+                self._thumb = small[..., None].repeat(3, 2) if small.ndim == 2 else small[..., ::-1].copy()
+                hfs = self._det.detect_all(img, t)
+                if prev is not None:
+                    self.fps = 0.9 * self.fps + 0.1 / max(t - prev, 1e-3)
+                prev = t
+                with self._lock:
+                    self._last = (self._last[0] + 1, t, hfs)
+
+        def latest_frame(self):
+            return getattr(self, "_thumb", None)
+
+    return FeedWorker
+
+
 def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=None, rays=(), bars=None) -> None:
     """The 3D scene into `rect` of `surf` (pure draw, no events): floor, the world origin, a frustum per device (estimated pose, or its
     placeholder when off or uncalibrated; colour = verdict), and optionally
@@ -456,12 +527,20 @@ def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=Non
     surf.set_clip(prev)
 
 
-def draw(pg, surf, sel: CameraSelect, font, tg=None) -> None:
+def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None) -> None:
     tg = tg or sel.targets()
     surf.fill(T.BG)
     w, h = surf.get_size()
     scene = (w * 2 // 3, h)
+    FEED_RECTS.clear()
     draw_scene(pg, surf, (0, 0, *scene), sel.orbit, sel.devices, tg, sel.shown, sel.on, font)
+    if sel.feed_on and sel.on:  # a thumbnail per toggled camera along the bottom of the scene, landmarks on it
+        th = thumbs() if thumbs else {}
+        tw = min(scene[0] // max(len(sel.on), 1) - 8, 240)
+        for k, tag in enumerate(sel.on):
+            frame, pts, ok = th.get(tag, (None, None, None))
+            r = pg.Rect(8 + k * (tw + 8), scene[1] - 36 - tw * 3 // 4, tw, tw * 3 // 4)
+            draw_feed(pg, surf, r, frame, pts, ok, sel.mirror, font, tag + (" (mirrored)" if sel.mirror else ""))
     x0, y = scene[0] + 12, 16
     surf.blit(font.render(f"cameras ({sel.layout_kind})", True, T.TEXT), (x0, y))
     y += 26
@@ -485,11 +564,11 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None) -> None:
         y += 22
     if sel.message:
         surf.blit(font.render(sel.message, True, T.CLAY if "not" in sel.message or "cannot" in sel.message else T.SAGE), (x0, y + 6))
-    foot = "1-9 toggle   L layout   drag orbit   [ ] pick saved   Y load   N fresh   S save   P path   Enter use   Esc cancel"
+    foot = f"1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] pick saved   Y load   N fresh   S save   P path   Enter use   Esc cancel"
     surf.blit(font.render(foot, True, T.DIM), (12, h - 22))
 
 
-def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=(1100, 700), frames=None, cal_dir=CAL_DIR) -> list[int]:
+def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=(1100, 700), frames=None, cal_dir=CAL_DIR, thumbs=None) -> list[int]:
     """Open the screen; returns the chosen device indices on Enter, [] on Esc or when the window is closed. `pump(t)` is called every frame to feed the calibrator; `frames` caps the loop (tests)."""
     import os
 
@@ -500,6 +579,7 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
     pg.display.set_caption("kinetic: camera selection and calibration")
     font, clock = pg.font.Font(None, 20), pg.time.Clock()
     sel, n = CameraSelect(devices, calibrator, on_toggle, cal_dir=cal_dir), 0
+    thumbs = thumbs or getattr(getattr(pump, "__self__", None), "thumbs", None)  # LiveFeed.pump brings its thumbnails along
     result = None
     while result is None and (frames is None or n < frames):
         dt = clock.tick(30) / 1000
@@ -510,6 +590,10 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
                 result = sel.chosen()
             elif e.type == pg.KEYDOWN and e.key == pg.K_l:
                 sel.toggle_layout()
+            elif e.type == pg.KEYDOWN and e.key == pg.K_v:
+                sel.feed_on = not sel.feed_on
+            elif e.type == pg.KEYDOWN and e.key == pg.K_m:
+                sel.mirror = not sel.mirror
             elif e.type == pg.KEYDOWN and e.key in (pg.K_LEFTBRACKET, pg.K_RIGHTBRACKET):
                 sel.move_pick(-1 if e.key == pg.K_LEFTBRACKET else 1)
             elif e.type == pg.KEYDOWN and e.key == pg.K_y:
@@ -527,7 +611,7 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
         if pump:
             pump(time.perf_counter())
         tg = sel.step(dt)
-        draw(pg, surf, sel, font, tg)
+        draw(pg, surf, sel, font, tg, thumbs)
         pg.display.flip()
         n += 1
     if sel.on and hasattr(sel.cal, "save"):  # auto-save on exit, so the next start can keep refining
@@ -542,7 +626,16 @@ class LiveFeed:
     def __init__(self, calibrator, to_ref=None, tol=0.04, pane=None):
         """`to_ref(tag, t)` maps a camera's app-clock stamp to the reference clock (e.g. `SyncResult.to_ref`); `pane` (a CalibPane) also gets each paired set."""
         self.cal, self.workers, self.t0, self.seq, self.to_ref, self.tol, self.pane = calibrator, {}, time.perf_counter(), {}, to_ref, tol, pane
-        self.pairer = None
+        self.pairer, self.last = None, {}  # last: tag -> (pts, ok) of the newest hand, for the thumbnail overlay
+
+    def thumbs(self) -> dict:
+        """{tag: (frame RGB or None, landmarks or None, ok or None)} for the screen: the frame is in memory only and is only drawn."""
+        out = {}
+        for tag, wk in self.workers.items():
+            f = getattr(wk, "latest_frame", None)
+            pts, ok = self.last.get(tag, (None, None))
+            out[tag] = (f() if f else None, pts, ok)
+        return out
 
     def _pairer(self):
         from .calibpane import Pairer
@@ -554,11 +647,9 @@ class LiveFeed:
         return self.pairer
 
     def on_toggle(self, dev, on: bool) -> str:
-        from .sources import CameraWorker
-
         if on:
             try:
-                self.workers[dev.tag] = CameraWorker(dev, self.t0)
+                self.workers[dev.tag] = feed_worker_class()(dev, self.t0)
             except Exception as e:  # busy or missing device
                 return f"cannot open ({e})"
         else:
@@ -578,6 +669,7 @@ class LiveFeed:
                 continue
             self.seq[tag] = seq
             h = next((x for x in hands if x.lm is not None and x.img is not None), None)
+            self.last[tag] = (None, None) if h is None else (np.asarray(h.img, float), np.ones(len(h.img), bool))
             pr.push(tag, tt, None if h is None else Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)))
         for tr, got in pr.pairs(float(self.to_ref(pr.ref, time.perf_counter() - self.t0)) if self.to_ref else time.perf_counter() - self.t0):
             if self.pane is not None:

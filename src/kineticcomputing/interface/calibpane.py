@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import theme as T
-from .calibview import CameraSelect, _get, draw_scene, pose_of
+from .calibview import CameraSelect, _get, FEED_RECTS, draw_feed, draw_scene, pose_of
 from .graph import HAND21
 
 RAY_NODES = (0, 4, 8, 12, 16, 20)  # wrist and fingertips
@@ -76,6 +76,8 @@ class CalibPane:
     def __init__(self, devices, calibrator, cal_dir="data/calibration"):
         self.sel = CameraSelect(devices, calibrator, cal_dir=cal_dir)
         self.health, self.obs, self.fused, self.reproj, self.rays = Health(), {}, None, {}, []
+        self.frames_fn = None  # callable -> {tag: RGB frame}, e.g. `lambda: {t: w.latest_frame() for ...}`; only read while the feed is on
+        self.feed_on, self.mirror = False, False  # camera thumbnails in the tracker boxes (off until toggled: `toggle_feed()`)
 
     def feed(self, t: float, obs: dict) -> None:
         """One paired set of observations (cameras that did not detect a hand pass None or are absent). Updates the calibrator and the health."""
@@ -109,7 +111,15 @@ class CalibPane:
             if tag not in have:
                 self.health.update(tag, t, None)
 
-    def draw(self, pg, surf, rect, font, posterior3d=None, dt=0.033) -> None:
+    def toggle_feed(self, on=None) -> bool:
+        self.feed_on = (not self.feed_on) if on is None else bool(on)
+        return self.feed_on
+
+    def draw(self, pg, surf, rect, font, posterior3d=None, dt=0.033, frames=None) -> None:
+        """`frames`: {tag: RGB uint8 array} for the thumbnails (from `worker.latest_frame()`, else `frames_fn()`); drawn on screen only, never kept."""
+        if frames is None and self.feed_on and self.frames_fn:
+            frames = self.frames_fn()
+        FEED_RECTS.clear() if frames is not None else None
         rect = pg.Rect(rect)
         tg = self.sel.step(dt)
         top = pg.Rect(rect.x, rect.y, rect.w, rect.h * 11 // 20)
@@ -125,17 +135,22 @@ class CalibPane:
             return
         w = rect.w // len(on)
         for k, d in enumerate(on):
-            self._column(pg, surf, pg.Rect(rect.x + k * w, top.bottom, w, rect.bottom - top.bottom), font, d.tag, tg[d.tag][2])
+            self._column(pg, surf, pg.Rect(rect.x + k * w, top.bottom, w, rect.bottom - top.bottom), font, d.tag, tg[d.tag][2], (frames or {}).get(d.tag))
 
-    def _column(self, pg, surf, r, font, tag, state) -> None:
+    def _column(self, pg, surf, r, font, tag, state, frame=None) -> None:
         verdict = _get(state, "verdict", "uncalibrated") if state is not None else "uncalibrated"
         col = {"agree": T.SAGE, "reference": T.SAGE, "disagree": T.CLAY, "calibrating": T.ACCENT}.get(verdict, T.DIM)
         sd, nm = _get(state, "rotation_sd_deg"), _get(state, "n_matches")
         surf.blit(font.render(f"{tag}  {verdict}" + ("" if sd is None or np.isnan(sd) else f"  rot ±{sd:.1f}°") + ("" if nm is None else f"  n {nm}"), True, col), (r.x + 6, r.y + 2))
         box = pg.Rect(r.x + 6, r.y + 20, min(r.w // 2 - 8, 150), min(r.h - 24, 150))
-        pg.draw.rect(surf, T.PANEL, box)
-        pg.draw.rect(surf, T.BARK, box, 1)
         o, rp = self.obs.get(tag), self.reproj.get(tag)
+        if self.feed_on and frame is not None:
+            box = pg.Rect(box.x, box.y, box.w, box.w * frame.shape[0] // frame.shape[1])
+            draw_feed(pg, surf, box, frame, None if o is None else o.pts, None if o is None else o.ok, self.mirror)
+            o = None  # the skeleton is on the picture; the plain graph would draw over it
+        else:
+            pg.draw.rect(surf, T.PANEL, box)
+            pg.draw.rect(surf, T.BARK, box, 1)
         if o is not None:
             to = lambda P: np.stack([box.x + 4 + P[:, 0] * (box.w - 8), box.y + 4 + P[:, 1] * (box.h - 8)], 1)
             P = to(np.nan_to_num(o.pts))

@@ -101,3 +101,23 @@ def test_livefeed_pairs_by_stamp_and_feeds_pane():
     f.workers = {"c0": W(9.99), "c1": W(10.0)}
     f.pump(10.0)
     assert len(got) == 1 and got[0][0] == 9.99 and got[0][1]["c1"] is not None
+
+
+def test_feed_is_off_by_default_and_draws_frame_with_skeleton_only_when_toggled():
+    import os
+
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame as pg
+
+    from kineticcomputing.interface import calibview
+
+    pg.init()
+    surf = pg.Surface((400, 300))
+    pts, ok = np.random.default_rng(0).random((21, 2)), np.ones(21, bool)
+    frame = np.full((48, 64, 3), 200, np.uint8)
+    calibview.FEED_RECTS.clear()
+    calibview.draw_feed(pg, surf, (10, 10, 128, 96), frame, pts, ok, mirror=True)
+    assert len(calibview.FEED_RECTS) == 1 and surf.get_at((12, 12))[:3] != (0, 0, 0)
+    calibview.FEED_RECTS.clear()
+    calibview.draw_feed(pg, surf, (10, 10, 128, 96), None, pts, ok)
+    assert calibview.FEED_RECTS == []

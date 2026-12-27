@@ -167,3 +167,31 @@ def test_d_tui_flag_opens_the_panel_on_the_telemetry_port_and_serves_it(ui):
     ui.run(lambda: app.main([]), scenario)
     assert ui.spawned == [seen["port"]] and seen["reply"].startswith("fusion view")
     assert seen["telemetry"]["source"] == "hand" and seen["telemetry"]["cams"][0]["fps"] > 0, seen["telemetry"]
+
+
+def test_e_feed_thumbnails_show_per_camera_with_hide_and_mirror_keys(ui):
+    from kineticcomputing.interface import calibview
+
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("2")
+        yield 40
+        seen["on"] = len(calibview.FEED_RECTS)
+        ui.shot("feed_on")
+        ui.press("m"); yield 5
+        seen["mirror"] = ui.select.mirror
+        ui.shot("feed_mirrored")
+        ui.press("v"); yield 5
+        seen["off"] = len(calibview.FEED_RECTS)
+        seen["flag"] = ui.select.feed_on
+        ui.press("escape")
+        yield 5
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["on"] == 2 and seen["mirror"] and seen["off"] == 0 and not seen["flag"]

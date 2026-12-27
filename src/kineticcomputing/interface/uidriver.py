@@ -161,6 +161,13 @@ class GeoWorker:
         lm = X - X[0]
         return n, ts, [HandFrame(ts, lm, np.ones(21), 8.0, px / SIZE, "Right", False, 0, 0.6 if self.cam.grey else 0.95, "Left")]
 
+    def latest_frame(self):
+        """A synthetic picture (a gradient that moves with time), so the feed thumbnails can be driven and shot."""
+        g = np.linspace(0, 255, 64, dtype=np.uint8)
+        f = np.zeros((48, 64, 3), np.uint8)
+        f[..., 0], f[..., 1], f[:, :, 2] = g[None, :], g[: 48, None], 90 if self.cam.grey else 160
+        return f
+
     def close(self):
         pass
 
@@ -268,6 +275,12 @@ class UIDriver:
         self.out.mkdir(parents=True, exist_ok=True)
         path = self.out / f"{len(self.shots):02d}-{name}.png"
         if surf is not None:
+            if not self.synthetic:  # real cameras: a screenshot never carries a camera frame, the feed rects are blanked first
+                from .calibview import FEED_RECTS
+
+                surf = surf.copy()
+                for r in FEED_RECTS:
+                    surf.fill((0, 0, 0), r)
             pg.image.save(surf, str(path))
         self.shots.append(path)
         return path
