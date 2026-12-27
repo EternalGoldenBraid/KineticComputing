@@ -327,6 +327,7 @@ class CameraSelect:
         self.feed_on, self.mirror, self.two_hands, self.pair_status = True, False, False, ""  # V: thumbnails, M: mirror, pair_status: multi-instance pairing state
         self.bg_state: dict[str, dict] = {}  # tag -> {n_inliers, inlier_ratio, ok, fallback, reasons} from WP7.26b BackgroundMatcher
         self.bg_pts: dict[str, np.ndarray] = {}  # tag -> (M, 2) normalised [0, 1] matched static background keypoints
+        self.bg_local_pts: dict[str, np.ndarray] = {}  # tag -> (L, 2) normalised [0, 1] all local detected background keypoints
         self.bg_points3d: np.ndarray | None = None  # (M, 3) triangulated static background points in world coordinates
         self.fused_extra: list[np.ndarray] = []  # additional concurrently fused 3D skeletons (e.g. second hand) for the 3D scene
         self.refresh_saved()
@@ -535,9 +536,10 @@ FEED_RECTS: list = []  # screen rects that showed a camera frame in the last dra
 THUMB_W = 192  # width of a kept frame (in memory, screen only)
 
 
-def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None, label="", conf_colour=None, bg_pts=None, extra_hands=()) -> None:
-    """A camera thumbnail in `rect` with the detected hand skeleton(s) and matched static background features on it (normalised [0, 1]
-    coordinates). `frame` is an RGB uint8 array (h, w, 3) or None; it is only blitted, never stored. `mirror` flips the picture and points together."""
+def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None, label="", conf_colour=None, bg_pts=None, extra_hands=(), bg_local_pts=None) -> None:
+    """A camera thumbnail in `rect` with the detected hand skeleton(s) and static background features on it (normalised [0, 1]
+    coordinates). Local features (`bg_local_pts`) are drawn faintly; shared cross-camera matches (`bg_pts`) are highlighted with
+    pair-matched colours. `frame` is an RGB uint8 array (h, w, 3) or None; it is only blitted, never stored."""
     from .graph import HAND21
 
     rect = pg.Rect(rect)
@@ -551,6 +553,15 @@ def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None,
         surf.blit(font.render("no frame", True, T.DIM), (rect.x + 6, rect.y + 6))
     old = surf.get_clip()
     surf.set_clip(rect.clip(old))
+    if bg_local_pts is not None and len(bg_local_pts):
+        L = np.asarray(bg_local_pts, float)
+        L = L[np.isfinite(L).all(1)]
+        if len(L):
+            if mirror:
+                L = np.stack([1 - L[:, 0], L[:, 1]], 1)
+            L = np.stack([rect.x + L[:, 0] * rect.w, rect.y + L[:, 1] * rect.h], 1).astype(int)
+            for x, y in L:
+                pg.draw.circle(surf, T.MIST, (int(x), int(y)), 1)
     if bg_pts is not None and len(bg_pts):
         B = np.asarray(bg_pts, float)
         fin = np.isfinite(B).all(1)
@@ -559,9 +570,10 @@ def draw_feed(pg, surf, rect, frame, pts=None, ok=None, mirror=False, font=None,
             if mirror:
                 B = np.stack([1 - B[:, 0], B[:, 1]], 1)
             B = np.stack([rect.x + B[:, 0] * rect.w, rect.y + B[:, 1] * rect.h], 1).astype(int)
-            for x, y in B:
-                pg.draw.circle(surf, T.BG, (int(x), int(y)), 3)
-                pg.draw.circle(surf, T.SAGE, (int(x), int(y)), 2)
+            pair_cols = (T.GOLD, T.SAGE, T.ACCENT, T.CLAY, (120, 215, 225))
+            for k, (x, y) in enumerate(B):
+                pg.draw.circle(surf, T.BG, (int(x), int(y)), 4)
+                pg.draw.circle(surf, pair_cols[k % len(pair_cols)], (int(x), int(y)), 2)
     hands = ([] if pts is None or ok is None else [(pts, ok)]) + list(extra_hands)
     for h_pts, h_ok in hands:
         if h_pts is None or h_ok is None or len(h_pts) != len(h_ok):
@@ -723,7 +735,7 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
             frame, pts, ok = item[:3]
             extra = item[3] if len(item) > 3 else ()
             r = pg.Rect(8 + k * (tw + 8), scene[1] - 36 - tw * 3 // 4, tw, tw * 3 // 4)
-            draw_feed(pg, surf, r, frame, pts, ok, sel.mirror, font, tag + (" (mirrored)" if sel.mirror else ""), bg_pts=sel.bg_pts.get(tag), extra_hands=extra)
+            draw_feed(pg, surf, r, frame, pts, ok, sel.mirror, font, tag + (" (mirrored)" if sel.mirror else ""), bg_pts=sel.bg_pts.get(tag), extra_hands=extra, bg_local_pts=sel.bg_local_pts.get(tag))
     x0, y = scene[0] + 12, 16
     surf.blit(font.render(f"cameras ({sel.layout_kind})", True, T.TEXT), (x0, y))
     y += 26
@@ -864,8 +876,12 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
             sel.pair_status = str(getattr(feed, "pair_status", ""))
             sel.bg_state = dict(getattr(feed, "bg_state", {}))
             sel.bg_pts = dict(getattr(feed, "bg_pts", {}))
+            sel.bg_local_pts = dict(getattr(feed, "bg_local_pts", {}))
             sel.bg_points3d = getattr(feed, "bg_points3d", None)
             sel.fused_extra = list(getattr(feed, "fused_extra", ()))
+            for wk in getattr(feed, "workers", {}).values():
+                if hasattr(wk, "want_thumb"):
+                    wk.want_thumb = sel.feed_on
             if feed.pairer is not None:
                 sel.gap = pair_gap(feed.pairer.skew)
         tg = sel.step(dt)
@@ -891,6 +907,7 @@ class LiveFeed:
         self.track_pairer, self.pair_status = None, ""  # persistent cross-camera TrackPairer + human-readable status for C screen
         self.bg_matcher, self.bg_state, self._bg_last_t = None, {}, -1e9  # WP7.26b static background feature state per non-ref camera
         self.bg_pts: dict[str, np.ndarray] = {}  # tag -> (M, 2) normalised [0, 1] inlier background keypoints for thumbnail display
+        self.bg_local_pts: dict[str, np.ndarray] = {}  # tag -> (L, 2) normalised [0, 1] local detected background keypoints
         self.bg_points3d: np.ndarray | None = None  # (M, 3) triangulated static background points for 3D scene display
         self.fused_extra: list[np.ndarray] = []  # additional concurrently fused 3D skeletons for the current frame
         self.bg_interval_s = 1.0  # run background feature extraction at ~1 Hz while calibrating, never 30 Hz
@@ -921,6 +938,8 @@ class LiveFeed:
                 wk = feed_worker_class()(dev, self.t0)
                 if hasattr(wk, "want_bg_frame"):
                     wk.want_bg_frame = True
+                if hasattr(wk, "want_thumb"):
+                    wk.want_thumb = True
                 self.workers[dev.tag] = wk
             except Exception as e:  # busy or missing device
                 return f"cannot open ({e})"
@@ -987,6 +1006,11 @@ class LiveFeed:
             h, w = frame.shape[:2]
             boxes = [(x0 * w, y0 * h, x1 * w, y1 * h) for x0, y0, x1, y1 in self._last_boxes.get(tag, ())]
             feat = self.bg_matcher.extract(frame, boxes=boxes)
+            if feat is not None and len(feat.uv):
+                lstep = max(len(feat.uv) // 250, 1)
+                self.bg_local_pts[tag] = np.asarray(feat.uv[::lstep], float) / np.array(feat.size, float)
+            else:
+                self.bg_local_pts.pop(tag, None)
             cal_w, cal_h = getattr(self.cal, "size", {}).get(tag, (w, h))
             sx, sy = float(w) / float(cal_w), float(h) / float(cal_h)
             K = np.asarray(self.cal.K_of(tag), float).copy()

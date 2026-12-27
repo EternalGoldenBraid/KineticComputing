@@ -106,7 +106,10 @@ class CameraWorker:
             t = time.perf_counter() - self.t0
             self.mean = float(img[::16, ::16].mean()) / 255.0
             if self.want_thumb:
-                self._thumb = img[::8, ::8, ::-1].copy()
+                tstep = 2 if img.shape[1] >= 640 else 1
+                self._thumb = img[::tstep, ::tstep, ::-1].copy()
+            elif self._thumb is not None:
+                self._thumb = None
             if self.want_bg_frame:
                 step = 2 if img.shape[1] > 640 else 1
                 self._bg_frame = img[::step, ::step, ::-1].copy()
