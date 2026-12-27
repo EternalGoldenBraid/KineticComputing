@@ -57,6 +57,25 @@ def pointer_hand(hfs, fist, mirrored=False):
     return max(pool, key=lambda h: h.score) if pool else None
 
 
+class DelaysAligner:
+    """Aligner for saved per-camera delays (`calibsync.Delays`, from the C screen's clap sync): every stamp is mapped to the reference camera's timeline,
+    and `read` interpolates each camera at one instant, exactly like `syncalign.Aligner` does for a live :sync."""
+
+    def __init__(self, delays, tags, keep_s: float = 1.0):
+        from .fuse_online import Delay
+
+        self.delays, self.tags = delays, list(tags)
+        self.buf = {t: Delay(0.0, max_gap=0.15, keep_s=keep_s) for t in self.tags}
+
+    def push(self, tag, t: float, x) -> float:
+        ts = float(self.delays.to_ref(tag, t))
+        self.buf[tag].push(ts, x)
+        return ts
+
+    def read(self, t_common: float) -> dict:
+        return {tag: self.buf[tag].at(t_common) for tag in self.tags}
+
+
 class CameraWorker:
     """One camera and one hand detector in a thread; `latest()` is (sequence number, time, hands). Landmarks only."""
 
@@ -165,6 +184,8 @@ class MultiCamHandInput(HandInput):
         self.share_ema, self.syncrun, self.sync_report = None, None, None
         self.aligner, self._ts = None, [None] * len(order)  # clap-sync alignment (syncalign.Aligner) once :sync has finished  # :sync recorder and its last result
         self.fusion = None  # FusionView for the live view
+        self.error_note = None
+        self.delays = None  # calibsync.Delays loaded with the calibration (shown in the HUD, applied as the stamps' to_ref)
         self.f3, self.f3_sizes, self.post3, self.fusion_mode, self.fusion_note = None, None, None, "2D (uncalibrated)", ""
         self.pane, self.calibration_path, self._pose_tick = None, None, 0  # CalibPane (made by `ensure_pane`); the file the 3D fuser was loaded from
         self.stats = [{"new": 0.0, "conf": 0.0} for _ in order]  # per camera: share of new frames with a detection, mean confidence (moving averages)
@@ -179,8 +200,25 @@ class MultiCamHandInput(HandInput):
 
     def _run(self):
         while not self._stop:
-            self.step()
+            try:
+                self.step()
+            except Exception as e:  # a failing fuser must not kill the loop: drop to the 2D fuser and say so once
+                self._fail(e)
             time.sleep(1 / self.rate)
+
+    def _fail(self, e) -> None:
+        with self._lock:
+            was3d = self.f3 is not None
+            self.f3, self.post3 = None, None
+            self.fusion_mode = "2D (uncalibrated)"
+            self.fusion_note = f"{type(e).__name__}: {e}"
+            self.error_note = ("fusion error, falling back to 2D: " if was3d else "tracking error, kept running: ") + self.fusion_note
+
+    def take_error(self):
+        """The last worker error as text, once (the app shows it as a toast); None when there is nothing new."""
+        with self._lock:
+            e, self.error_note = self.error_note, None
+            return e
 
     def step(self):
         with self._lock:
@@ -272,7 +310,21 @@ class MultiCamHandInput(HandInput):
             self.f3, self.f3_sizes, self.post3 = f3, sizes, None
             self.calibration_path = str(path) if f3 is not None else None
             self.fusion_mode, self.fusion_note = ("3D (calibrated)", text) if f3 is not None else ("2D (uncalibrated)", text)
+        if f3 is not None:
+            from .calibsync import load_delays
+
+            d = load_delays(path)  # the <calibration>.sync written by the C screen's clap sync
+            if d is not None:
+                d.ref = d.ref if d.ref in self.names else self.names[0]
+                self.use_delays(d)
         return text
+
+    def use_delays(self, delays) -> None:
+        """Pair the cameras on one clock from now on: stamps (fusion, 3D fuser, calibration pane) are mapped with `delays.to_ref`."""
+        with self._lock:
+            self.delays = delays if delays is not None and delays.active() else None
+            self.aligner = None if self.delays is None else DelaysAligner(self.delays, [w.cam.tag for w in self.workers])
+            self._ts = [None] * len(self.workers)
 
     def ensure_pane(self):
         """The calibration pane over this input's cameras (fed from `step`, so the cameras are never opened twice)."""
@@ -289,6 +341,8 @@ class MultiCamHandInput(HandInput):
                     except (OSError, ValueError, KeyError) as e:
                         self.fusion_note = f"pane starts uncalibrated: {e}"
                 self.pane = CalibPane(devs, cal)
+                if self.delays is not None:
+                    self.pane.sel.delays.__dict__.update(self.delays.__dict__)  # the pane's timing line shows the same delays
                 self.pane.frames_fn = self._frames
                 for k in range(len(devs)):
                     self.pane.sel.toggle(k)
@@ -362,7 +416,8 @@ class MultiCamHandInput(HandInput):
             share = "" if self.post is None else " share " + "/".join(f"{x:.0%}" for x in self.post.share.sum(0) / max(self.post.share.sum(), 1e-9))
             cal = "no fit" if self.online is None else "calibration: ok" if self.online.converged else "calibration: converging (approximate)"
             parts.append(f"trust {self.w:.2f}{share}  {cal}")
-        return f"fusion: {self.fusion_mode} · cams " + " · ".join(parts)
+        timing = "" if self.delays is None else f" · timing {self.delays.text()}"  # before the cameras: the HUD cuts the tail
+        return f"fusion: {self.fusion_mode}{timing} · cams " + " · ".join(parts)
 
     @property
     def status(self) -> str:

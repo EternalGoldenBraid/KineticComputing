@@ -1240,6 +1240,8 @@ def run(args):
             draw_banner(pg, screen, fonts, rect, res[0], "", res[1])
         if paused and not clean:
             draw_banner(pg, screen, fonts, pg.Rect(rect.x, rect.y, rect.w, rect.h // 2), "PAUSED", "P to resume", C_NEUTRAL)
+        if (err_ := getattr(getattr(inp, "inner", inp), "take_error", lambda: None)()):
+            fb.say("toast", err_, sphere.t, C_BAD, dur=8.0)
         if panel.msg:
             fb.say("toast", panel.msg, sphere.t, dur=3.0)
             panel.msg = ""

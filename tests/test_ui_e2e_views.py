@@ -3,6 +3,7 @@ single-camera multi-slot path with injected capture, the HUD wrap and the teleme
 the real `app.main` under SDL's dummy drivers, synthetic landmarks only; KINETIC_UI_SHOTS=DIR keeps the screenshots."""
 
 import os
+import time
 import socket
 
 import numpy as np
@@ -273,3 +274,108 @@ def test_long_command_answers_wrap_instead_of_running_off_the_canvas(ui):
         ui.quit()
 
     ui.run(lambda: app.main(TWO_CAMERAS), scenario)
+
+
+def _reproj_with_lagging_ir(ui, monkeypatch, with_sync: bool, lag=0.2):
+    """Calibrate two synthetic cameras, save, launch; after launch the IR camera's pictures trail by `lag` s. With a `.sync` sidecar the app
+    pairs on the reference timeline and the 3D fuser sees consistent cameras; without it they disagree. Returns (median reprojection px, HUD)."""
+    from kineticcomputing.interface import uidriver
+    from kineticcomputing.interface.calibsync import Delays, save_delays
+
+    state = {"lag": 0.0}
+
+    def latest(self):
+        from kineticcomputing.interface.hand import HandFrame
+
+        t = time.perf_counter() - self.t0
+        n = int(t * 30)
+        ts = n / 30
+        if n == 0 or (self.cam.grey and n % 3 == 0):
+            return n, ts, []
+        X = uidriver.hand_cloud(ts - (state["lag"] if self.cam.grey else 0.0))  # the picture shows the past, the stamp does not know
+        px = self.pose.project(X) + (self._rng.normal(0, 0.6, (21, 2)) if self.cam.grey else 0.0)
+        return n, ts, [HandFrame(ts, X - X[0], np.ones(21), 8.0, px / uidriver.SIZE, "Right", False, 0, 0.6 if self.cam.grey else 0.95, "Left")]
+
+    monkeypatch.setattr(uidriver.GeoWorker, "latest", latest)
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("2")
+        yield from ui.until(lambda: ui.state()["camera_select"]["verdicts"].get("2:IR") == "agree", 900, "agreement")
+        ui.press("s"); yield 3
+        path = ui.select.message.split()[1]
+        if with_sync:
+            save_delays(path, Delays({"0:RGB": 0.0, "2:IR": lag}, "0:RGB", "clap"))
+        ui.press("return")
+        yield from ui.until(lambda: ui.screen == "start_menu", 60, "the menu")
+        ui.press("return")
+        yield from ui.until(lambda: "3D (calibrated)" in ui.hud, 400, "the 3D fuser")
+        state["lag"] = lag
+        yield 90
+        mc = ui.inp.inner
+        vals = []
+        for _ in range(60):
+            yield 1
+            if mc.post3 is not None:
+                vals.append(float(np.nanmedian(mc.post3.reproj)))
+        seen["reproj"], seen["hud"], seen["aligned"] = float(np.median(vals)), ui.hud, mc.aligner is not None
+        ui.shot("synced" if with_sync else "unsynced")
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    return seen
+
+
+def test_saved_clap_delays_put_cameras_with_different_lag_on_one_clock(tmp_path, monkeypatch):
+    drv = lambda sub: UIDriver(os.environ.get("KINETIC_UI_SHOTS") or tmp_path / sub)
+    monkeypatch.chdir(tmp_path)
+    unsynced = _reproj_with_lagging_ir(drv("a"), monkeypatch, False)
+    synced = _reproj_with_lagging_ir(drv("b"), monkeypatch, True)
+    assert synced["aligned"] and not unsynced["aligned"]
+    assert "timing 0:RGB +0 ms  2:IR +200 ms" in synced["hud"] and "timing" not in unsynced["hud"]
+    assert synced["reproj"] < 0.7 * unsynced["reproj"], (synced["reproj"], unsynced["reproj"])
+
+
+def test_a_failing_3d_fuser_drops_to_2d_and_says_so_instead_of_killing_the_worker(ui, monkeypatch):
+    from numpy.linalg import LinAlgError
+
+    from kineticcomputing.interface.fuse3d import Fuser3D
+
+    calls = {"n": 0}
+    orig = Fuser3D.update
+
+    def update(self, t, obs):
+        calls["n"] += 1
+        if calls["n"] > 20:
+            raise LinAlgError("Singular matrix")
+        return orig(self, t, obs)
+
+    monkeypatch.setattr(Fuser3D, "update", update)
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("2")
+        yield from ui.until(lambda: ui.state()["camera_select"]["verdicts"].get("2:IR") == "agree", 900, "agreement")
+        ui.press("s"); yield 3
+        ui.press("return")
+        yield from ui.until(lambda: ui.screen == "start_menu", 60, "the menu")
+        ui.press("return")
+        yield from ui.until(lambda: "2D (uncalibrated)" in ui.hud and calls["n"] > 20, 600, "the fall back to 2D")
+        mc = ui.inp.inner
+        seen["alive"], seen["note"] = mc._thread.is_alive(), mc.fusion_note
+        n = mc._seq[:]
+        yield 30
+        seen["advanced"] = mc._seq != n
+        ui.shot("fusion_error_toast")
+        ui.quit()
+
+    ui.run(lambda: app.main([]), scenario)
+    assert seen["alive"] and seen["advanced"] and "Singular matrix" in seen["note"]
