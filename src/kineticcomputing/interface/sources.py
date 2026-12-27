@@ -286,7 +286,6 @@ class MultiCamHandInput(HandInput):
                 self.post3 = self.f3.update(t_fuse, {n: (x * np.asarray(sz[n]), c, o) for n, x, c, o in zip(self.names, xs, conf, oks)})
                 mean = project_to_plane(self.post3.mean, self.f3.cams[self.names[0]].pose, sz[self.names[0]])
                 ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
-                ok3 = self.post3.ok & np.isfinite(mean).all(1)  # a node behind the first camera cannot be drawn
             if self.pane is not None:
                 self._sync_poses()
                 from .calibpane import Obs

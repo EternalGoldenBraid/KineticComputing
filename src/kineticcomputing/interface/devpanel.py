@@ -34,11 +34,12 @@ def _view(pg, surf, font, ox, oy, mapper, ax, ay, title, flip=(1, 1)):
     p = mapper.pose
     if p is not None and mapper.mirror:
         p = p * np.array([-1.0, 1.0, 1.0])
-    if p is None:
+    if p is None or not np.isfinite(p[:, (ax, ay)]).any():
         surf.blit(font.render("no pose", True, C_BAD), (ox + 40, oy + 22))
         return
     for a, b in (HAND21.edges if len(p) == HAND21.n else FACE_EDGES if len(p) == N_FACE else UPPER):  # hand21, face or 33-node pose
-        pg.draw.line(surf, C_BONE, pt(p[a]), pt(p[b]), 2)
+        if np.isfinite(p[a, (ax, ay)]).all() and np.isfinite(p[b, (ax, ay)]).all():
+            pg.draw.line(surf, C_BONE, pt(p[a]), pt(p[b]), 2)
 
 
 
@@ -56,10 +57,11 @@ def draw_dev(pg, surf, font, inp, force, fps, panel=None, mode=None, pill=None, 
     lh = font.get_linesize() + 2
     mid = x0 + W // 2 + 40
     for i, ax in enumerate(AXES):  # force per axis: label, value, centred bar on one row
+        fi = float(force[i]) if np.isfinite(force[i]) else 0.0
         surf.blit(font.render(ax, True, DIM), (x0 + 8, y))
-        surf.blit(font.render(f"{force[i]:+.1f}", True, FG), (x0 + 30, y))
+        surf.blit(font.render(f"{fi:+.1f}", True, FG), (x0 + 30, y))
         pg.draw.line(surf, T.BARK, (mid, y + 2), (mid, y + lh - 4), 1)
-        pg.draw.rect(surf, C_WRIST, (mid + min(0, max(force[i] * 20, -120)), y + lh // 2 - 3, min(abs(force[i]) * 20, 120), 5))
+        pg.draw.rect(surf, C_WRIST, (mid + min(0, max(fi * 20, -120)), y + lh // 2 - 3, min(abs(fi) * 20, 120), 5))
         y += lh
     y += 6
     miss = 100.0 * m.n_missing / max(m.n_seen, 1)

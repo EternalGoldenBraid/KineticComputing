@@ -56,6 +56,8 @@ class PoseToForce:
 
     def update(self, frame: PoseFrame) -> np.ndarray:
         p = self.normalise_fn(frame)
+        if p is not None and not np.isfinite(p[self.wrist]).all():
+            p = None
         self.pose = p
         self.n_seen += 1
         self.n_missing += p is None

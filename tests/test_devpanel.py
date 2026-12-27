@@ -93,3 +93,36 @@ def test_dev_panel_draws_hand21_without_pose_indexing():
     for k in range(5):
         h.push(_hand(k / 30, (0.5, 0.6)))
     draw_dev(pg, surf, pg.font.SysFont("dejavusans", 16), h, np.zeros(3), 60.0)
+
+
+def test_dev_panel_and_mapper_tolerate_partial_and_all_nan_poses():
+    import os
+
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
+    import pygame as pg
+
+    from kineticcomputing.interface.devpanel import draw_dev
+    from kineticcomputing.interface.hand_input import HandInput
+
+    pg.init()
+    surf = pg.display.set_mode((960, 720))
+    font = pg.font.SysFont("dejavusans", 16)
+    h = HandInput()
+
+    # Partial NaN (as Fuser3D + project_to_plane emits for unseen or behind-camera nodes)
+    frame = _hand(0.1, (0.5, 0.6))
+    frame.img[4] = np.nan
+    frame.img[12] = np.nan
+    h.push(frame)
+    assert np.isfinite(h.sample(None, None, 0.1)).all()
+    draw_dev(pg, surf, font, h, np.zeros(3), 60.0)
+
+    # All-NaN pose and NaN force must also draw without raising ValueError
+    h.map.pose = np.full((21, 3), np.nan)
+    draw_dev(pg, surf, font, h, np.array([np.nan, 0.0, np.inf]), 60.0)
+
+    # Wrist-NaN frame must not poison the mapper's force state
+    bad = _hand(0.2, (0.5, 0.6))
+    bad.img[0] = np.nan
+    h.push(bad)
+    assert np.isfinite(h.sample(None, None, 0.2)).all()
