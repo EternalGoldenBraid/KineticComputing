@@ -504,7 +504,8 @@ class CameraSelect:
             return None
         if st.get("ok"):
             return f"   bg: {st['n_inliers']} matches ({100 * st['inlier_ratio']:.0f} % inliers), used", True
-        return "   bg: hand only - " + ("; ".join(st.get("reasons") or ["no background match"])), False
+        why = "; ".join(st.get("reasons") or ["no background match"]).replace("too few background features", "few features")
+        return "   bg: hand only - " + why, False
 
     def why(self, label, tg) -> list[str]:
         """The calibrator's reasons for the device whose row label starts with its tag."""
@@ -714,8 +715,10 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
         bg = sel.bg_text(label)
         if bg:  # background features (WP7.26b): the count that calibrates, or why the hand is used instead
             text, ok = bg
-            while font.size(text)[0] > w - x0 - 8 and len(text) > 8:
+            full = text
+            while font.size(text + ("…" if text != full else ""))[0] > w - x0 - 8 and len(text) > 8:
                 text = text[:-2]
+            text += "…" if text != full else ""
             surf.blit(font.render(text, True, T.SAGE if ok else T.DIM), (x0, y - 8))
             y += 14
     for line in timing_lines(font, sel, w - x0 - 8):
