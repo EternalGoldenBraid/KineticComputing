@@ -43,3 +43,22 @@ def test_build_sonify_controls_covers_all_tabs() -> None:
     ctrls = build_sonify_controls()
     cats = {c.category for c in ctrls}
     assert cats == {"pitch", "diffusion", "voices", "source"}
+
+
+def test_sonify_tui_multi_person_and_multi_output_toggle() -> None:
+    async def _run() -> None:
+        app = SonifyTUI(synthetic=True, no_audio=True, max_people=2)
+        async with app.run_test(size=(124, 34)) as pilot:
+            app._t0 -= 2.0
+            app._tick()
+            await pilot.pause()
+            assert app.ctrl.max_people == 2
+            assert app.ctrl.skeleton.n == 66
+
+            # Toggle a second audio device in selected_audio_devices
+            app.toggle_audio_device(99, True)
+            assert None in app.selected_audio_devices and 99 in app.selected_audio_devices
+            app.toggle_audio_device(99, False)
+            assert 99 not in app.selected_audio_devices
+
+    asyncio.run(_run())

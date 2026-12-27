@@ -69,6 +69,92 @@ SPECTRAL_PRESETS: dict[str, tuple[float, float]] = {
 }
 
 
+def replicate_skeleton(skel: Skeleton, max_people: int) -> Skeleton:
+    """Build a disjoint multi-person graph containing `max_people` copies of `skel`."""
+    k = max(1, int(max_people))
+    if k == 1:
+        return skel
+    n = skel.n
+    names = tuple(f"p{p + 1}_{name}" for p in range(k) for name in skel.names)
+    edges = tuple((i + p * n, j + p * n) for p in range(k) for i, j in skel.edges)
+    return Skeleton(name=f"{skel.name}x{k}", names=names, edges=edges)
+
+
+class SlotMatcher:
+    """Assigns per-frame multi-person detections to persistent slots by nearest centroid.
+
+    Prevents person-ID swaps between frames so `KinematicTracker` never sees teleport spikes.
+    """
+
+    def __init__(self, max_people: int, n_per_person: int, max_dist: float = 0.85) -> None:
+        self.max_people = max(1, int(max_people))
+        self.n_per_person = int(n_per_person)
+        self.max_dist = float(max_dist)
+        self._centroids: list[np.ndarray | None] = [None] * self.max_people
+
+    def reset(self) -> None:
+        self._centroids = [None] * self.max_people
+
+    def pack(self, detections: Sequence[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
+        """Match up to `max_people` `(X (N,3), ok (N,))` detections into a `(K*N, 3)` array."""
+        k, n = self.max_people, self.n_per_person
+        X_out = np.zeros((k * n, 3), dtype=np.float64)
+        ok_out = np.zeros(k * n, dtype=bool)
+        valid_dets: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        for X_d, ok_d in detections:
+            ok_b = np.asarray(ok_d, dtype=bool)
+            if not np.any(ok_b):
+                continue
+            X_a = np.asarray(X_d, dtype=np.float64)
+            centroid = np.mean(X_a[ok_b, :2], axis=0)
+            valid_dets.append((X_a, ok_b, centroid))
+
+        if not valid_dets:
+            self._centroids = [None] * k
+            return X_out, ok_out
+
+        used_slots: set[int] = set()
+        used_dets: set[int] = set()
+        assignments: dict[int, int] = {}
+
+        # Greedy nearest-centroid match to existing active slots
+        pairs: list[tuple[float, int, int]] = []
+        for s_idx, prev_c in enumerate(self._centroids):
+            if prev_c is None:
+                continue
+            for d_idx, (_, _, cur_c) in enumerate(valid_dets):
+                dist = float(np.linalg.norm(cur_c - prev_c))
+                if dist <= self.max_dist:
+                    pairs.append((dist, s_idx, d_idx))
+        pairs.sort(key=lambda item: item[0])
+        for _, s_idx, d_idx in pairs:
+            if s_idx in used_slots or d_idx in used_dets:
+                continue
+            assignments[s_idx] = d_idx
+            used_slots.add(s_idx)
+            used_dets.add(d_idx)
+
+        # Place remaining detections (left-to-right for deterministic order) into free slots
+        rem_dets = sorted(
+            [d for d in range(len(valid_dets)) if d not in used_dets],
+            key=lambda d: float(valid_dets[d][2][0]),
+        )
+        free_slots = [s for s in range(k) if s not in used_slots]
+        for s_idx, d_idx in zip(free_slots, rem_dets):
+            assignments[s_idx] = d_idx
+            used_slots.add(s_idx)
+
+        new_centroids: list[np.ndarray | None] = [None] * k
+        for s_idx, d_idx in assignments.items():
+            X_a, ok_b, cur_c = valid_dets[d_idx]
+            lo, hi = s_idx * n, (s_idx + 1) * n
+            X_out[lo:hi] = X_a
+            ok_out[lo:hi] = ok_b
+            new_centroids[s_idx] = cur_c
+        self._centroids = new_centroids
+        return X_out, ok_out
+
+
 def _smoothing_alpha(cutoff: float | np.ndarray, dt: float) -> float | np.ndarray:
     tau = 1.0 / (2.0 * np.pi * np.maximum(cutoff, 1e-6))
     return 1.0 / (1.0 + tau / dt)

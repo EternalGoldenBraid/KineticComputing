@@ -79,12 +79,13 @@ class DelaysAligner:
 class CameraWorker:
     """One camera and one hand detector in a thread; `latest()` is (sequence number, time, hands). Landmarks only."""
 
-    def __init__(self, cam: Cam, t0: float):
+    def __init__(self, cam: Cam, t0: float, max_people: int = 2):
         import cv2
 
         cv2.setNumThreads(1)
         from .hand import MediaPipeHand
 
+        self.max_people = max(1, int(max_people))
         self.want_thumb, self._thumb = False, None  # the pane's thumbnail (a small copy, on screen only) is made only while it is shown
         self.want_bg_frame, self._bg_frame = False, None  # full/half-res RGB frame kept in memory only while WP7.26b background calibration runs
         self.graphs: tuple[str, ...] = ("hand21",)  # active pose-graph detectors: subset of ("hand21", "mp_pose33", "face10")
@@ -96,7 +97,7 @@ class CameraWorker:
             raise SystemExit(f"cannot open camera {cam.index}")
         w, h = self._cap.get(cv2.CAP_PROP_FRAME_WIDTH), self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
         self.aspect = w / h if w and h else 4 / 3
-        self._det, self._stop, self._lock, self._last = MediaPipeHand(num_hands=2), False, threading.Lock(), (0, 0.0, [])
+        self._det, self._stop, self._lock, self._last = MediaPipeHand(num_hands=max(2, 2 * self.max_people)), False, threading.Lock(), (0, 0.0, [])
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -149,7 +150,7 @@ class CameraWorker:
 
             self._mp = mp
             self._pose_det = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-                base_options=BaseOptions(model_asset_path=str(model)), running_mode=vision.RunningMode.VIDEO, num_poses=2))
+                base_options=BaseOptions(model_asset_path=str(model)), running_mode=vision.RunningMode.VIDEO, num_poses=self.max_people))
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         res = self._pose_det.detect_for_video(self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb), int(t * 1000))
         out = []

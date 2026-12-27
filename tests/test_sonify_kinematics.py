@@ -260,6 +260,43 @@ def test_height_anchor_stratifies_nodes_vertically() -> None:
     assert np.allclose(f_lo0, 110.0) and np.allclose(f_hi0, 880.0)
 
 
+def test_height_anchor_is_orientation_equivariant_on_hand_flip() -> None:
+    """Inverting a hand 180 deg flips which nodes sit lowest/highest in frequency center."""
+    from kineticcomputing.sonify.kinematics import node_frequency_bounds
+
+    cfg = PitchConfig(f_min=110.0, f_max=880.0, height_anchor=0.85, node_span_oct=0.75)
+    # Upright hand: wrist low (-0.5), fingertip high (+0.5)
+    X_up = np.array([[0.0, -0.5, 0.0], [0.0, +0.5, 0.0]], dtype=np.float64)
+    # Inverted hand (180 deg rotation): wrist high (+0.5), fingertip low (-0.5)
+    X_inv = -X_up
+    lo_up, hi_up = node_frequency_bounds(X_up, cfg)
+    lo_inv, hi_inv = node_frequency_bounds(X_inv, cfg)
+    assert lo_up[0] < lo_up[1]
+    assert lo_inv[1] < lo_inv[0]
+    np.testing.assert_allclose(lo_inv, lo_up[::-1])
+    np.testing.assert_allclose(hi_inv, hi_up[::-1])
+
+
+def test_slot_matcher_preserves_person_identity_across_detection_reordering() -> None:
+    """Swapping raw detector list order between frames must not swap person slots."""
+    from kineticcomputing.sonify.kinematics import SlotMatcher
+
+    matcher = SlotMatcher(max_people=2, n_per_person=3)
+    p_left = (np.array([[-0.5, 0.0, 0.0], [-0.5, 0.2, 0.0], [-0.5, -0.2, 0.0]]), np.ones(3, bool))
+    p_right = (np.array([[+0.5, 0.0, 0.0], [+0.5, 0.2, 0.0], [+0.5, -0.2, 0.0]]), np.ones(3, bool))
+
+    X1, ok1 = matcher.pack([p_left, p_right])
+    # Next frame: detector returns [p_right_moved, p_left_moved] in reversed order
+    p_left2 = (p_left[0] + np.array([0.05, 0.0, 0.0]), np.ones(3, bool))
+    p_right2 = (p_right[0] + np.array([-0.05, 0.0, 0.0]), np.ones(3, bool))
+    X2, ok2 = matcher.pack([p_right2, p_left2])
+
+    assert np.all(ok1) and np.all(ok2)
+    # Slot 0 stays left person (< 0), Slot 1 stays right person (> 0)
+    assert X1[0, 0] < 0 and X2[0, 0] < 0
+    assert X1[3, 0] > 0 and X2[3, 0] > 0
+
+
 def test_gravity_direction_biases_ascent_higher_and_descent_lower() -> None:
     """Identical-magnitude acceleration opposing gravity (+y) should yield higher freq & gain than descent (-y)."""
     from kineticcomputing.sonify.kinematics import KinematicState

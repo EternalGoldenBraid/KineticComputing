@@ -562,71 +562,118 @@ class VoiceBank:
 
 
 class AudioEngine:
-    """Thin sounddevice output stream wrapper around a VoiceBank."""
+    """Thin sounddevice output stream wrapper around a VoiceBank (single or multi-output)."""
 
     def __init__(
         self,
         bank: VoiceBank,
         blocksize: int = 512,
         device: int | None = None,
+        devices: Sequence[int | None] | None = None,
     ) -> None:
         self.bank = bank
         self.blocksize = int(blocksize)
-        self.device = device
+        if devices is not None:
+            self.devices: list[int | None] = list(devices)
+        else:
+            self.devices = [device]
+        self.device: int | None = self.devices[0] if self.devices else None
         self.error: str | None = None
-        self._stream = None
+        self._streams: list = []
+        self._stream = None  # primary stream alias
 
     @property
     def device_name(self) -> str:
-        if self.device is None:
-            return "default"
-        for idx, name, _sr in list_output_devices():
-            if idx == self.device:
-                return name
-        return f"dev {self.device}"
+        if not self.devices:
+            return "none"
+        avail = {idx: name for idx, name, _sr in list_output_devices()}
+        names = [
+            "default" if d is None else avail.get(d, f"dev {d}")
+            for d in self.devices
+        ]
+        return " + ".join(names)
 
     def switch_device(self, device: int | None) -> bool:
-        """Switch output device live (stops current stream and starts on the new device)."""
+        """Switch to a single output device live."""
+        return self.set_devices([device])
+
+    def set_devices(self, devices: Sequence[int | None]) -> bool:
+        """Set one or more simultaneous audio output devices live."""
         self.stop()
-        self.device = device
+        # Preserve order while deduplicating
+        dedup: list[int | None] = []
+        for d in devices:
+            if d not in dedup:
+                dedup.append(d)
+        self.devices = dedup
+        self.device = dedup[0] if dedup else None
+        if not dedup:
+            return False
         return self.start()
 
     def start(self) -> bool:
-        if self._stream is not None:
+        if self._streams:
             return True
+        if not self.devices:
+            return False
+
+        from collections import deque
 
         try:
             import sounddevice as sd
 
-            def _callback(outdata, frames, _time_info, _status) -> None:
-                outdata[:, 0] = self.bank.render(frames)
+            sec_queues: list[deque[np.ndarray]] = [deque(maxlen=4) for _ in self.devices[1:]]
 
-            stream = sd.OutputStream(
-                samplerate=self.bank.sr,
-                blocksize=self.blocksize,
-                device=self.device,
-                channels=1,
-                dtype="float32",
-                callback=_callback,
-            )
-            stream.start()
-            self._stream = stream
+            def _primary_cb(outdata, frames, _time_info, _status) -> None:
+                buf = self.bank.render(frames)
+                outdata[:, 0] = buf
+                for q in sec_queues:
+                    q.append(buf)
+
+            def _make_sec_cb(q: deque[np.ndarray]):
+                def _sec_cb(outdata, frames, _time_info, _status) -> None:
+                    if q:
+                        buf = q.popleft()
+                        if buf.shape[0] == frames:
+                            outdata[:, 0] = buf
+                            return
+                    outdata[:, 0] = self.bank.latest_samples(frames)
+
+                return _sec_cb
+
+            opened = []
+            for idx, dev in enumerate(self.devices):
+                cb = _primary_cb if idx == 0 else _make_sec_cb(sec_queues[idx - 1])
+                stream = sd.OutputStream(
+                    samplerate=self.bank.sr,
+                    blocksize=self.blocksize,
+                    device=dev,
+                    channels=1,
+                    dtype="float32",
+                    callback=cb,
+                )
+                stream.start()
+                opened.append(stream)
+
+            self._streams = opened
+            self._stream = opened[0]
             self.error = None
             return True
         except Exception as exc:  # noqa: BLE001
             self.error = str(exc)
-            self._stream = None
+            self.stop()
             return False
 
     def stop(self) -> None:
-        stream = self._stream
-        if stream is None:
-            return
-        try:
-            stream.stop()
-            stream.close()
-        finally:
-            self._stream = None
+        streams = self._streams
+        self._streams = []
+        self._stream = None
+        for stream in streams:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
 
     def __enter__(self) -> AudioEngine:
         self.start()

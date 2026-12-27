@@ -27,8 +27,10 @@ from kineticcomputing.sonify.kinematics import (
     KinematicTracker,
     PitchConfig,
     SPECTRAL_PRESETS,
+    SlotMatcher,
     VOICE_PRESETS,
     map_kinematics_to_voices,
+    replicate_skeleton,
 )
 from kineticcomputing.sonify.synth import (
     AudioEngine,
@@ -74,17 +76,21 @@ class SyntheticPoseSource:
       [6.5, 8.0)  still  — rest hold
     """
 
-    def __init__(self, period: float = 8.0, graph: str = "mp_pose33"):
+    def __init__(self, period: float = 8.0, graph: str = "mp_pose33", max_people: int = 1):
         if graph not in SKELETONS:
             raise ValueError(f"Unknown graph {graph!r}; expected one of {tuple(SKELETONS)}")
         self.period = float(period)
         self.graph = graph
+        self.max_people = max(1, int(max_people))
         self.label = "SYNTHETIC"
 
     def set_graph(self, graph: str) -> None:
         if graph not in SKELETONS:
             raise ValueError(f"Unknown graph {graph!r}")
         self.graph = graph
+
+    def set_max_people(self, max_people: int) -> None:
+        self.max_people = max(1, int(max_people))
 
     def phase_name(self, t: float) -> str:
         tm = float(t) % self.period
@@ -163,7 +169,23 @@ class SyntheticPoseSource:
         return X, ok
 
     def sample(self, t: float) -> tuple[np.ndarray, np.ndarray]:
-        """Return (X (N, 3), ok (N,)) in body-relative coords for the active graph."""
+        """Return (X (K*N, 3), ok (K*N,)) in body-relative coords for `max_people` copies."""
+        if self.max_people == 1:
+            return self._sample_single(t)
+        xs: list[np.ndarray] = []
+        oks: list[np.ndarray] = []
+        offsets = np.linspace(-0.48, 0.48, self.max_people)
+        scale = 0.78 if self.max_people == 2 else 0.62
+        for p in range(self.max_people):
+            xp, okp = self._sample_single(t + 2.0 * p)
+            xp = xp * scale
+            xp[:, 0] += float(offsets[p])
+            xs.append(xp)
+            oks.append(okp)
+        return np.vstack(xs), np.concatenate(oks)
+
+    def _sample_single(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+        """Return (X (N, 3), ok (N,)) in body-relative coords for one person."""
         alpha, arc = self._progress(t)
         if self.graph == "hand21":
             return self._sample_hand(alpha, arc)
@@ -299,6 +321,7 @@ class LivePoseSource:
         mirror: bool = True,
         clip_to_frame: bool = True,
         graph: str = "mp_pose33",
+        max_people: int = 2,
     ):
         from kineticcomputing.interface.sources import Cam, CameraWorker
 
@@ -308,15 +331,17 @@ class LivePoseSource:
         self.mirror = bool(mirror)
         self.clip_to_frame = bool(clip_to_frame)
         self.graph = graph
+        self.max_people = max(1, int(max_people))
         self.show_image = True
         self.label = f"LIVE CAM {self.camera_index}"
-        self._worker = CameraWorker(Cam(self.camera_index), time.perf_counter())
+        self._worker = CameraWorker(Cam(self.camera_index), time.perf_counter(), max_people=self.max_people)
         self._worker.graphs = (graph,)
         self._worker.want_bg_frame = True
         self._last_seq = 0
-        n = SKELETONS[graph].n
-        self._last_X = np.zeros((n, 3), dtype=float)
-        self._last_ok = np.zeros(n, dtype=bool)
+        n_base = SKELETONS[graph].n
+        self._matcher = SlotMatcher(self.max_people, n_base)
+        self._last_X = np.zeros((self.max_people * n_base, 3), dtype=float)
+        self._last_ok = np.zeros(self.max_people * n_base, dtype=bool)
 
     def toggle_image(self) -> bool:
         self.show_image = not self.show_image
@@ -340,43 +365,55 @@ class LivePoseSource:
         self.graph = graph
         self._worker.graphs = (graph,)
         self._last_seq = 0
-        n = SKELETONS[graph].n
-        self._last_X = np.zeros((n, 3), dtype=float)
-        self._last_ok = np.zeros(n, dtype=bool)
+        n_base = SKELETONS[graph].n
+        self._matcher = SlotMatcher(self.max_people, n_base)
+        self._last_X = np.zeros((self.max_people * n_base, 3), dtype=float)
+        self._last_ok = np.zeros(self.max_people * n_base, dtype=bool)
+
+    def set_max_people(self, max_people: int) -> None:
+        self.max_people = max(1, int(max_people))
+        n_base = SKELETONS[self.graph].n
+        self._matcher = SlotMatcher(self.max_people, n_base)
+        self._last_X = np.zeros((self.max_people * n_base, 3), dtype=float)
+        self._last_ok = np.zeros(self.max_people * n_base, dtype=bool)
 
     def sample_observation(self, t: float) -> tuple[np.ndarray, np.ndarray] | None:
-        """Return (X, ok) only when a new camera capture has arrived; None between captures."""
+        """Return (X (K*N, 3), ok (K*N,)) only when a new camera capture has arrived; None between captures."""
         del t
-        n = SKELETONS[self.graph].n
+        n_base = SKELETONS[self.graph].n
         if self.graph == "hand21":
             seq, _wt, hfs = self._worker.latest()
             if seq == self._last_seq:
                 return None
             self._last_seq = seq
-            valid = [hf for hf in (hfs or ()) if hf.img is not None]
-            if valid:
-                best = max(valid, key=lambda h: float(getattr(h, "confidence", 1.0)))
-                pts = np.asarray(best.img, dtype=float)[:, :2]
-                vis = np.asarray(best.vis, dtype=float) if best.vis is not None else np.ones(n, dtype=float)
-                self._last_X, self._last_ok = normalise_pose2d(
-                    pts, vis >= 0.4, aspect=self._worker.aspect, mirror=self.mirror, clip_to_frame=self.clip_to_frame
+            valid = sorted(
+                [hf for hf in (hfs or ()) if hf.img is not None],
+                key=lambda h: -float(getattr(h, "confidence", 1.0)),
+            )
+            dets = []
+            for hf in valid[: self.max_people]:
+                pts = np.asarray(hf.img, dtype=float)[:, :2]
+                vis = np.asarray(hf.vis, dtype=float) if hf.vis is not None else np.ones(n_base, dtype=float)
+                dets.append(
+                    normalise_pose2d(
+                        pts, vis >= 0.4, aspect=self._worker.aspect, mirror=self.mirror, clip_to_frame=self.clip_to_frame
+                    )
                 )
-            else:
-                self._last_ok = np.zeros(n, dtype=bool)
+            self._last_X, self._last_ok = self._matcher.pack(dets)
             return self._last_X.copy(), self._last_ok.copy()
 
         seq, _wt, gmap = self._worker.latest_graphs()
         if seq == self._last_seq:
             return None
         self._last_seq = seq
-        dets = gmap.get(self.graph) or []
-        if dets:
-            pts, ok, _score = max(dets, key=lambda p: p[2])
-            self._last_X, self._last_ok = normalise_pose2d(
+        raw_dets = sorted(gmap.get(self.graph) or [], key=lambda p: -float(p[2]))
+        dets = [
+            normalise_pose2d(
                 pts, ok, aspect=self._worker.aspect, mirror=self.mirror, clip_to_frame=self.clip_to_frame
             )
-        else:
-            self._last_ok = np.zeros(n, dtype=bool)
+            for pts, ok, _score in raw_dets[: self.max_people]
+        ]
+        self._last_X, self._last_ok = self._matcher.pack(dets)
         return self._last_X.copy(), self._last_ok.copy()
 
     def sample(self, t: float) -> tuple[np.ndarray, np.ndarray]:
@@ -404,13 +441,16 @@ class SonifyController:
         modal_basis: ModalBasis | None = None,
         diffusivity: float = 0.4,
         diffusion_beta: float = 1.5,
+        max_people: int = 1,
         muted: bool = False,
         paused: bool = False,
     ):
         if graph not in SKELETONS:
             raise ValueError(f"Unknown graph {graph!r}; expected one of {tuple(SKELETONS)}")
         self.graph = graph
-        self.skeleton: Skeleton = SKELETONS[graph]
+        self.max_people = max(1, int(max_people))
+        self.base_skeleton: Skeleton = SKELETONS[graph]
+        self.skeleton: Skeleton = replicate_skeleton(self.base_skeleton, self.max_people)
         n = self.skeleton.n
         self.tracker = tracker if tracker is not None else KinematicTracker(n)
         self.pitch_cfg = pitch_cfg if pitch_cfg is not None else PitchConfig()
@@ -444,14 +484,15 @@ class SonifyController:
         self._last_gains = np.zeros(n, dtype=float)
 
     def active_nodes(self) -> tuple[int, ...]:
-        return GRAPH_VOICE_PRESETS[self.graph][self.voice_preset]
+        base = GRAPH_VOICE_PRESETS[self.graph][self.voice_preset]
+        if self.max_people == 1:
+            return base
+        nb = self.base_skeleton.n
+        return tuple(idx + p * nb for p in range(self.max_people) for idx in base)
 
-    def set_graph(self, graph: str) -> str:
-        """Switch active skeleton graph (`mp_pose33`, `hand21`, `face10`) cleanly."""
-        if graph not in SKELETONS:
-            raise ValueError(f"Unknown graph {graph!r}")
-        self.graph = graph
-        self.skeleton = SKELETONS[graph]
+    def _rebuild_graph_state(self) -> None:
+        self.base_skeleton = SKELETONS[self.graph]
+        self.skeleton = replicate_skeleton(self.base_skeleton, self.max_people)
         n = self.skeleton.n
         self.tracker = KinematicTracker(n)
         self.bank = VoiceBank(
@@ -472,11 +513,25 @@ class SonifyController:
             paused=self.diffuser.paused,
         )
         self._last_diff_t = None
-        self.voice_preset = next(iter(GRAPH_VOICE_PRESETS[graph]))
         self._last_state = None
         self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
         self._last_gains = np.zeros(n, dtype=float)
+
+    def set_graph(self, graph: str) -> str:
+        """Switch active skeleton graph (`mp_pose33`, `hand21`, `face10`) cleanly."""
+        if graph not in SKELETONS:
+            raise ValueError(f"Unknown graph {graph!r}")
+        self.graph = graph
+        self.voice_preset = next(iter(GRAPH_VOICE_PRESETS[graph]))
+        self._rebuild_graph_state()
         return self.graph
+
+    def set_max_people(self, max_people: int) -> int:
+        k = max(1, min(4, int(max_people)))
+        if k != self.max_people:
+            self.max_people = k
+            self._rebuild_graph_state()
+        return self.max_people
 
     def cycle_graph(self) -> str:
         idx = GRAPH_NAMES.index(self.graph) if self.graph in GRAPH_NAMES else -1
@@ -1025,16 +1080,16 @@ class SonifyViewer:
         self.pg.quit()
 
 
-def _open_source(synthetic: bool, camera: int | None, graph: str = "mp_pose33"):
+def _open_source(synthetic: bool, camera: int | None, graph: str = "mp_pose33", max_people: int = 2):
     if synthetic:
-        return SyntheticPoseSource(graph=graph)
+        return SyntheticPoseSource(graph=graph, max_people=max_people)
     if camera is not None:
-        return LivePoseSource(camera_index=camera, graph=graph)
+        return LivePoseSource(camera_index=camera, graph=graph, max_people=max_people)
     try:
-        return LivePoseSource(camera_index=0, graph=graph)
+        return LivePoseSource(camera_index=0, graph=graph, max_people=max_people)
     except (SystemExit, Exception) as exc:
         print(f"[kinetic-sonify] camera 0 unavailable ({exc}); falling back to synthetic pose", file=sys.stderr)
-        return SyntheticPoseSource(graph=graph)
+        return SyntheticPoseSource(graph=graph, max_people=max_people)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1048,6 +1103,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--height-anchor", type=float, default=0.8, help="3D height spectral centering strength in [0, 1] (0 = shared band, default: 0.8)")
     p.add_argument("--diffusivity", type=float, default=0.4, help="graph Laplacian diffusivity D (0 = Phase 1 independent voices, default: 0.4)")
     p.add_argument("--diffusion-beta", type=float, default=1.5, help="gravity drift bias beta on graph edges (default: 1.5)")
+    p.add_argument("--max-people", type=int, default=None, help="maximum simultaneous people/graphs in view (default: 2 for camera, 1 for synthetic)")
     p.add_argument("--tui", action="store_true", help="launch the AudioViz-style Textual TUI instead of the pygame window")
     p.add_argument("--ir", type=str, default=None, help="optional WAV impulse response to extract modal basis from")
     p.add_argument("--audio-device", type=int, default=None, help="sounddevice output device index (see --list-devices)")
@@ -1093,6 +1149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.tui:
         from kineticcomputing.sonify.tui import SonifyTUI
 
+        max_ppl = args.max_people if args.max_people is not None else (1 if args.synthetic else 2)
         tui_app = SonifyTUI(
             synthetic=bool(args.synthetic),
             camera=0 if args.camera is None else int(args.camera),
@@ -1102,6 +1159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             gravity_beta=float(args.diffusion_beta),
             gravity_bias=float(np.clip(args.gravity_bias, 0.0, 1.0)),
             height_anchor=float(np.clip(args.height_anchor, 0.0, 1.0)),
+            max_people=max(1, min(4, int(max_ppl))),
             no_audio=bool(args.no_audio),
             audio_device=args.audio_device,
         )
@@ -1110,9 +1168,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     headless = args.screenshot is not None
     use_synthetic = bool(args.synthetic or (headless and args.camera is None))
+    max_ppl = args.max_people if args.max_people is not None else (1 if use_synthetic else 2)
+    max_ppl = max(1, min(4, int(max_ppl)))
 
     modal_basis = load_ir_wav(args.ir) if args.ir else default_cello_basis()
-    source = _open_source(synthetic=use_synthetic, camera=args.camera, graph=args.graph)
+    source = _open_source(synthetic=use_synthetic, camera=args.camera, graph=args.graph, max_people=max_ppl)
     pitch_cfg = PitchConfig(
         gravity_bias=float(np.clip(args.gravity_bias, 0.0, 1.0)),
         height_anchor=float(np.clip(args.height_anchor, 0.0, 1.0)),
@@ -1124,6 +1184,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         modal_basis=modal_basis,
         diffusivity=max(0.0, float(args.diffusivity)),
         diffusion_beta=float(args.diffusion_beta),
+        max_people=max_ppl,
     )
 
     engine: AudioEngine | None = None

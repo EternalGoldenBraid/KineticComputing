@@ -46,13 +46,14 @@ from kineticcomputing.sonify.kinematics import (
     SPECTRAL_PRESETS,
     PitchConfig,
 )
-from kineticcomputing.sonify.synth import TIMBRE_MODES
+from kineticcomputing.sonify.synth import TIMBRE_MODES, list_output_devices
 
 TABS: tuple[tuple[str, str], ...] = (
     ("pitch", "Pitch"),
     ("diffusion", "Diffusion"),
     ("voices", "Voices"),
     ("source", "Band"),
+    ("outputs", "Outputs"),
 )
 
 _HEAT_STOPS = np.array(
@@ -304,6 +305,16 @@ def build_sonify_controls() -> tuple[Control, ...]:
             description="Subset of nodes routed to audio oscillators.",
         ),
         Control(
+            "max people",
+            "voices",
+            1,
+            4,
+            lambda c: c.max_people,
+            lambda c, v: c.set_max_people(int(round(v))),
+            step=1,
+            description="Maximum simultaneous people/graphs tracked in view (1..4).",
+        ),
+        Control(
             "mute",
             "voices",
             0,
@@ -515,6 +526,7 @@ class SonifyTUI(App):
         Binding("2", "select_tab(1)", show=False),
         Binding("3", "select_tab(2)", show=False),
         Binding("4", "select_tab(3)", show=False),
+        Binding("5", "select_tab(4)", show=False),
     ]
 
     def __init__(
@@ -528,6 +540,7 @@ class SonifyTUI(App):
         gravity_beta: float = 1.5,
         gravity_bias: float = 0.6,
         height_anchor: float = 0.8,
+        max_people: int = 1,
         no_audio: bool = False,
         audio_device: int | str | None = None,
     ) -> None:
@@ -536,6 +549,10 @@ class SonifyTUI(App):
         self.camera_index = camera
         self.no_audio = no_audio
         self.audio_device = audio_device
+        self.selected_audio_devices: list[int | None] = [audio_device] if audio_device is not None else [None]
+        self._available_outputs: list[tuple[int | None, str]] = [(None, "default output")] + [
+            (idx, f"[{idx}] {name}") for idx, name, _sr in list_output_devices()
+        ]
 
         pitch_cfg = PitchConfig(
             gravity_bias=float(np.clip(gravity_bias, 0.0, 1.0)),
@@ -547,20 +564,22 @@ class SonifyTUI(App):
             timbre=timbre,
             diffusivity=diffusivity,
             diffusion_beta=gravity_beta,
+            max_people=max(1, min(4, int(max_people))),
         )
-        self.controls = build_sonify_controls()
+        self.controls = build_sonify_controls() + self._build_output_controls()
         self.tab_idx = 0
         self.row_idx = 0
 
-        self.source: Any = SyntheticPoseSource(graph=graph)
+        self.source: Any = SyntheticPoseSource(graph=graph, max_people=self.ctrl.max_people)
         self.audio_engine: AudioEngine | None = None
         self.source_label = "synthetic"
         self.audio_label = "no-audio"
         self._t0 = time.monotonic()
-        self._last_X = np.zeros((SKELETONS[graph].n, 3), dtype=np.float64)
-        self._last_ok = np.zeros(SKELETONS[graph].n, dtype=bool)
-        self._last_freqs = np.zeros(SKELETONS[graph].n, dtype=np.float64)
-        self._last_gains = np.zeros(SKELETONS[graph].n, dtype=np.float64)
+        n_tot = self.ctrl.skeleton.n
+        self._last_X = np.zeros((n_tot, 3), dtype=np.float64)
+        self._last_ok = np.zeros(n_tot, dtype=bool)
+        self._last_freqs = np.zeros(n_tot, dtype=np.float64)
+        self._last_gains = np.zeros(n_tot, dtype=np.float64)
 
         self._spec_bins = 28
         self._spec_cols = 56
@@ -584,20 +603,59 @@ class SonifyTUI(App):
                 yield vox_w
         yield Static(id="status-bar")
 
+    def _build_output_controls(self) -> tuple[Control, ...]:
+        """Multi-select toggle controls for simultaneous audio output devices."""
+        out: list[Control] = []
+        for dev_id, label in self._available_outputs[:10]:
+            short = label[:16]
+
+            def _get(_c, d=dev_id) -> bool:
+                return d in self.selected_audio_devices
+
+            def _set(_c, v, d=dev_id) -> None:
+                self.toggle_audio_device(d, bool(v))
+
+            out.append(
+                Control(
+                    short,
+                    "outputs",
+                    0,
+                    1,
+                    _get,
+                    _set,
+                    toggle=True,
+                    description=f"Toggle audio output: {label} (multiple devices play simultaneously).",
+                )
+            )
+        return tuple(out)
+
+    def toggle_audio_device(self, dev_id: int | None, enabled: bool) -> None:
+        if enabled and dev_id not in self.selected_audio_devices:
+            self.selected_audio_devices.append(dev_id)
+        elif not enabled and dev_id in self.selected_audio_devices:
+            self.selected_audio_devices.remove(dev_id)
+        if self.audio_engine is not None and not self.no_audio:
+            ok = self.audio_engine.set_devices(self.selected_audio_devices)
+            self.audio_label = f"audio:{self.audio_engine.device_name}" if ok else "audio:off"
+
     def on_mount(self) -> None:
         if not self.use_synthetic:
-            self.source = _open_source(synthetic=False, camera=self.camera_index, graph=self.ctrl.graph)
+            self.source = _open_source(
+                synthetic=False, camera=self.camera_index, graph=self.ctrl.graph, max_people=self.ctrl.max_people
+            )
             self.source_label = (
                 "synthetic" if isinstance(self.source, SyntheticPoseSource) else f"cam:{self.camera_index}"
             )
         if not self.no_audio:
-            self.audio_engine = AudioEngine(self.ctrl.bank, device=self.audio_device)
+            self.audio_engine = AudioEngine(self.ctrl.bank, devices=self.selected_audio_devices)
             ok = bool(self.audio_engine.start())
             self.audio_label = f"audio:{self.audio_engine.device_name}" if ok else "audio:off"
-        self.set_interval(1.0 / 20.0, self._tick)
+        self._tick_timer = self.set_interval(1.0 / 20.0, self._tick)
         self._render_all()
 
     def on_unmount(self) -> None:
+        if getattr(self, "_tick_timer", None) is not None:
+            self._tick_timer.stop()
         if self.audio_engine is not None:
             self.audio_engine.stop()
         if hasattr(self.source, "close"):
@@ -613,9 +671,14 @@ class SonifyTUI(App):
     def _sync_source_graph(self) -> None:
         if getattr(self.source, "graph", None) != self.ctrl.graph:
             if isinstance(self.source, SyntheticPoseSource):
-                self.source = SyntheticPoseSource(graph=self.ctrl.graph)
+                self.source = SyntheticPoseSource(graph=self.ctrl.graph, max_people=self.ctrl.max_people)
             elif hasattr(self.source, "set_graph"):
                 self.source.set_graph(self.ctrl.graph)
+        if getattr(self.source, "max_people", 1) != self.ctrl.max_people:
+            if hasattr(self.source, "set_max_people"):
+                self.source.set_max_people(self.ctrl.max_people)
+            if self.audio_engine is not None:
+                self.audio_engine.bank = self.ctrl.bank
 
     def _tick(self) -> None:
         self._sync_source_graph()
@@ -684,7 +747,7 @@ class SonifyTUI(App):
         return out
 
     def _render_voices(self) -> Text:
-        skel = SKELETONS[self.ctrl.graph]
+        skel = self.ctrl.skeleton
         pairs = [
             (float(self._last_freqs[i]), float(self._last_gains[i]), skel.names[i])
             for i in range(min(len(self._last_gains), skel.n))
@@ -705,7 +768,12 @@ class SonifyTUI(App):
         return out
 
     def _render_all(self) -> None:
-        pose_w = self.query_one("#pose-tile", Static)
+        if not self.is_mounted:
+            return
+        try:
+            pose_w = self.query_one("#pose-tile", Static)
+        except Exception:
+            return
         spec_w = self.query_one("#spec-tile", Static)
         ctrl_w = self.query_one("#controls-tile", Static)
         vox_w = self.query_one("#voices-tile", Static)
@@ -713,7 +781,7 @@ class SonifyTUI(App):
 
         pw = max(24, pose_w.content_size.width or 48)
         ph = max(16, (pose_w.content_size.height or 14) * 2)
-        skel = SKELETONS[self.ctrl.graph]
+        skel = self.ctrl.skeleton
         pose_rgb = render_pose_rgb(
             self._last_X, self._last_ok, self._last_gains, skel.edges, ph, pw
         )
@@ -808,6 +876,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--diffusion-beta", type=float, default=1.5, help="gravity diffusion bias beta (default: 1.5)")
     p.add_argument("--gravity-bias", type=float, default=0.6, help="directional gravity bias (default: 0.6)")
     p.add_argument("--height-anchor", type=float, default=0.8, help="3D height spectral centering strength [0..1] (default: 0.8)")
+    p.add_argument("--max-people", type=int, default=None, help="maximum simultaneous people/graphs in view (default: 2 camera, 1 synthetic)")
     p.add_argument("--no-audio", action="store_true", help="disable live audio output")
     p.add_argument("--audio-device", type=str, default=None, help="sounddevice output index or name")
     p.add_argument("--list-devices", action="store_true", help="list available cameras and audio devices and exit")
@@ -822,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
     audio_dev: int | str | None = args.audio_device
     if isinstance(audio_dev, str) and audio_dev.isdigit():
         audio_dev = int(audio_dev)
+    max_ppl = args.max_people if args.max_people is not None else (1 if args.synthetic else 2)
     app = SonifyTUI(
         synthetic=args.synthetic,
         camera=args.camera,
@@ -831,6 +901,7 @@ def main(argv: list[str] | None = None) -> int:
         gravity_beta=args.diffusion_beta,
         gravity_bias=args.gravity_bias,
         height_anchor=args.height_anchor,
+        max_people=max(1, min(4, int(max_ppl))),
         no_audio=args.no_audio,
         audio_device=audio_dev,
     )
