@@ -142,6 +142,7 @@ class GeoWorker:
 
     RANK = {}  # video index -> rank, filled from the emulated devices
     LAG = {}  # video index -> seconds the picture trails its stamp (a slow pipeline); the stamp is when the frame was read
+    TWO_HANDS = False  # synthetic two-hand mode: two separated 3D hands, swapped order & flipped labels on non-ref cameras
 
     def __init__(self, cam, t0):
         self.cam, self.t0, self.fps, self.mean, self.aspect = cam, t0, 30.0, 0.15 if cam.grey else 0.4, SIZE[0] / SIZE[1]
@@ -158,7 +159,21 @@ class GeoWorker:
         ts = n / 30
         if n == 0 or (self.cam.grey and n % 3 == 0):
             return n, ts, []
-        X = hand_cloud(ts - self.LAG.get(self.cam.index, 0.0))
+        t_eff = ts - self.LAG.get(self.cam.index, 0.0)
+        if self.TWO_HANDS:
+            X0 = hand_cloud(t_eff) + np.array([-0.14, 0.0, 0.15])
+            X1 = hand_cloud(t_eff + 1.7) + np.array([0.16, 0.04, 0.25])
+            rank = self.RANK.get(self.cam.index, 0)
+            # Non-reference cameras emit [X1, X0] with flipped handedness to stress cross-camera association
+            pairs = [(X0, "Left", "Right"), (X1, "Right", "Left")] if rank == 0 else [(X1, "Left", "Right"), (X0, "Right", "Left")]
+            out = []
+            for k, (X, handed, raw) in enumerate(pairs):
+                px = self.pose.project(X)
+                if self.cam.grey:
+                    px = px + self._rng.normal(0, 0.6, px.shape)
+                out.append(HandFrame(ts, X - X[0], np.ones(21), 8.0, px / SIZE, handed, False, k, 0.6 if self.cam.grey else 0.95, raw))
+            return n, ts, out
+        X = hand_cloud(t_eff)
         px = self.pose.project(X)
         if self.cam.grey:
             px = px + self._rng.normal(0, 0.6, px.shape)

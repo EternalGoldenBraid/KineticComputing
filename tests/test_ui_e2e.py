@@ -347,3 +347,46 @@ def test_h_c_screen_flow_with_the_pose_graph_only(ui, tmp_path):
     assert "ms" in seen["delays"] and set(seen["verdicts"].values()) <= {"agree", "reference"}
     assert seen["why"] and all(seen["why"]), seen["why"]  # while calibrating the screen has the calibrator's reasons
     assert seen["loaded"].startswith("loaded") and seen["loaded_delays"] == seen["delays"], seen
+
+
+def test_i_two_hands_calibrated_tracks_both_without_cross_fusion(ui):
+    """Calibrate two synthetic RGB cameras on one hand, then launch the real app with two hands
+    (swapped order + flipped handedness in camera 2) and assert both 3D tracks stay separate and accurate."""
+    seen = {}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("1"); ui.press("3")  # 0:RGB + 4:RGB
+        yield from ui.until(lambda: ui.state()["camera_select"]["verdicts"].get("4:RGB") == "agree", 900, "4:RGB to agree")
+        ui.press("s"); yield 3
+        ui.press("return")
+        yield from ui.until(lambda: ui.screen == "start_menu", 60, "back at start menu")
+        uidriver.GeoWorker.TWO_HANDS = True
+        ui.press("return")
+        yield from ui.until(lambda: ui.screen == "app", 120, "the app")
+        yield from ui.until(lambda: "3D (calibrated)" in ui.hud, 300, "3D calibrated HUD")
+        yield 40
+        src = ui.inp.inner
+        seen["hud"] = ui.hud
+        seen["n_tracks"] = len(src.posts3)
+        seen["reproj"] = {s: p.reproj_median() for s, p in src.posts3.items()}
+        seen["wrists"] = {s: p.mean[0].copy() for s, p in src.posts3.items()}
+        seen["shot"] = ui.shot("app_two_hands_3d")
+        ui.quit()
+
+    try:
+        ui.run(lambda: app.main([]), scenario)
+    finally:
+        uidriver.GeoWorker.TWO_HANDS = False
+
+    assert "fusion: 3D (calibrated)" in seen["hud"], seen["hud"]
+    assert seen["n_tracks"] == 2, seen
+    # Both tracks must have low reprojection error in both cameras (cross-hand fusion blows up reproj)
+    for s, rep in seen["reproj"].items():
+        assert len(rep) == 2 and all(np.isfinite(v) and v < 5.0 for v in rep.values()), (s, rep)
+    # Wrists of the two tracked hands stay clearly separated in 3D
+    w0, w1 = seen["wrists"][0], seen["wrists"][1]
+    assert np.isfinite(w0).all() and np.isfinite(w1).all() and np.linalg.norm(w0 - w1) > 0.15, seen["wrists"]
