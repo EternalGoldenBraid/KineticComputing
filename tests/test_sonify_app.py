@@ -154,3 +154,23 @@ def test_list_devices_cli_exits_zero(capsys):
     assert "RGB cameras:" in out
     assert "Audio output devices:" in out
 
+
+def test_normalise_pose2d_masks_out_of_frame_landmarks():
+    from kineticcomputing.sonify.app import normalise_pose2d
+
+    pts = np.full((MP_POSE33.n, 2), 0.5, dtype=float)
+    ok = np.ones(MP_POSE33.n, dtype=bool)
+    # Put lower-body knees/ankles outside the bottom edge of the camera frame
+    pts[25] = [0.5, 1.15]
+    pts[26] = [0.5, 1.25]
+    pts[27] = [0.01, 0.5]  # within 2% edge margin
+
+    X_clip, ok_clip = normalise_pose2d(pts, ok, clip_to_frame=True, frame_margin=0.02)
+    assert not ok_clip[25] and not ok_clip[26] and not ok_clip[27]
+    assert ok_clip[11] and ok_clip[12]  # shoulders inside frame stay valid
+    assert np.all(X_clip[25] == 0.0)
+
+    _, ok_raw = normalise_pose2d(pts, ok, clip_to_frame=False)
+    assert ok_raw[25] and ok_raw[26] and ok_raw[27]
+
+

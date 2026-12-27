@@ -189,10 +189,20 @@ def normalise_pose2d(
     ok: np.ndarray,
     aspect: float = 4 / 3,
     mirror: bool = True,
+    clip_to_frame: bool = True,
+    frame_margin: float = 0.02,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Convert MediaPipe 2D normalised image landmarks (33, 2) to body-relative 3D coords (33, 3)."""
+    """Convert MediaPipe 2D normalised image landmarks (33, 2) to body-relative 3D coords (33, 3).
+
+    When `clip_to_frame` is True, landmarks outside `[frame_margin, 1 - frame_margin]` in image space
+    are masked out (`ok = False`) so hallucinated off-screen limbs do not inject noise.
+    """
     pts = np.asarray(pts, dtype=float)
     ok_b = np.asarray(ok, dtype=bool).copy()
+    if clip_to_frame:
+        m = float(frame_margin)
+        in_frame = (pts[:, 0] >= m) & (pts[:, 0] <= 1.0 - m) & (pts[:, 1] >= m) & (pts[:, 1] <= 1.0 - m)
+        ok_b &= in_frame
     X = np.zeros((MP_POSE33.n, 3), dtype=float)
     scale_x = 2.0 * min(float(aspect), 1.5)
     x = (0.5 - pts[:, 0] if mirror else pts[:, 0] - 0.5) * scale_x
@@ -206,11 +216,12 @@ def normalise_pose2d(
 class LivePoseSource:
     """Thin wrapper around `CameraWorker` with `graphs=("mp_pose33",)`."""
 
-    def __init__(self, camera_index: int = 0, mirror: bool = True):
+    def __init__(self, camera_index: int = 0, mirror: bool = True, clip_to_frame: bool = True):
         from kineticcomputing.interface.sources import Cam, CameraWorker
 
         self.camera_index = int(camera_index)
         self.mirror = bool(mirror)
+        self.clip_to_frame = bool(clip_to_frame)
         self.label = f"LIVE CAM {self.camera_index}"
         self._worker = CameraWorker(Cam(self.camera_index), time.perf_counter())
         self._worker.graphs = ("mp_pose33",)
@@ -229,7 +240,7 @@ class LivePoseSource:
         if poses:
             pts, ok, _score = max(poses, key=lambda p: p[2])
             self._last_X, self._last_ok = normalise_pose2d(
-                pts, ok, aspect=self._worker.aspect, mirror=self.mirror
+                pts, ok, aspect=self._worker.aspect, mirror=self.mirror, clip_to_frame=self.clip_to_frame
             )
         else:
             self._last_ok = np.zeros(MP_POSE33.n, dtype=bool)
@@ -609,7 +620,7 @@ class SonifyViewer:
         # Footer with key bindings
         fy = rect.bottom - 38
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "M mode · [/] K-EDO · Q/q quant · B band"
+        f1 = "M mode · [/] K-EDO · Q/q quant · B band · F frame"
         f2 = "V voices · R/r reverb · C cam · A audio · Space mute"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
         surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
@@ -743,6 +754,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         a_idx = audio_choices.index(engine.device) if engine.device in audio_choices else -1
                         nxt_dev = audio_choices[(a_idx + 1) % len(audio_choices)]
                         audio_ok = engine.switch_device(nxt_dev)
+                    elif ev.key == pg.K_f and isinstance(source, LivePoseSource):
+                        source.clip_to_frame = not source.clip_to_frame
+                        source.label = f"LIVE CAM {source.camera_index}" + ("" if source.clip_to_frame else " [RAW]")
                     else:
                         controller.handle_key(ev.key, getattr(ev, "unicode", ""), getattr(ev, "mod", 0))
 

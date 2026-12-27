@@ -156,7 +156,9 @@ class CameraWorker:
         for lm in (res.pose_landmarks or ()):
             pts = np.array([[p.x, p.y] for p in lm], float)
             vis = np.array([float(getattr(p, "visibility", 1.0)) for p in lm], float)
-            out.append((pts, vis >= 0.4, float(np.mean(vis))))
+            in_frame = (pts[:, 0] >= 0.0) & (pts[:, 0] <= 1.0) & (pts[:, 1] >= 0.0) & (pts[:, 1] <= 1.0)
+            ok = (vis >= 0.5) & in_frame
+            out.append((pts, ok, float(np.mean(vis[ok])) if np.any(ok) else 0.0))
         return out
 
     def _detect_face(self, img, t: float) -> list[tuple[np.ndarray, np.ndarray, float]]:
