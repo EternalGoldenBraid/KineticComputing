@@ -25,6 +25,7 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 - **Initial audio mapping (principled, physically buildable starting point):**
   - **Stillness = silence; transitions = sound.** Motion/acceleration excites the voices (e.g. acceleration $\|a_i\|$ or energy-like excitation $\propto m_i \|a_i\|$, $\frac{1}{2} m_i \|v_i\|^2$). When the body is still, excitation drops to zero.
   - **Acceleration / energy → frequency:** higher acceleration / energy maps to higher frequency (e.g. $f_i = f_0 + k_a \|a_i\|$ or log-frequency mapping; velocity $\|v_i\|$ and jerk $\|j_i\|$ can contribute to pitch or modulate timbre/brightness).
+  - **Pitch space (runtime variable):** user-controllable between **continuous** frequency and **soft-quantised** grids — specifically equal division of the octave $2^{1/K}$ (e.g. $K = 12$ for $2^{1/12}$, or other $K$ to explore what division fits the body naturally) or a harmonic series, rather than a hardcoded Western scale.
   - **Settling into a pose → decay / reverberation:** once motion stops and you settle into a pose, excitation ceases and the sound decays out (e.g. a simple echo/reverb tail). Whether frequency-dependent dissipation arises naturally or matters is left as an observation to test by ear rather than engineered up front.
 
 ## 2. Gravity-aware graph diffusion *(Phase 2 — documented, deferred from initial prototype)*
@@ -73,8 +74,7 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 
 ## Open questions
 
-1. **Pitch space:** Continuous frequency mapping (e.g. 110–880 Hz), or soft-quantised to a harmonic series / scale?
-2. **Energy-to-sound coupling (Phase 2):** Start with $e_i(t)$ driving **amplitude (gain)** of each node's voice, or diffusing the kinematic state itself along the 0–1 cohesion spectrum?
-3. **Where to live:** A standalone module under this repo (e.g. `src/kineticcomputing/sonify/`) or an independent repo/directory?
+1. **Energy-to-sound coupling (Phase 2):** Start with $e_i(t)$ driving **amplitude (gain)** of each node's voice, or diffusing the kinematic state itself along the 0–1 cohesion spectrum?
+2. **Where to live:** A standalone module under this repo (e.g. `src/kineticcomputing/sonify/`) or an independent repo/directory?
 
-*(Resolved: **stillness = silence**, transitions excite sound; **voice selection** is a runtime variable — default to major joints in Phase 1, and in Phase 2 expose diffusion time $\tau$ as a continuous 0–1 density/cohesion control from diffused mean state to raw per-node voices.)*
+*(Resolved: **stillness = silence**, transitions excite sound; **voice selection** is a runtime variable — default to major joints in Phase 1, continuous diffusion time $\tau$ in Phase 2; **pitch space** is a runtime variable — continuous or soft-quantised to $2^{1/K}$ EDO with configurable $K$ or harmonic series, not a hardcoded scale.)*
