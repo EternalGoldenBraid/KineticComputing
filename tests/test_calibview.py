@@ -1,5 +1,6 @@
 """WP7.25 camera-selection view: geometry helpers, the toggle/easing state and one headless render (no frames, no hardware)."""
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -122,3 +123,53 @@ def test_cairn_adapter_converges_to_true_pose_in_the_view():
     est = cv.pose_of(st["2:IR"])[0]
     assert np.allclose(est / np.linalg.norm(est), p1.centre / np.linalg.norm(p1.centre), atol=0.15)  # baseline direction, scale is free
     assert tg["2:IR"][2]["n_matches"] > 5
+
+
+def _calibrated_pair(tmp_path):
+    from kineticcomputing.interface import camgeom as cg
+
+    d = devs(2)
+    cal = cv.CairnCalibrator(d)
+    sel = cv.CameraSelect(d, cal, cal_dir=str(tmp_path))
+    sel.toggle(0)
+    sel.toggle(1)
+    rng = np.random.default_rng(1)
+    K = cg.intrinsics(640, 480)
+    R = np.array([[np.cos(.17), 0, np.sin(.17)], [0, 1, 0], [-np.sin(.17), 0, np.cos(.17)]])
+    p0, p1 = cg.CameraPose(np.eye(3), np.zeros(3), K), cg.CameraPose(R, np.array([-0.3, 0, 0.02]), K)
+    for _ in range(40):
+        X = rng.normal(0, 0.06, (21, 3)) * [1, 1, 2] + [rng.uniform(-.2, .2), rng.uniform(-.1, .1), rng.uniform(.4, .8)]
+        sel.cal.update(0.0, {d[0].tag: (p0.project(X) / [640, 480], np.ones(21, bool)), d[1].tag: (p1.project(X) / [640, 480], np.ones(21, bool))})
+    return d, sel
+
+
+def test_save_load_roundtrip_between_screen_adapter_and_app_loader(tmp_path):
+    from kineticcomputing.interface.calib3d import load_fuser3d
+
+    d, sel = _calibrated_pair(tmp_path)
+    msg = sel.save_now()
+    files = list(tmp_path.glob("*.json"))
+    assert len(files) == 1 and msg.startswith("saved") and "x480" in files[0].name  # <identities>-<date>.json
+    doc = json.loads(files[0].read_text())
+    assert {v["identity"]["label"] for v in doc["cameras"].values()} == {x.name for x in d} and all(v["identity"]["index"] is not None for v in doc["cameras"].values())
+    # the app's loader accepts what the screen writes
+    fuser, sizes, text = load_fuser3d(files[0], d)
+    assert fuser is not None, text
+    assert sizes[d[1].tag] == (640.0, 480.0)
+    # a fresh screen lists it as matching, loads it (cameras on, poses kept) and carries on from there
+    cal2 = cv.CairnCalibrator(d)
+    sel2 = cv.CameraSelect(d, cal2, cal_dir=str(tmp_path))
+    assert sel2.saved[0]["match"] and sel2.saved[0]["cameras"] and sel2.saved[0]["verdict"] != "-"
+    sel2.load_picked()
+    assert sel2.on == [x.tag for x in d] and cal2.on == sel2.on
+    a, b = sel.cal.state(), cal2.state()
+    assert np.allclose(cv.pose_of(a[d[1].tag])[0], cv.pose_of(b[d[1].tag])[0], atol=1e-6)
+    assert cal2.drift_check() in ("ok", "moved?")
+
+
+def test_load_refuses_other_devices(tmp_path):
+    d, sel = _calibrated_pair(tmp_path)
+    sel.save_now()
+    other = [NS(index=x.index, tag=x.tag, name="Other camera") for x in d]
+    sel2 = cv.CameraSelect(other, cv.CairnCalibrator(other), cal_dir=str(tmp_path))
+    assert not sel2.saved[0]["match"]

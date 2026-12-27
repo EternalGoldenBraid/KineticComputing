@@ -12,6 +12,7 @@ rotation_sd_deg, reproj_px, n_matches. Missing fields are shown as "-". `FakeCal
 
 import argparse
 import json
+from datetime import datetime
 import time
 from pathlib import Path
 
@@ -133,7 +134,17 @@ def list_saved(directory=CAL_DIR, devices=(), matcher=None) -> list[dict]:
     for f in sorted(Path(directory).glob("*.json"), key=lambda q: q.stat().st_mtime, reverse=True):
         try:
             meta = json.loads(f.read_text())
-            cams = [str(c) for c in meta.get("cameras", [])]
+            cams = meta.get("cameras", [])
+            if isinstance(cams, dict):  # calibrate_online.save(): {index: {identity, verdict, ...}}
+                vs = [c.get("verdict", "-") for c in cams.values()]
+                meta = {**meta, "verdict": "agree" if vs and all(v in ("agree", "reference") for v in vs) else ("disagree" if "disagree" in vs else "calibrating")}
+                if "saved" in meta:
+                    try:
+                        meta["saved_at"] = datetime.fromisoformat(meta["saved"]).timestamp()
+                    except ValueError:
+                        pass
+                cams = [(c.get("identity") or {}).get("label", k) for k, c in cams.items()]
+            cams = [str(c) for c in cams]
             ok = matcher(meta, devices) if matcher else bool(cams) and all(any(c in (d.tag, d.name) for d in devices) for c in cams)
             out.append({"path": str(f), "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(meta.get("saved_at", f.stat().st_mtime))), "cameras": cams,
                         "verdict": meta.get("verdict", "-"), "match": bool(ok)})
@@ -151,12 +162,70 @@ class CairnCalibrator:
         from .calibrate_online import OnlineCalibrator
         from .camgeom import intrinsics
 
-        self.devices, self.sizes = list(devices), dict(sizes or {})
+        self.devices, self.sizes, self.hfov = list(devices), dict(sizes or {}), hfov_deg
         self.k = {d.tag: i for i, d in enumerate(self.devices)}
         self.size = {d.tag: self.sizes.get(d.tag, (640, 480)) for d in self.devices}
         self.cal = OnlineCalibrator([intrinsics(*self.size[d.tag], hfov_deg) for d in self.devices], ref=0)
         self.cal.active = set()
         self.on = []
+        self._identify()
+
+    def _identify(self):
+        for d in self.devices:
+            self.cal.set_identity(self.k[d.tag], d.name, *self.size[d.tag], index=d.index)
+
+    def _device_dicts(self):
+        return [{"label": d.name, "width": self.size[d.tag][0], "height": self.size[d.tag][1], "index": d.index} for d in self.devices]
+
+    def default_path(self, directory="data/calibration"):
+        from .calibrate_online import default_path
+
+        return default_path([self.cal.identities[self.k[t]] for t in self.on] or [{}], directory=directory)
+
+    def save(self, path=None):
+        """Write the calibrated cameras (poses, intrinsics, identities: device label, resolution, index; no frames)."""
+        return str(self.cal.save(path))
+
+    def load(self, path):
+        """Start from a saved file: saved cameras are matched to the current devices by identity, switched on, and keep refining."""
+        from .calibrate_online import OnlineCalibrator, identity_matches
+
+        oc = OnlineCalibrator.load(path)
+        where = identity_matches(oc.identities, self._device_dicts())
+        if not where or any(j is None for j in where.values()):
+            raise ValueError("saved cameras do not match the detected devices")
+        self.k = {self.devices[j].tag: i for i, j in where.items()}
+        free = iter(range(max(oc.K) + 1, max(oc.K) + 1 + len(self.devices)))
+        for d in self.devices:
+            if d.tag not in self.k:
+                self.k[d.tag] = next(free)
+        self.size = {d.tag: tuple(oc.identities[self.k[d.tag]][x] for x in ("width", "height")) if self.k[d.tag] in oc.identities else self.size[d.tag] for d in self.devices}
+        self.cal = oc
+        for d in self.devices:
+            i = self.k[d.tag]
+            if i not in oc.identities:
+                oc.add_camera(i, self._K(d.tag))
+                oc.active.discard(i)
+            oc.set_identity(i, d.name, *self.size[d.tag], index=d.index)
+        tags = {t: i for t, i in self.k.items() if i in where}
+        self.on = [t for t, i in sorted(tags.items(), key=lambda x: x[1])]
+
+    def _K(self, tag):
+        from .camgeom import intrinsics
+
+        return intrinsics(*self.size[tag], self.hfov)
+
+    def identity_matches(self, meta, devices=None) -> bool:
+        from .calibrate_online import identity_matches
+
+        cams = meta.get("cameras") if isinstance(meta, dict) else None
+        if not isinstance(cams, dict) or not cams:
+            return False
+        where = identity_matches({int(k): v["identity"] for k, v in cams.items() if v.get("identity")}, self._device_dicts())
+        return bool(where) and all(j is not None for j in where.values())
+
+    def drift_check(self):
+        return self.cal.drift_check()
 
     def layout(self, kind, n):
         poses = self.cal.layout("square" if kind == "grid" else "sphere", n)
@@ -167,7 +236,7 @@ class CairnCalibrator:
             if not self.on:
                 self.cal.ref = self.k[tag]
             self.on.append(tag)
-            self.cal.add_camera(self.k[tag])
+            self.cal.add_camera(self.k[tag], None if self.k[tag] in self.cal.identities and self.cal.K_source.get(self.k[tag]) != "fov-guess" else self._K(tag))
 
     def remove(self, tag):
         if tag in self.on:
@@ -225,10 +294,15 @@ class CameraSelect:
         if not hasattr(self.cal, "save"):
             self.message = "this calibrator cannot save"
             return self.message
-        path = Path(self.cal_dir) / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+        dp = getattr(self.cal, "default_path", None)
+        path = dp(self.cal_dir) if dp else Path(self.cal_dir) / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.cal.save(str(path))
-        self.message = f"saved {path}"
+        try:
+            written = self.cal.save(str(path))
+        except (ValueError, OSError) as e:
+            self.message = f"cannot save: {e}"
+            return self.message
+        self.message = f"saved {written or path}"
         self.refresh_saved()
         return self.message
 
@@ -241,9 +315,14 @@ class CameraSelect:
         if not item["match"]:
             self.message = "does not fit the detected cameras"
             return self.message
-        self.cal.load(item["path"])
+        try:
+            self.cal.load(item["path"])
+        except (ValueError, OSError, KeyError) as e:
+            self.message = f"cannot load: {e}"
+            return self.message
+        want = getattr(self.cal, "on", None)
         for k, d in enumerate(self.devices):
-            if d.tag in item["cameras"] or d.name in item["cameras"]:
+            if (d.tag in want) if want is not None else (d.tag in item["cameras"] or d.name in item["cameras"]):
                 if d.tag not in self.on:
                     self.toggle(k)
         self.message = f"loaded {item['path']}"
