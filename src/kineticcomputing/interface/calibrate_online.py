@@ -154,11 +154,13 @@ class OnlineCalibrator:
         The distance fixes the metric scale (unless known bone lengths do) and `ground_truth_check` reports the estimate's error."""
         d = None if direction is None else np.asarray(direction, float) / np.linalg.norm(direction)
         self.known[cam] = {"distance": float(distance), "direction": d, "pose": None}
+        self._apply_known()  # rescale existing poses now, not at the next solve
 
     def set_known_pose(self, cam: int, pose: CameraPose) -> None:
         """A fully known pose (reference frame, x_cam = R X + t, metres). It replaces the estimate in `state()`; the estimate is kept
         for `ground_truth_check`."""
         self.known[cam] = {"distance": float(np.linalg.norm(pose.t)), "direction": pose.centre / np.linalg.norm(pose.centre), "pose": pose}
+        self._apply_known()
 
     def set_bones(self, edges, known=None) -> None:
         """Bones (pairs of node ids) of constant length shared by every frame in the bundle adjustment. known: {(a, b): metres}
@@ -175,7 +177,7 @@ class OnlineCalibrator:
             self._unit *= s
         self._scale_cam = scale_cam
         for i, k in self.known.items():
-            if i in self._pose:
+            if i in self._pose and self._pose[i] is not k["pose"]:  # keep the estimate apart from an already applied entry
                 self._est[i] = self._pose[i]
                 if k["pose"] is not None:
                     self._pose[i] = k["pose"]

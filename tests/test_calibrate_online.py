@@ -247,3 +247,14 @@ def test_known_entries_persist_and_reasons_are_not_duplicated(tmp_path):
     back = OnlineCalibrator.load(path)
     assert back.known[1]["distance"] == 0.3 and np.allclose(back.known[1]["direction"], TRUE[1].centre / np.linalg.norm(TRUE[1].centre))
     assert back.bones == EDGES and back.bone_known == {(0, 1): 0.05}
+
+
+def test_entering_a_baseline_rescales_existing_poses_immediately():
+    oc = _fitted(np.random.default_rng(0), n=60)
+    before = oc.state()[1]["pose"]
+    oc.set_known_baseline(1, 0.5)
+    after = oc.state()[1]["pose"]
+    assert abs(np.linalg.norm(after.t) - 0.5) < 1e-9 and np.allclose(after.R, before.R)
+    oc.set_known_pose(1, TRUE[1])
+    gt = oc.ground_truth_check()[1]
+    assert np.allclose(oc.state()[1]["pose"].t, TRUE[1].t) and gt["rotation_err_deg"] < 4
