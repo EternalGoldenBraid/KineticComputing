@@ -1,0 +1,226 @@
+"""Per-node 3D kinematics tracking (up to jerk) and kinematics-to-voice mapping for sonification.
+
+Pure numpy + standard library; decoupled from audio, camera, and UI.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from kineticcomputing.interface.graph import MP_POSE33
+
+MAJOR_JOINT_INDICES: tuple[int, ...] = MP_POSE33.idx(
+    "nose",
+    "left_shoulder",
+    "right_shoulder",
+    "left_elbow",
+    "right_elbow",
+    "left_wrist",
+    "right_wrist",
+    "left_hip",
+    "right_hip",
+    "left_knee",
+    "right_knee",
+    "left_ankle",
+    "right_ankle",
+)
+
+UPPER_JOINT_INDICES: tuple[int, ...] = MP_POSE33.idx(
+    "nose",
+    "left_shoulder",
+    "right_shoulder",
+    "left_elbow",
+    "right_elbow",
+    "left_wrist",
+    "right_wrist",
+)
+
+ALL_NODE_INDICES: tuple[int, ...] = tuple(range(MP_POSE33.n))
+
+VOICE_PRESETS: dict[str, tuple[int, ...]] = {
+    "major13": MAJOR_JOINT_INDICES,
+    "upper7": UPPER_JOINT_INDICES,
+    "all33": ALL_NODE_INDICES,
+}
+
+
+def _smoothing_alpha(cutoff: float | np.ndarray, dt: float) -> float | np.ndarray:
+    tau = 1.0 / (2.0 * np.pi * np.maximum(cutoff, 1e-6))
+    return 1.0 / (1.0 + tau / dt)
+
+
+@dataclass
+class KinematicState:
+    t: float
+    x: np.ndarray
+    v: np.ndarray
+    a: np.ndarray
+    j: np.ndarray
+    speed: np.ndarray
+    accel: np.ndarray
+    jerk: np.ndarray
+    ok: np.ndarray
+
+
+class KinematicTracker:
+    """Per-node adaptive low-pass position filter and smoothed velocity/acceleration/jerk estimator."""
+
+    def __init__(
+        self,
+        n_nodes: int,
+        min_cutoff: float = 1.5,
+        beta: float = 2.0,
+        d_cutoff: float = 2.5,
+        max_dt: float = 0.25,
+    ) -> None:
+        if n_nodes < 1:
+            raise ValueError(f"n_nodes must be >= 1, got {n_nodes}")
+        self.n_nodes = int(n_nodes)
+        self.min_cutoff = float(min_cutoff)
+        self.beta = float(beta)
+        self.d_cutoff = float(d_cutoff)
+        self.max_dt = float(max_dt)
+        self.reset()
+
+    def reset(self) -> None:
+        self._t: float | None = None
+        self._seen = np.zeros(self.n_nodes, dtype=bool)
+        self._x = np.zeros((self.n_nodes, 3), dtype=np.float64)
+        self._v = np.zeros((self.n_nodes, 3), dtype=np.float64)
+        self._a = np.zeros((self.n_nodes, 3), dtype=np.float64)
+        self._j = np.zeros((self.n_nodes, 3), dtype=np.float64)
+
+    def update(self, t: float, X: np.ndarray, ok: np.ndarray) -> KinematicState:
+        t = float(t)
+        X_arr = np.asarray(X, dtype=np.float64)
+        ok_arr = np.asarray(ok, dtype=bool)
+        if X_arr.shape != (self.n_nodes, 3):
+            raise ValueError(f"X must have shape ({self.n_nodes}, 3), got {X_arr.shape}")
+        if ok_arr.shape != (self.n_nodes,):
+            raise ValueError(f"ok must have shape ({self.n_nodes},), got {ok_arr.shape}")
+
+        # Mask out unseen rows before arithmetic so NaNs in occluded nodes cannot propagate.
+        X_safe = np.where(ok_arr[:, None], X_arr, 0.0)
+
+        dt = None if self._t is None else (t - self._t)
+        if dt is None or dt <= 0.0 or dt > self.max_dt:
+            self._x = X_safe.copy()
+            self._v.fill(0.0)
+            self._a.fill(0.0)
+            self._j.fill(0.0)
+            self._seen = ok_arr.copy()
+            self._t = t
+            return self._snapshot(t, ok_arr)
+
+        cont = ok_arr & self._seen
+        reseed = ok_arr & ~self._seen
+
+        alpha_d = float(_smoothing_alpha(self.d_cutoff, dt))
+
+        # One-Euro adaptive position smoothing for continuously tracked nodes.
+        dx = (X_safe - self._x) / dt
+        dx_hat = self._v + alpha_d * (dx - self._v)
+        cutoff = self.min_cutoff + self.beta * np.linalg.norm(dx_hat, axis=-1)
+        alpha_x = _smoothing_alpha(cutoff, dt)
+        x_cont = self._x + alpha_x[:, None] * (X_safe - self._x)
+
+        v_raw = (x_cont - self._x) / dt
+        v_cont = self._v + alpha_d * (v_raw - self._v)
+        a_raw = (v_cont - self._v) / dt
+        a_cont = self._a + alpha_d * (a_raw - self._a)
+        j_raw = (a_cont - self._a) / dt
+        j_cont = self._j + alpha_d * (j_raw - self._j)
+
+        x_next = np.where(cont[:, None], x_cont, np.where(reseed[:, None], X_safe, 0.0))
+        v_next = np.where(cont[:, None], v_cont, 0.0)
+        a_next = np.where(cont[:, None], a_cont, 0.0)
+        j_next = np.where(cont[:, None], j_cont, 0.0)
+
+        self._x = x_next
+        self._v = v_next
+        self._a = a_next
+        self._j = j_next
+        self._seen = ok_arr.copy()
+        self._t = t
+        return self._snapshot(t, ok_arr)
+
+    def _snapshot(self, t: float, ok: np.ndarray) -> KinematicState:
+        x = self._x.copy()
+        v = self._v.copy()
+        a = self._a.copy()
+        j = self._j.copy()
+        return KinematicState(
+            t=t,
+            x=x,
+            v=v,
+            a=a,
+            j=j,
+            speed=np.linalg.norm(v, axis=-1),
+            accel=np.linalg.norm(a, axis=-1),
+            jerk=np.linalg.norm(j, axis=-1),
+            ok=ok.copy(),
+        )
+
+
+@dataclass
+class PitchConfig:
+    f_min: float = 110.0
+    f_max: float = 880.0
+    accel_ref: float = 4.0
+    still_threshold: float = 0.08
+    mode: str = "continuous"  # one of "continuous", "edo", "harmonic"
+    edo_steps: int = 12  # K in 2^(1/K) equal division of the octave
+    quant_strength: float = 0.0  # 0.0 = continuous, 1.0 = full snap to grid
+
+
+def quantize_frequency(freqs: np.ndarray, cfg: PitchConfig) -> np.ndarray:
+    """Optionally snap frequencies to an EDO or harmonic grid, soft-blended in log-frequency space."""
+    f = np.asarray(freqs, dtype=np.float64)
+    if cfg.mode == "continuous" or cfg.quant_strength <= 0.0:
+        return f.copy()
+
+    strength = float(np.clip(cfg.quant_strength, 0.0, 1.0))
+    f_min = max(float(cfg.f_min), 1e-6)
+    f_safe = np.maximum(f, 1e-6)
+
+    if cfg.mode == "edo":
+        k = max(1, int(cfg.edo_steps))
+        octaves = np.log2(f_safe / f_min)
+        snapped = np.round(octaves * k) / k
+        blended = (1.0 - strength) * octaves + strength * snapped
+        return f_min * np.power(2.0, blended)
+
+    if cfg.mode == "harmonic":
+        harmonic_n = np.maximum(1.0, np.round(f_safe / f_min))
+        target = harmonic_n * f_min
+        log_blended = (1.0 - strength) * np.log(f_safe) + strength * np.log(target)
+        return np.exp(log_blended)
+
+    raise ValueError(f"Unknown pitch mode: {cfg.mode!r}")
+
+
+def map_kinematics_to_voices(
+    state: KinematicState,
+    cfg: PitchConfig,
+    active_nodes: Sequence[int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Map per-node kinematic state to voice frequencies (Hz) and gains in [0, 1]."""
+    n = state.accel.shape[0]
+    active = np.asarray(state.ok, dtype=bool) & (state.accel > cfg.still_threshold)
+    if active_nodes is not None:
+        node_mask = np.zeros(n, dtype=bool)
+        if len(active_nodes) > 0:
+            node_mask[list(active_nodes)] = True
+        active = active & node_mask
+
+    u = np.maximum(0.0, state.accel - cfg.still_threshold) / max(float(cfg.accel_ref), 1e-6)
+    gains = np.where(active, np.tanh(u), 0.0).astype(np.float64)
+
+    f_min = max(float(cfg.f_min), 1e-6)
+    f_max = max(float(cfg.f_max), 1e-6)
+    raw_freqs = f_min * np.power(f_max / f_min, np.clip(np.tanh(0.7 * u), 0.0, 1.0))
+    freqs_hz = quantize_frequency(raw_freqs, cfg).astype(np.float64)
+    return freqs_hz, gains

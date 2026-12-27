@@ -1,0 +1,196 @@
+"""Unit tests for kineticcomputing.sonify.kinematics."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from kineticcomputing.interface.graph import MP_POSE33
+from kineticcomputing.sonify.kinematics import (
+    ALL_NODE_INDICES,
+    MAJOR_JOINT_INDICES,
+    UPPER_JOINT_INDICES,
+    VOICE_PRESETS,
+    KinematicTracker,
+    PitchConfig,
+    map_kinematics_to_voices,
+    quantize_frequency,
+)
+
+
+def test_voice_presets_derived_from_mp_pose33() -> None:
+    assert len(MAJOR_JOINT_INDICES) == 13
+    assert len(UPPER_JOINT_INDICES) == 7
+    assert ALL_NODE_INDICES == tuple(range(MP_POSE33.n))
+    assert VOICE_PRESETS == {
+        "major13": MAJOR_JOINT_INDICES,
+        "upper7": UPPER_JOINT_INDICES,
+        "all33": ALL_NODE_INDICES,
+    }
+    assert set(UPPER_JOINT_INDICES) < set(MAJOR_JOINT_INDICES) < set(ALL_NODE_INDICES)
+
+
+def test_constant_pose_gives_zero_derivatives_and_silence() -> None:
+    tracker = KinematicTracker(n_nodes=4)
+    pose = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, -2.0, 0.5],
+            [-0.3, 0.7, 1.2],
+            [0.2, 0.2, 0.2],
+        ],
+        dtype=np.float64,
+    )
+    ok = np.ones(4, dtype=bool)
+    cfg = PitchConfig()
+
+    for step in range(25):
+        state = tracker.update(step * (1.0 / 30.0), pose, ok)
+        assert np.all(state.speed == 0.0)
+        assert np.all(state.accel == 0.0)
+        assert np.all(state.jerk == 0.0)
+        _, gains = map_kinematics_to_voices(state, cfg)
+        assert np.all(gains == 0.0)
+
+
+def test_smoothly_accelerating_trajectory_produces_higher_pitch_and_gain() -> None:
+    tracker = KinematicTracker(n_nodes=2, min_cutoff=2.0, beta=1.5, d_cutoff=4.0)
+    ok = np.array([True, True])
+    cfg = PitchConfig(f_min=110.0, f_max=880.0, accel_ref=4.0, still_threshold=0.05)
+
+    dt = 1.0 / 60.0
+    state = None
+    # Node 0 accelerates gently (cubic jerk=1.0), node 1 accelerates strongly (cubic jerk=6.0).
+    for step in range(60):
+        t = step * dt
+        X = np.array(
+            [
+                [(1.0 / 6.0) * 1.0 * (t**3), 0.0, 0.0],
+                [(1.0 / 6.0) * 6.0 * (t**3), 0.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        state = tracker.update(t, X, ok)
+
+    assert state is not None
+    assert state.accel[0] > 0.0 and state.accel[1] > state.accel[0]
+    assert state.jerk[0] > 0.0 and state.jerk[1] > state.jerk[0]
+
+    freqs, gains = map_kinematics_to_voices(state, cfg)
+    assert gains[1] > gains[0] > 0.0
+    assert cfg.f_min < freqs[0] < freqs[1] <= cfg.f_max
+
+
+def test_occlusion_and_reappearance_produces_no_derivative_spike() -> None:
+    tracker = KinematicTracker(n_nodes=2)
+    dt = 1.0 / 30.0
+
+    # Establish smooth motion on both nodes.
+    for step in range(10):
+        t = step * dt
+        X = np.array([[0.1 * t, 0.0, 0.0], [0.0, 0.1 * t, 0.0]])
+        tracker.update(t, X, np.array([True, True]))
+
+    # Occlude node 0 (even with NaN coordinates).
+    t_occ = 10 * dt
+    X_occ = np.array([[np.nan, np.nan, np.nan], [0.0, 0.1 * t_occ, 0.0]])
+    s_occ = tracker.update(t_occ, X_occ, np.array([False, True]))
+    assert s_occ.speed[0] == 0.0
+    assert s_occ.accel[0] == 0.0
+    assert s_occ.jerk[0] == 0.0
+    assert np.all(np.isfinite(s_occ.x))
+
+    # Reappear node 0 at a far-away position -> must re-seed cleanly with zero derivatives.
+    t_re = 11 * dt
+    X_re = np.array([[50.0, -30.0, 20.0], [0.0, 0.1 * t_re, 0.0]])
+    s_re = tracker.update(t_re, X_re, np.array([True, True]))
+    np.testing.assert_allclose(s_re.x[0], [50.0, -30.0, 20.0])
+    assert s_re.speed[0] == 0.0
+    assert s_re.accel[0] == 0.0
+    assert s_re.jerk[0] == 0.0
+
+    # Still at new position on next frame -> remains zero (no delayed spike).
+    t_next = 12 * dt
+    X_next = np.array([[50.0, -30.0, 20.0], [0.0, 0.1 * t_next, 0.0]])
+    s_next = tracker.update(t_next, X_next, np.array([True, True]))
+    assert s_next.speed[0] == 0.0
+    assert s_next.accel[0] == 0.0
+    assert s_next.jerk[0] == 0.0
+
+
+def test_nonpositive_or_large_dt_treats_as_fresh_seed() -> None:
+    tracker = KinematicTracker(n_nodes=1, max_dt=0.25)
+    ok = np.array([True])
+    tracker.update(1.0, np.array([[0.0, 0.0, 0.0]]), ok)
+    tracker.update(1.05, np.array([[1.0, 0.0, 0.0]]), ok)
+
+    # Non-positive dt
+    s_same = tracker.update(1.05, np.array([[10.0, 0.0, 0.0]]), ok)
+    assert s_same.speed[0] == 0.0 and s_same.accel[0] == 0.0 and s_same.jerk[0] == 0.0
+
+    # Large gap > max_dt
+    s_gap = tracker.update(2.0, np.array([[100.0, 0.0, 0.0]]), ok)
+    assert s_gap.speed[0] == 0.0 and s_gap.accel[0] == 0.0 and s_gap.jerk[0] == 0.0
+
+
+def test_quantize_frequency_edo_harmonic_and_continuous() -> None:
+    raw = np.linspace(110.0, 880.0, 40)
+
+    # quant_strength = 0.0 -> continuous (unchanged), regardless of mode.
+    for mode in ("continuous", "edo", "harmonic"):
+        cfg = PitchConfig(f_min=110.0, mode=mode, edo_steps=12, quant_strength=0.0)
+        np.testing.assert_allclose(quantize_frequency(raw, cfg), raw)
+
+    # 12-EDO full snap: every quantized pitch is f_min * 2^(n/12).
+    cfg12 = PitchConfig(f_min=110.0, mode="edo", edo_steps=12, quant_strength=1.0)
+    q12 = quantize_frequency(raw, cfg12)
+    steps12 = 12.0 * np.log2(q12 / 110.0)
+    np.testing.assert_allclose(steps12, np.round(steps12), atol=1e-12)
+    # Adjacent distinct pitches differ by exact powers of 2^(1/12).
+    unique12 = np.unique(np.round(q12, 9))
+    ratios = unique12[1:] / unique12[:-1]
+    semitones = np.log2(ratios) * 12.0
+    np.testing.assert_allclose(semitones, np.round(semitones), atol=1e-9)
+
+    # Alternative EDO (K=7 and K=19).
+    for k in (7, 19):
+        cfg_k = PitchConfig(f_min=110.0, mode="edo", edo_steps=k, quant_strength=1.0)
+        qk = quantize_frequency(raw, cfg_k)
+        steps_k = k * np.log2(qk / 110.0)
+        np.testing.assert_allclose(steps_k, np.round(steps_k), atol=1e-12)
+
+    # Soft blend in log-frequency space (strength=0.5 -> geometric mean of raw and snapped).
+    cfg_half = PitchConfig(f_min=110.0, mode="edo", edo_steps=12, quant_strength=0.5)
+    q_half = quantize_frequency(raw, cfg_half)
+    np.testing.assert_allclose(q_half, np.sqrt(raw * q12), rtol=1e-12)
+
+    # Harmonic mode full snap: integer multiples k * f_min with k >= 1.
+    cfg_harm = PitchConfig(f_min=110.0, mode="harmonic", quant_strength=1.0)
+    qh = quantize_frequency(np.array([50.0, 110.0, 215.0, 340.0, 560.0]), cfg_harm)
+    np.testing.assert_allclose(qh, np.array([110.0, 110.0, 220.0, 330.0, 550.0]), rtol=1e-12)
+
+    # Unknown mode raises ValueError.
+    with pytest.raises(ValueError, match="Unknown pitch mode"):
+        quantize_frequency(raw, PitchConfig(mode="bogus", quant_strength=1.0))
+
+
+def test_active_nodes_masking_zeroes_inactive_voices() -> None:
+    tracker = KinematicTracker(n_nodes=5)
+    ok = np.ones(5, dtype=bool)
+    dt = 1.0 / 60.0
+    state = None
+    for step in range(30):
+        t = step * dt
+        X = np.tile(np.array([[2.0 * (t**2), 0.0, 0.0]]), (5, 1))
+        state = tracker.update(t, X, ok)
+
+    assert state is not None
+    cfg = PitchConfig(still_threshold=0.05)
+    _, gains_all = map_kinematics_to_voices(state, cfg, active_nodes=None)
+    assert np.all(gains_all > 0.0)
+
+    active = (1, 3)
+    _, gains_masked = map_kinematics_to_voices(state, cfg, active_nodes=active)
+    assert gains_masked[1] > 0.0 and gains_masked[3] > 0.0
+    assert gains_masked[0] == 0.0 and gains_masked[2] == 0.0 and gains_masked[4] == 0.0
+    np.testing.assert_allclose(gains_masked[[1, 3]], gains_all[[1, 3]])

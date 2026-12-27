@@ -18,6 +18,7 @@ kinetic = "kineticcomputing.interface.app:main"
 kinetic-sandbox = "kineticcomputing.interface.app:main"  # old name
 kinetic-calib = "kineticcomputing.interface.calibview:main"
 kinetic-tui = "kineticcomputing.interface.tui:main"
+kinetic-sonify = "kineticcomputing.sonify.app:main"
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
