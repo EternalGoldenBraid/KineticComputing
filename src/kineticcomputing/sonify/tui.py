@@ -40,6 +40,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
 from kineticcomputing.sonify.app import (
+    AUDIO_SPACES,
     DJ_SCENES,
     AudioEngine,
     SonifyController,
@@ -148,7 +149,17 @@ def build_sonify_controls() -> tuple[Control, ...]:
             lambda c: c.scene,
             lambda c, v: c.apply_scene(str(v)),
             choices=DJ_SCENES,
-            description="One-step performance preset (hotkeys: F1..F6).",
+            description="One-step performance preset (hotkeys: F1..F7).",
+        ),
+        Control(
+            "audio space",
+            "deck",
+            0,
+            0,
+            lambda c: c.audio_space,
+            lambda c, v: c.set_audio_space(str(v)),
+            choices=AUDIO_SPACES,
+            description="Audio synthesis space: physical-synth or learned-voice (BEAT causal Vocos).",
         ),
         Control(
             "master vol",
@@ -549,6 +560,7 @@ class SonifyTUI(App):
         Binding("f4", "scene('hand-harp')", "Hand Harp", show=False),
         Binding("f5", "scene('raw-physics')", "Raw", show=False),
         Binding("f6", "scene('temple-cave')", "Temple Cave", show=False),
+        Binding("f7", "scene('learned-voice')", "Learned Voice", show=False),
         Binding("1", "select_tab(0)", show=False),
         Binding("2", "select_tab(1)", show=False),
         Binding("3", "select_tab(2)", show=False),
@@ -808,7 +820,7 @@ class SonifyTUI(App):
             )
         if not self.no_audio:
             self.audio_engine = AudioEngine(
-                self.ctrl.bank,
+                self.ctrl.active_bank,
                 blocksize=2048,
                 devices=self.selected_audio_devices,
                 latency="high",
@@ -824,6 +836,7 @@ class SonifyTUI(App):
         self.launcher.stop_all()
         if self.audio_engine is not None:
             self.audio_engine.stop()
+        self.ctrl.close()
         if hasattr(self.source, "close"):
             try:
                 self.source.close()
@@ -873,8 +886,8 @@ class SonifyTUI(App):
         if getattr(self.source, "max_people", 1) != self.ctrl.max_people:
             if hasattr(self.source, "set_max_people"):
                 self.source.set_max_people(self.ctrl.max_people)
-        if self.audio_engine is not None and self.audio_engine.bank is not self.ctrl.bank:
-            self.audio_engine.bank = self.ctrl.bank
+        if self.audio_engine is not None and self.audio_engine.bank is not self.ctrl.active_bank:
+            self.audio_engine.bank = self.ctrl.active_bank
 
     def _tick(self) -> None:
         self._sync_source_graph()
@@ -891,19 +904,25 @@ class SonifyTUI(App):
         self._last_gains = gains
 
         # Update scrolling log-frequency spectrogram column
-        col = np.zeros(self._spec_bins, dtype=np.float32)
-        f_lo, f_hi = 30.0, 4000.0
-        log_lo, log_hi = math.log2(f_lo), math.log2(f_hi)
-        for f, g in zip(freqs, gains):
-            if g <= 0.01 or f <= 1.0:
-                continue
-            pos = (math.log2(max(float(f), f_lo)) - log_lo) / (log_hi - log_lo)
-            idx = int(round((1.0 - np.clip(pos, 0.0, 1.0)) * (self._spec_bins - 1)))
-            col[idx] = max(col[idx], float(g))
-            if idx > 0:
-                col[idx - 1] = max(col[idx - 1], 0.45 * float(g))
-            if idx + 1 < self._spec_bins:
-                col[idx + 1] = max(col[idx + 1], 0.45 * float(g))
+        if self.ctrl.audio_space == "learned-voice":
+            spec_col = self.ctrl.active_bank.compute_spectrum(
+                n_fft=2048, f_min=30.0, f_max=4000.0, n_bins=self._spec_bins
+            )
+            col = spec_col[::-1].astype(np.float32)
+        else:
+            col = np.zeros(self._spec_bins, dtype=np.float32)
+            f_lo, f_hi = 30.0, 4000.0
+            log_lo, log_hi = math.log2(f_lo), math.log2(f_hi)
+            for f, g in zip(freqs, gains):
+                if g <= 0.01 or f <= 1.0:
+                    continue
+                pos = (math.log2(max(float(f), f_lo)) - log_lo) / (log_hi - log_lo)
+                idx = int(round((1.0 - np.clip(pos, 0.0, 1.0)) * (self._spec_bins - 1)))
+                col[idx] = max(col[idx], float(g))
+                if idx > 0:
+                    col[idx - 1] = max(col[idx - 1], 0.45 * float(g))
+                if idx + 1 < self._spec_bins:
+                    col[idx + 1] = max(col[idx + 1], 0.45 * float(g))
         self._spec = np.roll(self._spec, -1, axis=1)
         self._spec[:, -1] = col
         self._tick_count += 1
@@ -928,7 +947,18 @@ class SonifyTUI(App):
         else:
             out.append(f" VOL {int(round(self.ctrl.master_gain * 100))}% ", style="bold #0d1214 on #82c49b")
         out.append("  ")
-        out.append(f"{self.ctrl.bank.timbre} · {self.ctrl.tuning}", style="bold #d8e2dc")
+        if self.ctrl.audio_space == "learned-voice":
+            lb = self.ctrl._learned_bank
+            st = getattr(lb, "status", "init")
+            if st == "ready":
+                ms = getattr(lb, "last_compute_ms", 0.0)
+                out.append(f"VOCOS {ms:.0f}ms", style="bold #82c49b")
+            elif st == "error":
+                out.append("VOCOS ERR", style="bold white on #b83b3b")
+            else:
+                out.append("VOCOS loading…", style="bold #e8a849")
+        else:
+            out.append(f"{self.ctrl.bank.timbre} · {self.ctrl.tuning}", style="bold #d8e2dc")
         out.append("   ")
         if self.ctrl.diffuser.paused:
             out.append(" FROZEN ", style="bold black on #e8a849")
@@ -941,6 +971,26 @@ class SonifyTUI(App):
         return out
 
     def _render_voices(self) -> Text:
+        out = Text()
+        if self.ctrl.audio_space == "learned-voice":
+            lb = self.ctrl._learned_bank
+            st = getattr(lb, "status", "init")
+            out.append("audio space: ", style="dim")
+            out.append("learned-voice (BEAT causal Vocos 24k)\n", style="bold #7cc4d9")
+            out.append("status:      ", style="dim")
+            if st == "ready":
+                ms = getattr(lb, "last_compute_ms", 0.0)
+                out.append(f"streaming ({ms:.1f} ms / 42.7 ms chunk)\n", style="bold #82c49b")
+            elif st == "error":
+                out.append(f"{getattr(lb, 'error', 'unavailable')}\n", style="bold #e06c75")
+            else:
+                out.append("loading body_causal_vocos.pt + Vocos…\n", style="#e8a849")
+            out.append("reverb:      ", style="dim")
+            out.append(
+                f"{self.ctrl.bank.reverb_space} · mix {self.ctrl.bank.reverb_mix:.0%} · decay {self.ctrl.bank.reverb_decay:.0%}\n",
+                style="#d8e2dc",
+            )
+            return out
         skel = self.ctrl.skeleton
         pairs = [
             (float(self._last_freqs[i]), float(self._last_gains[i]), skel.names[i])
@@ -948,7 +998,6 @@ class SonifyTUI(App):
             if self._last_gains[i] > 0.02
         ]
         pairs.sort(key=lambda item: item[0], reverse=True)
-        out = Text()
         if not pairs:
             out.append("silent (move or wait for lift)\n", style="dim")
             return out

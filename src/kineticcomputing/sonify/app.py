@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -36,6 +36,11 @@ from kineticcomputing.sonify.kinematics import (
     replicate_skeleton,
 )
 
+AUDIO_SPACES: tuple[str, ...] = (
+    "physical-synth",
+    "learned-voice",
+)
+
 DJ_SCENES: tuple[str, ...] = (
     "yoga-flow",
     "stillness-cascade",
@@ -43,6 +48,7 @@ DJ_SCENES: tuple[str, ...] = (
     "hand-harp",
     "raw-physics",
     "temple-cave",
+    "learned-voice",
 )
 from kineticcomputing.sonify.synth import (
     AudioEngine,
@@ -494,12 +500,47 @@ class SonifyController:
         self.tuning: str = "continuous"
         self.root_hz: float = 110.0
         self.scene: str = "raw-physics"
+        self.audio_space: str = "physical-synth"
+        self._learned_bank: Any | None = None
         self.muted = bool(muted)
         self.paused = bool(paused)
         self._last_state: KinematicState | None = None
         self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
         self._last_gains = np.zeros(n, dtype=float)
         self._reset_coast_state(n)
+
+    @property
+    def active_bank(self):
+        """Return the currently active audio bank (`VoiceBank` or `LearnedVoiceBank`)."""
+        if self.audio_space == "learned-voice" and self._learned_bank is not None:
+            return self._learned_bank
+        return self.bank
+
+    def set_audio_space(self, space: str) -> str:
+        """Switch between `'physical-synth'` and `'learned-voice'` (BEAT causal Vocos)."""
+        if space not in AUDIO_SPACES:
+            return self.audio_space
+        if space == "learned-voice" and self._learned_bank is None:
+            from kineticcomputing.sonify.learned_voice import LearnedVoiceBank
+
+            self._learned_bank = LearnedVoiceBank(
+                sr=self.bank.sr,
+                reverb_mix=self.bank.reverb_mix,
+                reverb_decay=self.bank.reverb_decay,
+                reverb_space=self.bank.reverb_space,
+            )
+        self.audio_space = space
+        if self._learned_bank is not None:
+            self._learned_bank.reverb_space = self.bank.reverb_space
+            self._learned_bank.reverb_mix = self.bank.reverb_mix
+            self._learned_bank.reverb_decay = self.bank.reverb_decay
+            self._learned_bank.set_controls(master_gain=self.master_gain, muted=self.muted)
+        return self.audio_space
+
+    def close(self) -> None:
+        if self._learned_bank is not None:
+            self._learned_bank.close()
+            self._learned_bank = None
 
     def _reset_coast_state(self, n: int) -> None:
         self._coast_x = np.zeros((n, 3), dtype=np.float64)
@@ -527,6 +568,7 @@ class SonifyController:
         cfg = self.pitch_cfg
         return {
             "scene": self.scene,
+            "audio_space": self.audio_space,
             "graph": self.graph,
             "max_people": self.max_people,
             "voice_preset": self.voice_preset,
@@ -585,6 +627,9 @@ class SonifyController:
             self.bank.reverb_mix = float(data["reverb_mix"])  # type: ignore[arg-type]
         if "reverb_decay" in data:
             self.bank.reverb_decay = float(data["reverb_decay"])  # type: ignore[arg-type]
+        space = data.get("audio_space")
+        if isinstance(space, str) and space in AUDIO_SPACES:
+            self.set_audio_space(space)
         if "diffusivity" in data:
             self.diffuser.diffusivity = float(data["diffusivity"])  # type: ignore[arg-type]
         if "decay" in data:
@@ -706,6 +751,24 @@ class SonifyController:
                 "node_span_oct": 0.75,
                 "gravity_bias": 0.60,
             },
+            "learned-voice": {
+                "graph": "mp_pose33",
+                "audio_space": "learned-voice",
+                "timbre": "cello-modal",
+                "tuning": "continuous",
+                "root_hz": 110.0,
+                "reverb_space": "room",
+                "reverb_mix": 0.25,
+                "reverb_decay": 0.50,
+                "diffusivity": 0.35,
+                "decay": 0.45,
+                "gravity_beta": 1.2,
+                "f_min": 90.0,
+                "f_max": 880.0,
+                "height_anchor": 0.80,
+                "node_span_oct": 0.75,
+                "gravity_bias": 0.60,
+            },
         }
         cfg = presets.get(scene)
         if cfg is None:
@@ -716,6 +779,7 @@ class SonifyController:
         self.bank.reverb_space = str(cfg.get("reverb_space", "room"))
         self.bank.reverb_mix = float(cfg["reverb_mix"])
         self.bank.reverb_decay = float(cfg["reverb_decay"])
+        self.set_audio_space(str(cfg.get("audio_space", "physical-synth")))
         self.tuning = str(cfg["tuning"])
         self.root_hz = float(cfg["root_hz"])
         self.diffuser.diffusivity = float(cfg["diffusivity"])
@@ -814,6 +878,13 @@ class SonifyController:
         scaled = np.clip(gains * float(self.master_gain), 0.0, 1.5)
         out_gains = np.zeros_like(scaled) if self.muted else scaled
         self.bank.set_targets(freqs, out_gains)
+        if self.audio_space == "learned-voice" and self._learned_bank is not None:
+            self._learned_bank.reverb_space = self.bank.reverb_space
+            self._learned_bank.reverb_mix = self.bank.reverb_mix
+            self._learned_bank.reverb_decay = self.bank.reverb_decay
+            self._learned_bank.set_controls(master_gain=self.master_gain, muted=self.muted)
+            if self.graph == "mp_pose33":
+                self._learned_bank.push_pose(state.t, state.x[:33], state.ok[:33])
         self._last_state = state
         self._last_freqs = freqs.copy()
         self._last_gains = out_gains.copy()
@@ -1355,7 +1426,7 @@ class SonifyViewer:
         # Minimal display footer (full config lives in TUI; quick performance keys still active)
         fy = rect.bottom - 22
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "G graph · F1-F6 scene · Spc mute · F full · I img · Esc quit"
+        f1 = "G graph · F1-F7 scene · Spc mute · F full · I img · Esc quit"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
 
     def flip(self) -> None:
@@ -1485,7 +1556,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     engine: AudioEngine | None = None
     audio_ok = False
     if not args.no_audio and not headless:
-        engine = AudioEngine(controller.bank, device=args.audio_device)
+        engine = AudioEngine(controller.active_bank, device=args.audio_device)
         audio_ok = bool(engine.start())
         if not audio_ok and engine.error:
             print(f"[kinetic-sonify] audio unavailable: {engine.error}", file=sys.stderr)
@@ -1538,6 +1609,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pg.K_F4: "hand-harp",
             pg.K_F5: "raw-physics",
             pg.K_F6: "temple-cave",
+            pg.K_F7: "learned-voice",
         }
         clock = pg.time.Clock()
         t0 = time.perf_counter()
@@ -1554,8 +1626,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                             source.set_graph(controller.graph)
                         if p_chg and hasattr(source, "set_max_people"):
                             source.set_max_people(controller.max_people)
-                        if engine is not None and engine.bank is not controller.bank:
-                            engine.bank = controller.bank
+                        if engine is not None and engine.bank is not controller.active_bank:
+                            engine.bank = controller.active_bank
                 except (OSError, ValueError):
                     pass
             for ev in pg.event.get():
@@ -1568,13 +1640,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         controller.apply_scene(scene_keys[ev.key])
                         if hasattr(source, "set_graph"):
                             source.set_graph(controller.graph)
-                        if engine is not None and engine.bank is not controller.bank:
-                            engine.bank = controller.bank
+                        if engine is not None and engine.bank is not controller.active_bank:
+                            engine.bank = controller.active_bank
                     elif ev.key == pg.K_g:
                         nxt_graph = controller.cycle_graph()
                         source.set_graph(nxt_graph)
                         if engine is not None:
-                            engine.bank = controller.bank
+                            engine.bank = controller.active_bank
                     elif ev.key == pg.K_c:
                         cur_cam = source.camera_index if isinstance(source, LivePoseSource) else None
                         c_idx = cam_choices.index(cur_cam) if cur_cam in cam_choices else -1
@@ -1607,8 +1679,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 X, ok = source.sample(t)
                 state, freqs, gains = controller.step(t, X, ok)
             if not audio_ok:
-                controller.bank.render(int(round(controller.bank.sr / 30.0)))
-            viewer.push_spectrum(controller.bank)
+                controller.active_bank.render(int(round(controller.active_bank.sr / 30.0)))
+            viewer.push_spectrum(controller.active_bank)
             phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
             audio_status = _audio_badge(controller, engine, audio_ok)
             bg_img = source.latest_image() if isinstance(source, LivePoseSource) else None
@@ -1619,6 +1691,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         if engine is not None:
             engine.stop()
+        controller.close()
         source.close()
         viewer.close()
 

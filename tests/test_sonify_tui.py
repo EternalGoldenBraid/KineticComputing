@@ -17,9 +17,10 @@ def test_sonify_tui_mounts_navigates_tabs_and_adjusts_controls() -> None:
             await pilot.pause()
 
             assert app.tab_idx == 0
-            # Navigate down to height anchor (index 7 in deck tab) and nudge down
+            # Navigate down to height anchor in deck tab and nudge down
             h0 = app.ctrl.pitch_cfg.height_anchor
-            for _ in range(7):
+            ha_idx = [c.name for c in app._active_tab_controls()].index("height anchor")
+            for _ in range(ha_idx):
                 await pilot.press("j")
             await pilot.press("h")
             assert app.ctrl.pitch_cfg.height_anchor < h0
@@ -282,3 +283,65 @@ def test_temple_cave_scene_uses_a_longer_reverb_tail_and_syncs() -> None:
     assert b.bank.reverb_space == "cave" and b.scene == "temple-cave"
     a.apply_scene("raw-physics")
     assert a.bank.reverb_space == "room"
+
+
+def test_mp_pose33_to_beat16_coordinate_alignment_and_hip_fallback() -> None:
+    import numpy as np
+
+    from kineticcomputing.sonify.app import SyntheticPoseSource
+    from kineticcomputing.sonify.learned_voice import mp_pose33_to_beat16
+
+    src = SyntheticPoseSource(graph="mp_pose33", max_people=1)
+    X, ok = src.sample(2.0)
+    joints, valid = mp_pose33_to_beat16(X, ok)
+    assert valid is True
+    assert joints.shape == (16, 3)
+    # Hips origin = (0, 0, 0), Head above Neck above Spine, LeftArm +X, RightArm -X
+    assert np.allclose(joints[0], 0.0, atol=1e-6)
+    assert joints[7, 1] > joints[5, 1] > joints[2, 1] > 0.0
+    assert joints[13, 0] > 0.0 and joints[9, 0] < 0.0
+    # Upper-body-only framing (hips masked out) still produces a valid scaled skeleton
+    ok_upper = ok.copy()
+    ok_upper[23] = False
+    ok_upper[24] = False
+    joints_u, valid_u = mp_pose33_to_beat16(X, ok_upper)
+    assert valid_u is True
+    assert joints_u[7, 1] > 0.4
+
+
+def test_learned_voice_scene_and_audio_space_sync(monkeypatch) -> None:
+    from kineticcomputing.sonify.app import AUDIO_SPACES, DJ_SCENES, SonifyController
+    from kineticcomputing.sonify.learned_voice import LearnedVoiceBank
+    from kineticcomputing.sonify.tui import build_sonify_controls
+
+    # Avoid starting the background ML loader thread in fast unit tests
+    orig_init = LearnedVoiceBank.__init__
+
+    def _no_worker_init(self, *args, **kwargs):
+        kwargs["start_worker"] = False
+        orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(LearnedVoiceBank, "__init__", _no_worker_init)
+
+    assert "learned-voice" in AUDIO_SPACES
+    assert "learned-voice" in DJ_SCENES
+    deck_names = [c.name for c in build_sonify_controls() if c.category == "deck"]
+    assert "audio space" in deck_names
+
+    a = SonifyController(graph="mp_pose33", max_people=1)
+    b = SonifyController(graph="mp_pose33", max_people=1)
+    try:
+        a.apply_scene("learned-voice")
+        assert a.audio_space == "learned-voice"
+        assert isinstance(a.active_bank, LearnedVoiceBank)
+        b.apply_state(a.export_state())
+        assert b.audio_space == "learned-voice"
+        assert b.scene == "learned-voice"
+        assert isinstance(b.active_bank, LearnedVoiceBank)
+        a.apply_scene("raw-physics")
+        assert a.audio_space == "physical-synth"
+        assert a.active_bank is a.bank
+    finally:
+        a.close()
+        b.close()
+

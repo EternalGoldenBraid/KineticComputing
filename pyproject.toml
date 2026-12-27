@@ -45,9 +45,15 @@ tui = [
 audio = [
     "sounddevice>=0.5.6",
 ]
+voice = [
+    "torch>=2.4,<2.10",
+    "torchaudio>=2.4,<2.10",
+    "vocos>=0.1.0",
+]
 
 [tool.uv.sources]
-torch = { index = "pytorch-cpu", group = "diff" }
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
