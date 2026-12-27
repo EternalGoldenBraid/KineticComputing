@@ -17,6 +17,6 @@ Status vocabulary: **open**, **supported**, **refuted**, each linking to the exp
 | H1 | For fixed known (A, Q, H, R), iterative PC with enough iterations matches the smoother's means but not its covariances. | open | later |
 
 Long-horizon direction, not a research question yet: [personalized kinematic language](/research/long-term-vision).
-Exploratory, separate from the milestones: [speech eurythmy](/research/eurythmy-exploration).
+Exploratory, separate from the milestones: [speech eurythmy](/research/eurythmy-exploration), [yoga asana vocabulary & sound](/research/asana-sound-vocabulary).
 
 Current primary direction: [WP7 Kinetic interface](/research/kinetic-interface), baseline whole-body flux control ([decision 0004](/decisions/0004-flux-baseline)). Hand-pose and IMU findings, and past experiments, live under their [work packages](/work-packages).
