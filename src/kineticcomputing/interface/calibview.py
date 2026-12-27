@@ -298,7 +298,7 @@ class CameraSelect:
         self.cal_dir, self.saved, self.pick = cal_dir, [], 0
         self.proof, self.proof_on, self.entering = ProofPanel(), False, None  # T shows the proof panel, U cycles the view, B enters a baseline
         self.delays, self.syncrun, self.gap = Delays(), None, (float('nan'), 0)  # Z: clap sync; delays are applied by the LiveFeed that pairs the frames
-        self.feed_on, self.mirror = True, False  # V shows or hides the camera thumbnails, M mirrors them (and their landmarks)
+        self.feed_on, self.mirror, self.two_hands = True, False, False  # V: thumbnails, M: mirror, two_hands: >1 hand seen, calibration frame skipped
         self.refresh_saved()
 
     def set_baseline(self, text: str) -> str:
@@ -682,6 +682,9 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
     if drift:
         surf.blit(font.render("moved? " + drift, True, T.CLAY), (x0, y))
         y += 22
+    if sel.two_hands:
+        surf.blit(font.render("2 hands, frame skipped", True, T.CLAY), (x0, y))
+        y += 22
     if sel.proof_on and pane is not None:
         sel.proof.draw(pg, surf, pg.Rect(x0 - 6, y, w - x0 + 2, h - 58 - y), font, pane.poses, pane.ref)
         saved = []
@@ -780,8 +783,10 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
             pump(time.perf_counter())
         if sel.syncrun is not None:
             sel.sync_tick(feed)
-        if feed is not None and feed.pairer is not None:
-            sel.gap = pair_gap(feed.pairer.skew)
+        if feed is not None:
+            sel.two_hands = bool(getattr(feed, "two_hands", False))
+            if feed.pairer is not None:
+                sel.gap = pair_gap(feed.pairer.skew)
         tg = sel.step(dt)
         draw(pg, surf, sel, font, tg, thumbs, pane)
         pg.display.flip()
@@ -801,7 +806,7 @@ class LiveFeed:
         self.delays = Delays()
         self.to_ref = to_ref or (lambda tag, t: self.delays.to_ref(tag, t))
         self.syncrun = None  # a SyncRun while Z is active: it is given every hand the workers produce
-        self.pairer, self.last = None, {}  # last: tag -> (pts, ok) of the newest hand, for the thumbnail overlay
+        self.pairer, self.last, self.two_hands = None, {}, set()  # last: tag -> (pts, ok); two_hands: tags currently seeing >1 hand
 
     def thumbs(self) -> dict:
         """{tag: (frame RGB or None, landmarks or None, ok or None)} for the screen: the frame is in memory only and is only drawn."""
@@ -829,6 +834,7 @@ class LiveFeed:
                 return f"cannot open ({e})"
         else:
             self.workers.pop(dev.tag).close() if dev.tag in self.workers else None
+            self.two_hands.discard(dev.tag)
         return ""
 
     def pump(self, t: float) -> None:
@@ -843,9 +849,15 @@ class LiveFeed:
             if seq == self.seq.get(tag):
                 continue
             self.seq[tag] = seq
-            h = next((x for x in hands if x.lm is not None and x.img is not None), None)
             if self.syncrun is not None:
                 self.syncrun.feed_hands(tag, tt, [x.img for x in hands if x.img is not None])
+            valid = [x for x in hands if x.lm is not None and x.img is not None]
+            if len(valid) > 1:
+                self.two_hands.add(tag)
+                h = None
+            else:
+                self.two_hands.discard(tag)
+                h = valid[0] if valid else None
             self.last[tag] = (None, None) if h is None else (np.asarray(h.img, float), np.ones(len(h.img), bool))
             pr.push(tag, tt, None if h is None else Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)))
         for tr, got in pr.pairs(float(self.to_ref(pr.ref, time.perf_counter() - self.t0)) if self.to_ref else time.perf_counter() - self.t0):

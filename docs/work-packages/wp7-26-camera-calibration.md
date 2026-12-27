@@ -68,6 +68,20 @@ Run the first real two-camera test pose-graph only. If the reprojection plot and
 - **Synthetic test:** Project rigid room corners + a nearly planar moving hand into 2–3 cameras with perturbed initial `K` (e.g. 50° guess for a 60° camera); assert that adding static background factors reduces pose error and `focal_sd_px` relative to pose-graph-only.
 - **Risks & deferrals:** Fails on blank walls or >45° viewpoint gaps; adds a one-shot matching step per pair. Deferred: 3D Gaussian splatting (heavy, lighting drift), wall QR/ArUco markers, and camera colour-profile calibration.
 
+## WP7.26c: Calibrated two-hand association (proposal — after single-hand baseline)
+
+During calibration (`C` screen), a cheap single-hand guard skips any frame where a camera sees more than one hand (`"2 hands, frame skipped"`), while still passing all hands to clap sync (`Z`). Uncalibrated descriptor matching is skipped because the guard covers calibration.
+
+Once cameras are calibrated, live 3D fusion needs to associate up to two hands across cameras rather than picking `pointer_hand` independently per camera:
+
+- **Two-way assignment (`2×2`):** For two cameras seeing up to two hands, evaluate the two pairings (`(A0↔B0, A1↔B1)` vs `(A0↔B1, A1↔B0)`) using a cheap combined score:
+  1. Mean epipolar / triangulated reprojection error across the 21-node graph.
+  2. 1-hop `HAND21` bone-length consistency of the triangulated 3D hands.
+  3. 3D distance to each hand's previous track.
+  4. MediaPipe `handedness` (`Left`/`Right`) as a soft tie-breaker only (since back-of-hand views flip it).
+- **Two `Fuser3D` tracks:** Maintain one 21-node `Fuser3D` per hand slot in `MultiCamHandInput` instead of a single shared filter.
+- **Synthetic test:** Two moving hands in two calibrated cameras with swapped detection order and flipped handedness in one camera; assert both `Fuser3D` tracks stay locked to the right physical hand without hybridising.
+
 ## Status
 
 | Part | State |

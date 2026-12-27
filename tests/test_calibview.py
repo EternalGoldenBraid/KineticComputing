@@ -173,3 +173,47 @@ def test_load_refuses_other_devices(tmp_path):
     other = [NS(index=x.index, tag=x.tag, name="Other camera") for x in d]
     sel2 = cv.CameraSelect(other, cv.CairnCalibrator(other), cal_dir=str(tmp_path))
     assert not sel2.saved[0]["match"]
+
+
+def test_live_feed_skips_two_hand_frames_for_calibration_but_keeps_sync():
+    class _Cal:
+        def __init__(self):
+            self.calls = []
+        def update(self, t, obs):
+            self.calls.append((t, obs))
+
+    class _Sync:
+        def __init__(self):
+            self.counts = []
+        def feed_hands(self, tag, t, imgs):
+            self.counts.append((tag, len(imgs)))
+
+    class _Worker:
+        def __init__(self):
+            self.seq, self.t, self.hands = 0, 0.0, []
+        def latest(self):
+            return self.seq, self.t, self.hands
+        def close(self):
+            pass
+
+    h = lambda: NS(lm=np.zeros((21, 3)), img=np.full((21, 2), 0.5), score=0.9, latency_ms=1.0)
+    cal, sync = _Cal(), _Sync()
+    feed = cv.LiveFeed(cal)
+    feed.syncrun = sync
+    w0, w1 = _Worker(), _Worker()
+    feed.workers = {"0:RGB": w0, "4:RGB": w1}
+
+    # Frame with 2 hands in camera 0: skipped for calibration, still passed to syncrun
+    w0.seq, w0.t, w0.hands = 1, 0.01, [h(), h()]
+    w1.seq, w1.t, w1.hands = 1, 0.01, [h()]
+    feed.pump(0.01)
+    assert "0:RGB" in feed.two_hands
+    assert ("0:RGB", 2) in sync.counts
+    assert all("0:RGB" not in obs for _, obs in cal.calls)
+
+    # Frame with 1 hand in both cameras: flag clears and both observations reach calibrator
+    w0.seq, w0.t, w0.hands = 2, 0.10, [h()]
+    w1.seq, w1.t, w1.hands = 2, 0.10, [h()]
+    feed.pump(0.10)
+    assert not feed.two_hands
+    assert any(set(obs) == {"0:RGB", "4:RGB"} for _, obs in cal.calls)
