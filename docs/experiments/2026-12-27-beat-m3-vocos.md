@@ -37,17 +37,33 @@ title: "BEAT Milestone 3: Pretrained Vocos (24 kHz) & live laptop CPU benchmark"
 
 *First 10 s of held-out clip `1_wayne_0_107_107`. `All (causal, 0 ms)` tracks the ground-truth speech onsets, silences, and formant bands almost identically to `All (bidirectional)`; `Body only (causal)` tracks phrase boundaries and energy from upper-body motion alone; `Shuffled pose` is misaligned.*
 
-## 24 kHz listening samples (local, gitignored)
+## 24 kHz listening samples (playable in browser)
 
-Exported 15 s 24 kHz WAVs for two held-out clips (`1_wayne_0_107_107`, `1_wayne_0_18_18`) in `data/beat_m3/samples/`:
+15 s held-out excerpts decoded by `charactr/vocos-mel-24khz` (encoded as 24 kHz MP3 for web playback; lossless 24 kHz WAVs are in local `data/beat_m3/samples/`).
 
-- `*_0_orig.wav` — ground-truth recording
-- `*_1_vocos_oracle.wav` — ground-truth mel decoded by Vocos (vocoder ceiling)
-- `*_2_all_bidir.wav` — bidirectional full pose → Vocos
-- `*_3_all_causal.wav` — **causal 0 ms** full pose → Vocos
-- `*_4_body_causal.wav` — **causal 0 ms** upper-body-only → Vocos
-- `*_5_face_causal.wav` — **causal 0 ms** face-only → Vocos
-- `*_6_shuffled.wav` — shuffled-pose control → Vocos
+### Clip A: `1_wayne_0_107_107` (matches spectrogram above)
+
+| Variant | What it tests | Listen |
+|---|---|---|
+| Ground truth | Original BEAT recording | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_107_107_0_orig.mp3"></audio> |
+| Vocos oracle | GT mel → Vocos (vocoder ceiling) | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_107_107_1_vocos_oracle.mp3"></audio> |
+| `all_bidir` | Bidirectional body+hands+face → Vocos | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_107_107_2_all_bidir.mp3"></audio> |
+| **`all_causal` (0 ms)** | **Live-causal body+hands+face → Vocos** | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_107_107_3_all_causal.mp3"></audio> |
+| **`body_causal` (0 ms)** | **Live-causal upper-body only (16 joints, no face) → Vocos** | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_107_107_4_body_causal.mp3"></audio> |
+| `face_causal` (0 ms) | Live-causal 51D face only → Vocos | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_107_107_5_face_causal.mp3"></audio> |
+| Shuffled control | Wrong-clip pose → Vocos (sanity check) | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_107_107_6_shuffled.mp3"></audio> |
+
+### Clip B: `1_wayne_0_18_18`
+
+| Variant | What it tests | Listen |
+|---|---|---|
+| Ground truth | Original BEAT recording | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_18_18_0_orig.mp3"></audio> |
+| Vocos oracle | GT mel → Vocos (vocoder ceiling) | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_18_18_1_vocos_oracle.mp3"></audio> |
+| `all_bidir` | Bidirectional body+hands+face → Vocos | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_18_18_2_all_bidir.mp3"></audio> |
+| **`all_causal` (0 ms)** | **Live-causal body+hands+face → Vocos** | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_18_18_3_all_causal.mp3"></audio> |
+| **`body_causal` (0 ms)** | **Live-causal upper-body only (16 joints, no face) → Vocos** | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_18_18_4_body_causal.mp3"></audio> |
+| `face_causal` (0 ms) | Live-causal 51D face only → Vocos | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_18_18_5_face_causal.mp3"></audio> |
+| Shuffled control | Wrong-clip pose → Vocos (sanity check) | <audio controls preload="metadata" src="/sonify/samples/1_wayne_0_18_18_6_shuffled.mp3"></audio> |
 
 ## Live CPU latency benchmark (laptop, no GPU)
 
