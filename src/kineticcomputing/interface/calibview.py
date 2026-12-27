@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from . import theme as T
+from .calibsync import Delays, load_delays, pair_gap, save_delays
 from .calibproof import ProofPanel, run_checkerboard_intrinsics
 
 VERDICT_COLOUR = {"uncalibrated": T.DIM, "reference": T.SAGE, "calibrating": T.ACCENT, "agree": T.SAGE, "disagree": T.CLAY}
@@ -178,6 +179,18 @@ class CairnCalibrator:
     def _device_dicts(self):
         return [{"label": d.name, "width": self.size[d.tag][0], "height": self.size[d.tag][1], "index": d.index} for d in self.devices]
 
+    def set_known_baseline(self, tag, metres, direction=None) -> None:
+        """The measured distance (m) from the reference camera to `tag` (fixes the metric scale), optionally the centre direction in the reference frame."""
+        self.cal.set_known_baseline(self.k[tag], metres, direction)
+
+    def ground_truth_check(self) -> dict:
+        names = {i: tag for tag, i in self.k.items()}
+        return {names[i]: row for i, row in self.cal.ground_truth_check().items() if i in names}
+
+    def metric(self) -> bool:
+        """True once the scale is metric: a measured baseline, known bones or a given scale."""
+        return bool(self.cal.known or self.cal.bone_known or self.cal.scale)
+
     def default_path(self, directory="data/calibration"):
         from .calibrate_online import default_path
 
@@ -237,7 +250,10 @@ class CairnCalibrator:
             if not self.on:
                 self.cal.ref = self.k[tag]
             self.on.append(tag)
-            self.cal.add_camera(self.k[tag], None if self.k[tag] in self.cal.identities and self.cal.K_source.get(self.k[tag]) != "fov-guess" else self._K(tag))
+            i = self.k[tag]
+            if self.cal.K_source.get(i) == "fov-guess":  # a saved checkerboard K of this device, else the spec-FOV table, else the blanket guess
+                self.cal.use_device_intrinsics(i)
+            self.cal.add_camera(i, self.cal.K[i])
 
     def remove(self, tag):
         if tag in self.on:
@@ -281,6 +297,7 @@ class CameraSelect:
         self.message = ""
         self.cal_dir, self.saved, self.pick = cal_dir, [], 0
         self.proof, self.proof_on, self.entering = ProofPanel(), False, None  # T shows the proof panel, U cycles the view, B enters a baseline
+        self.delays, self.syncrun, self.gap = Delays(), None, (float('nan'), 0)  # Z: clap sync; delays are applied by the LiveFeed that pairs the frames
         self.feed_on, self.mirror = True, False  # V shows or hides the camera thumbnails, M mirrors them (and their landmarks)
         self.refresh_saved()
 
@@ -297,6 +314,9 @@ class CameraSelect:
             self.message = "baseline: type 'camera metres [degrees]', e.g. '2 0.06 0'"
             return self.message
         self.proof.baseline_in = (tag, m, ang)
+        if hasattr(self.cal, "set_known_baseline"):
+            direction = {0.0: (1.0, 0.0, 0.0), 180.0: (-1.0, 0.0, 0.0)}.get(ang)  # only sideways baselines have a direction without a sign ambiguity
+            self.cal.set_known_baseline(tag, m, direction)
         self.proof_on = True
         self.message = f"baseline to {tag}: {m:.3f} m" + ("" if ang is None else f" at {ang:.0f} deg")
         return self.message
@@ -305,6 +325,39 @@ class CameraSelect:
         matcher = getattr(self.cal, "identity_matches", None)
         self.saved = list_saved(self.cal_dir, self.devices, matcher)
         self.pick = min(self.pick, max(len(self.saved) - 1, 0))
+
+    def toggle_sync(self, feed=None) -> str:
+        """Z: start a clap sync over the toggled cameras (clap three times), or cancel a running one. Audio stays in memory until `finish`."""
+        if self.syncrun is not None:
+            self.syncrun.close()
+            self.syncrun = None
+            if feed is not None:
+                feed.syncrun = None
+            self.message = "sync cancelled"
+            return self.message
+        cams = [d for d in self.devices if d.tag in self.on]
+        if len(cams) < 2:
+            self.message = "sync needs two cameras toggled on"
+            return self.message
+        self.syncrun = SYNC_FACTORY(cams, feed.t0 if feed is not None else time.perf_counter())
+        if feed is not None:
+            feed.syncrun = self.syncrun
+        self.message = self.syncrun.status()
+        return self.message
+
+    def sync_tick(self, feed=None) -> None:
+        run = self.syncrun
+        if not run.ready():
+            self.message = run.status()
+            return
+        self.message = run.finish()
+        d = Delays.from_report(run.report, ref=self.on[0] if self.on else None)
+        for tgt in (self.delays, feed.delays if feed is not None else None):
+            if tgt is not None:
+                tgt.__dict__.update(d.__dict__)
+        self.syncrun = None
+        if feed is not None:
+            feed.syncrun = None
 
     def move_pick(self, d: int) -> None:
         if self.saved:
@@ -322,6 +375,7 @@ class CameraSelect:
         except (ValueError, OSError) as e:
             self.message = f"cannot save: {e}"
             return self.message
+        save_delays(written or path, self.delays)
         self.message = f"saved {written or path}"
         self.refresh_saved()
         return self.message
@@ -345,6 +399,9 @@ class CameraSelect:
             if (d.tag in want) if want is not None else (d.tag in item["cameras"] or d.name in item["cameras"]):
                 if d.tag not in self.on:
                     self.toggle(k)
+        d = load_delays(item['path'])
+        if d is not None:
+            self.delays.__dict__.update(d.__dict__)
         self.message = f"loaded {item['path']}"
         return self.message
 
@@ -552,6 +609,18 @@ def draw_scene(pg, surf, rect, orbit, devices, tg, shown, on, font, skeleton=Non
     surf.set_clip(prev)
 
 
+def _make_sync(cams, t0):
+    """A real SyncRun on the microphones the system lists (tests replace this to feed audio themselves)."""
+    import sounddevice as sd
+
+    from .syncrun import SyncRun
+
+    return SyncRun(cams, t0, [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0])
+
+
+SYNC_FACTORY = _make_sync
+
+
 def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> None:
     tg = tg or sel.targets()
     surf.fill(T.BG)
@@ -574,6 +643,8 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
         surf.blit(font.render(f"{k + 1} [{'x' if verdict != 'off' else ' '}] {label}", True, T.TEXT if verdict != "off" else T.DIM), (x0, y))
         surf.blit(font.render(f"   {verdict}  {detail}", True, col), (x0, y + 16))
         y += 40
+    surf.blit(font.render(f"timing: {sel.delays.text()}   paired gap " + ("-" if not sel.gap[1] else f"{sel.gap[0]:.0f} ms (n={sel.gap[1]})"), True, T.TEXT if sel.delays.active() else T.CLAY), (x0, y))
+    y += 22
     drift = sel.drift()
     if drift:
         surf.blit(font.render("moved? " + drift, True, T.CLAY), (x0, y))
@@ -597,7 +668,7 @@ def draw(pg, surf, sel: CameraSelect, font, tg=None, thumbs=None, pane=None) -> 
         surf.blit(font.render(sel.message, True, T.CLAY if "not" in sel.message or "cannot" in sel.message else T.SAGE), (x0, h - 50 if sel.proof_on else y + 6))
     if sel.entering is not None:
         surf.blit(font.render("baseline (camera metres [deg]): " + sel.entering + "_", True, T.ACCENT), (x0, h - 50))
-    foot = f"T proof   U view   B baseline   K intrinsics   1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] saved   Y load   N fresh   S save   Enter use   Esc cancel"
+    foot = f"Z sync   T proof   U view   B baseline   K intrinsics   1-9 toggle   V feed {'on' if sel.feed_on else 'off'}   M mirror   L layout   drag orbit   [ ] saved   Y load   N fresh   S save   Enter use   Esc cancel"
     surf.blit(font.render(foot, True, T.DIM), (12, h - 22))
 
 
@@ -619,6 +690,8 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
         from .calibpane import CalibPane
 
         feed.pane = CalibPane(devices, calibrator, sel=sel)
+    if feed is not None and hasattr(feed, "delays"):
+        feed.delays = sel.delays  # one object: the screen shows what the pairing applies
     pane = getattr(feed, "pane", None)
     while result is None and (frames is None or n < frames):
         dt = clock.tick(30) / 1000
@@ -649,6 +722,8 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
                 sel.message = "view: " + sel.proof.cycle_view()
             elif e.type == pg.KEYDOWN and e.key == pg.K_b:
                 sel.entering = ""
+            elif e.type == pg.KEYDOWN and e.key == pg.K_z:
+                sel.toggle_sync(feed)
             elif e.type == pg.KEYDOWN and e.key == pg.K_k:
                 try:
                     run_checkerboard_intrinsics(sel.devices[0])
@@ -670,6 +745,10 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
                 sel.orbit.drag(*e.rel)
         if pump:
             pump(time.perf_counter())
+        if sel.syncrun is not None:
+            sel.sync_tick(feed)
+        if feed is not None and feed.pairer is not None:
+            sel.gap = pair_gap(feed.pairer.skew)
         tg = sel.step(dt)
         draw(pg, surf, sel, font, tg, thumbs, pane)
         pg.display.flip()
@@ -686,6 +765,9 @@ class LiveFeed:
     def __init__(self, calibrator, to_ref=None, tol=0.04, pane=None):
         """`to_ref(tag, t)` maps a camera's app-clock stamp to the reference clock (e.g. `SyncResult.to_ref`); `pane` (a CalibPane) also gets each paired set."""
         self.cal, self.workers, self.t0, self.seq, self.to_ref, self.tol, self.pane = calibrator, {}, time.perf_counter(), {}, to_ref, tol, pane
+        self.delays = Delays()
+        self.to_ref = to_ref or (lambda tag, t: self.delays.to_ref(tag, t))
+        self.syncrun = None  # a SyncRun while Z is active: it is given every hand the workers produce
         self.pairer, self.last = None, {}  # last: tag -> (pts, ok) of the newest hand, for the thumbnail overlay
 
     def thumbs(self) -> dict:
@@ -729,6 +811,8 @@ class LiveFeed:
                 continue
             self.seq[tag] = seq
             h = next((x for x in hands if x.lm is not None and x.img is not None), None)
+            if self.syncrun is not None:
+                self.syncrun.feed_hands(tag, tt, [x.img for x in hands if x.img is not None])
             self.last[tag] = (None, None) if h is None else (np.asarray(h.img, float), np.ones(len(h.img), bool))
             pr.push(tag, tt, None if h is None else Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)))
         for tr, got in pr.pairs(float(self.to_ref(pr.ref, time.perf_counter() - self.t0)) if self.to_ref else time.perf_counter() - self.t0):

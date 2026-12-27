@@ -27,11 +27,11 @@ BONES = tuple(HAND21.edges)
 
 
 def unproject(pose, pts, size):
-    """(origin (3,), dirs (N, 3)): world-frame unit rays through normalised image points `pts` (N, 2) for a camera of pixel `size`."""
-    px = np.asarray(pts, float) * np.asarray(size, float)
-    x = np.linalg.solve(pose.K, np.vstack([px.T, np.ones(len(px))])).T
-    d = x @ np.asarray(pose.R)  # R^T x for each row x
-    return np.asarray(pose.centre, float), d / np.linalg.norm(d, axis=1, keepdims=True)
+    """(origin (3,), dirs (N, 3)): world-frame unit rays through normalised image points `pts` (N, 2) for a camera of pixel `size`
+    (`fuse3d.unproject` on the pixels)."""
+    from .fuse3d import unproject as _unproject
+
+    return _unproject(pose, np.asarray(pts, float) * np.asarray(size, float))
 
 
 def ray_point_distance(origin, dirs, X):
@@ -131,7 +131,7 @@ class UncertaintyTrack:
 
 
 class BoneStats:
-    """Bone lengths of the triangulated skeleton per frame (scene units, times `scale`); a rigid hand gives constant bones."""
+    """The triangulated skeleton over time; per-bone length statistics come from `fuse3d.bone_stats` (cv = sd/mean, constant if right)."""
 
     def __init__(self, n=200, known_hand_length=None):
         self.hist = deque(maxlen=n)
@@ -139,28 +139,25 @@ class BoneStats:
         self.chain = (0, 9, 10, 11, 12)  # wrist, middle mcp, pip, dip, tip
 
     def add(self, X) -> None:
-        a, b = np.array([e[0] for e in BONES]), np.array([e[1] for e in BONES])
-        self.hist.append(np.linalg.norm(X[a] - X[b], axis=1))
-        self.last = np.asarray(X, float)
-
+        self.hist.append(np.asarray(X, float))
 
     def scale(self) -> float:
         """Metres per scene unit if a hand length is known and the middle-finger chain was triangulated, else 1."""
         if not self.known or not self.hist:
             return 1.0
-        P = self.last[list(self.chain)]
+        P = self.hist[-1][list(self.chain)]
         length = np.linalg.norm(np.diff(P, axis=0), axis=1).sum()
         return float(self.known / length) if np.isfinite(length) and length > 0 else 1.0
 
     def stats(self):
-        """(mean (B,), sd (B,), cv (B,)) over the history (NaN where never seen); cv = sd / mean, the consistency number."""
+        """(mean (B,), sd (B,), cv (B,)) over the history (NaN where never seen)."""
         if not self.hist:
             e = np.full(len(BONES), np.nan)
             return e, e, e
-        H = np.array(self.hist) * self.scale()
-        with np.errstate(all="ignore"):
-            m, s = np.nanmean(H, 0), np.nanstd(H, 0)
-            return m, s, s / m
+        from .fuse3d import bone_stats
+
+        rows = bone_stats(np.array(self.hist) * self.scale(), BONES)
+        return tuple(np.array([r[k] for r in rows]) for k in ("mean", "sd", "cv"))
 
 
 def baseline_report(poses: dict, ref: str, tag: str, entered=None, angle=None, unit_m=None):
@@ -213,6 +210,7 @@ class ProofPanel:
         self.unc, self.bones = UncertaintyTrack(), BoneStats()
         self.baseline_in = None  # (tag, metres, angle or None) entered by the user
         self.unproj_err, self.k_source, self.unit_m = {}, {}, None
+        self.truth = {}  # tag -> OnlineCalibrator.ground_truth_check() row for the entered baseline
 
     def cycle_view(self) -> str:
         self.view = VIEWS[(VIEWS.index(self.view) + 1) % 3]
@@ -259,6 +257,10 @@ class ProofPanel:
                     + f"   estimated {r['length']:.3f} {unit} at {r['angle']:.0f} deg", err_colour(rel))
                 say(("error " + (f"{r['length_err']:+.3f} m" if self.unit_m else f"x{r['length_err']:.2f} (scale needed {1 / r['length_err']:.2f} m/u)"))
                     + ("" if not np.isfinite(r["angle_err"]) else f"   direction {r['angle_err']:+.1f} deg"), err_colour(rel))
+            row = self.truth.get(tag)
+            if row:
+                f = lambda v, u: "-" if v is None else f"{v:{u}}"
+                say(f"calibrator check: direction {f(row.get('direction_err_deg'), '.1f')} deg, baseline {f(None if row.get('baseline_err') is None else 100 * row['baseline_err'], '+.0f')} % (scale from {row.get('scale_from') or 'the entry itself'})", T.DIM)
         elif poses and len(poses) > 1:
             say("baseline ground truth: press B, then 'tag metres [deg]'", T.DIM)
         m, s, cv = self.bones.stats()

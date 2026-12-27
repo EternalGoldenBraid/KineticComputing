@@ -115,3 +115,13 @@ Proposal; synthetic data only. Code in `interface/calibrate_online.py`, `fuse3d.
 - **K source:** per camera, from the calibrator state.
 
 Status: confirmed on synthetic data only (`tests/test_calibproof.py`, `test_ui_e2e.py::test_f_proof…`); not tried on real cameras. A bug found by the unit test with a turned camera (R instead of R^T for rays) is fixed.
+
+## Clap sync on the C screen (status, 2026-12-27)
+
+`calibsync.py` holds the per-camera delay (`Delays`: clock offset from the clap plus how far the picture trails the sound). `LiveFeed` applies it as `to_ref` when pairing frames, so a slow camera's frame is matched to the instant it shows, not the instant it was read. On `C`: `Z` starts a clap sync over the toggled cameras (clap three times; `syncrun.SyncRun`, audio in memory only), the screen shows `timing: <tag> ±N ms` and the paired gap, and `S` writes the delays next to the calibration (`<name>.sync`), `Y` reads them back.
+
+Status: **synthetic only.** Tests use a stub for the audio side and cameras with a built-in 0.12 s lag; pairing by corrected stamps cuts the paired-content error from 0.12 s to under 0.03 s (the rest is frame quantisation). Not yet checked with a real clap on the real cameras. Screenshots could not be viewed in this session, so the layout of the timing line is unverified by eye.
+
+Finding (hypothesis): the IR "agree / disagree" flip is the calibrator's honest early reading, not lag. In the synthetic run, at 16-24 frames the hand points are nearly planar (3D ratio 0.15), the essential matrix is poorly determined and rotation sd is 18 deg; from about 32-60 frames it settles (rotation sd 0.05-0.3 deg). Suggestion: show "calibrating" until a minimum frame count or the planarity check passes. Not yet checked against real lag.
+
+Open: K checkerboard capture, and the proof panel overlapping the tracker columns in a small pane.

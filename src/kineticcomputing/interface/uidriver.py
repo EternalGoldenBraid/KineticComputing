@@ -141,6 +141,7 @@ class GeoWorker:
     at 30 Hz; the grey camera is noisier, less confident and misses every third frame. No thread, no frame."""
 
     RANK = {}  # video index -> rank, filled from the emulated devices
+    LAG = {}  # video index -> seconds the picture trails its stamp (a slow pipeline); the stamp is when the frame was read
 
     def __init__(self, cam, t0):
         self.cam, self.t0, self.fps, self.mean, self.aspect = cam, t0, 30.0, 0.15 if cam.grey else 0.4, SIZE[0] / SIZE[1]
@@ -154,7 +155,7 @@ class GeoWorker:
         ts = n / 30
         if n == 0 or (self.cam.grey and n % 3 == 0):
             return n, ts, []
-        X = hand_cloud(ts)
+        X = hand_cloud(ts - self.LAG.get(self.cam.index, 0.0))
         px = self.pose.project(X)
         if self.cam.grey:
             px = px + self._rng.normal(0, 0.6, px.shape)

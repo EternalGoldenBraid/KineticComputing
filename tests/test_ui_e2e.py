@@ -236,3 +236,54 @@ def test_f_proof_panel_unprojection_uncertainty_baseline_and_bones(ui):
     assert seen["typing"] == "2 0.06 0" and seen["baseline"][1:] == (0.06, 0.0)
     assert seen["unproj"] and seen["bones"] > 5 and seen["view"] == "unprojection"
     assert all(np.isfinite(seen["depth"])) and "not implemented" in seen["k"]
+
+
+def test_g_clap_sync_z_applies_delays_shows_them_and_saves_them_with_the_calibration(ui, tmp_path):
+    from kineticcomputing.interface import calibview
+
+    class StubSync:  # the audio side is covered in test_syncrun; here the screen's flow and what it does with the result
+        def __init__(self, cams, t0):
+            self.n, self.cams, self.report = 0, cams, None
+
+        def status(self): return "sync: clap 3 times"
+        def feed_hands(self, *a): self.n += 1
+        def ready(self): return self.n > 20
+        def close(self): pass
+
+        def finish(self):
+            self.report = {"offset_s": {c.tag: 0.0 for c in self.cams}, "av_latency_s": {c.tag: (0.12 if c.index == 2 else 0.0) for c in self.cams}}
+            return "sync done"
+
+    seen = {}
+    old = calibview.SYNC_FACTORY
+    calibview.SYNC_FACTORY = StubSync
+    uidriver.GeoWorker.LAG = {2: 0.12}
+
+    def scenario(ui):
+        yield 3
+        ui.press("c")
+        yield from ui.until(lambda: ui.screen == "camera_select", 60, "the camera screen")
+        yield 3
+        ui.press("z"); yield 2
+        seen["one"] = ui.select.syncrun is None  # needs two cameras
+        ui.press("1"); ui.press("2"); yield 30
+        seen["before"] = ui.select.delays.text()
+        ui.shot("sync_before")
+        ui.press("z")
+        yield from ui.until(lambda: ui.select.delays.active(), 200, "the sync to finish")
+        yield 40
+        seen["after"] = ui.select.delays.text()
+        ui.shot("sync_after")
+        ui.press("s"); yield 3
+        seen["saved"] = ui.select.message
+        ui.press("escape"); yield 5
+        ui.quit()
+
+    try:
+        ui.run(lambda: app.main([]), scenario)
+    finally:
+        calibview.SYNC_FACTORY = old
+        uidriver.GeoWorker.LAG = {}
+    assert seen["one"] and seen["before"] == "unsynced"
+    assert "+120 ms" in seen["after"] or "-120 ms" in seen["after"]
+    assert list((tmp_path / "data" / "calibration").glob("**/*.sync")), seen["saved"]

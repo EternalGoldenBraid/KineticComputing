@@ -78,7 +78,7 @@ class CalibPane:
         self.sel = sel or CameraSelect(devices, calibrator, cal_dir=cal_dir)  # `sel`: share the camera screen's state (the screen computes its views with a pane)
         self.health, self.obs, self.fused, self.reproj, self.rays = Health(), {}, None, {}, []
         self.frames_fn = None  # callable -> {tag: RGB frame}, e.g. `lambda: {t: w.latest_frame() for ...}`; only read while the feed is on
-        self.proof, self.poses, self.ref = self.sel.proof, {}, None  # proof panel (P toggles it), U cycles projection/unprojection/both
+        self.proof, self.poses, self.ref, self.has_posterior = self.sel.proof, {}, None, False  # proof panel (P toggles it), U cycles projection/unprojection/both
         self.feed_on, self.mirror = False, False  # camera thumbnails in the tracker boxes (off until toggled: `toggle_feed()`)
 
     def feed(self, t: float, obs: dict) -> None:
@@ -120,7 +120,9 @@ class CalibPane:
         st = self.sel.cal.state()
         for tag in cams:
             P.k_source[tag] = str(_get(st.get(tag), "K_source", None) or "?")
-        P.unit_m = 1.0 if getattr(getattr(self.sel.cal, "cal", None), "scale", None) else None  # metric scale given: scene units are metres
+        metric = getattr(self.sel.cal, "metric", None)
+        P.unit_m = 1.0 if metric and metric() else None  # metric scale known (a measured baseline or bones): scene units are metres
+        P.truth = self.sel.cal.ground_truth_check() if hasattr(self.sel.cal, "ground_truth_check") else {}
         col = {tag: self.COLOURS[k % 4] for k, tag in enumerate(cams)}
         if view in ("projection", "both"):
             for tag, p in zip(cams, poses):
@@ -132,7 +134,8 @@ class CalibPane:
         okm = np.stack([have[t].ok for t in cams])
         cov = triangulation_cov(poses, np.nan_to_num(self.fused), okm)
         cov[np.isnan(self.fused).any(1)] = np.nan
-        P.unc.add(cov, poses[0].R[2])  # depth = along the reference camera's optical axis
+        if not self.has_posterior:
+            P.unc.add(cov, poses[0].R[2])  # depth = along the reference camera's optical axis
         for k in RAY_NODES:
             if not np.isnan(cov[k]).any():
                 self.rays += ellipsoid_segments(self.fused[k], cov[k], T.GOLD)
@@ -150,6 +153,9 @@ class CalibPane:
         FEED_RECTS.clear() if frames is not None else None
         rect = pg.Rect(rect)
         tg = self.sel.step(dt)
+        self.has_posterior = self.has_posterior or posterior3d is not None
+        if posterior3d is not None:  # the app's Fuser3D posterior replaces the triangulation covariance (same caveat: no calibration error)
+            self.proof.unc.add(posterior3d.cov, self.poses[self.ref].R[2] if self.ref in self.poses else (0.0, 0.0, 1.0))
         top = pg.Rect(rect.x, rect.y, rect.w, rect.h * 11 // 20)
         sk, bars = None, None
         if posterior3d is not None:
