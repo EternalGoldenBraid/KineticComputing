@@ -234,6 +234,9 @@ def run_calibration(cams) -> list[int]:
     """The camera selection and calibration screen (calibview) over the detected cameras; returns the chosen indices."""
     from .calibview import CairnCalibrator, LiveFeed, run_camera_select
 
+    from .sources import Cam
+
+    cams = [Cam(d.index, d.name, d.grey) for d in cams]  # calibview works on objects with a .tag
     cal = CairnCalibrator(cams)
     feed = LiveFeed(cal)
     try:

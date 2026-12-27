@@ -504,3 +504,26 @@ def test_menu_c_opens_camera_screen_and_passes_choice_and_calibration(monkeypatc
 
     m.calibrate(select)
     assert not m.want_calib and m.argv() == ["--preset", "hand", "--camera", "2,0", "--calibration", str(tmp_path / "x.json")]
+
+
+def test_start_menu_c_runs_the_real_camera_screen_with_real_devices(monkeypatch, tmp_path):
+    import os
+
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
+    from kineticcomputing.interface import calibview, cameras, launcher
+
+    monkeypatch.setattr(calibview, "CAL_DIR", str(tmp_path))
+    real = calibview.run_camera_select
+    monkeypatch.setattr(calibview, "run_camera_select", lambda *a, **k: real(*a, **{**k, "frames": 3, "cal_dir": str(tmp_path)}))
+    devs = [cameras.Device(0, "Integrated Camera", False), cameras.Device(2, "Integrated Camera", True)]  # as cameras.list_devices() makes them
+    monkeypatch.setattr(cameras, "list_devices", lambda: devs)
+    monkeypatch.setattr(cameras, "Preview", FakePreview)
+    posted = iter([pg.event.Event(pg.KEYDOWN, key=pg.K_c, unicode="c", mod=0), pg.event.Event(pg.KEYDOWN, key=pg.K_RETURN, unicode="\r", mod=0)] + [pg.event.Event(pg.KEYDOWN, key=pg.K_RETURN, unicode="\r", mod=0)])
+    real_get = pg.event.get
+
+    def get():  # C opens the screen, the first Enter closes it, the second starts the menu's launch
+        e = next(posted, None)
+        return real_get() + ([e] if e else [])
+
+    monkeypatch.setattr(pg.event, "get", get)
+    assert launcher.start_menu() == ["--preset", "hand", "--camera", "0"]
