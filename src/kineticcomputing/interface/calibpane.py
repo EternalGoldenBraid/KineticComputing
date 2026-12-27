@@ -157,7 +157,7 @@ class CalibPane:
         self.has_posterior = self.has_posterior or posterior3d is not None
         if posterior3d is not None:  # the app's Fuser3D posterior replaces the triangulation covariance (same caveat: no calibration error)
             self.proof.unc.add(posterior3d.cov, self.poses[self.ref].R[2] if self.ref in self.poses else (0.0, 0.0, 1.0))
-        top = pg.Rect(rect.x, rect.y, rect.w, rect.h * 11 // 20)
+        top = pg.Rect(rect.x, rect.y, rect.w, rect.h * (7 if self.sel.proof_on else 11) // 20)  # the proof panel needs room for its plots
         sk, bars = None, None
         if posterior3d is not None:
             sk, bars = (np.asarray(posterior3d.mean, float), HAND21.edges), getattr(posterior3d, "depth_sd", None)
@@ -166,7 +166,8 @@ class CalibPane:
         draw_scene(pg, surf, top, self.sel.orbit, self.sel.devices, tg, self.sel.shown, self.sel.on, font, skeleton=sk, rays=self.rays, bars=bars)
         on = [d for d in self.sel.devices if d.tag in self.sel.on]
         if self.sel.proof_on:
-            h = (rect.bottom - top.bottom) // 2
+            avail = rect.bottom - top.bottom
+            h = min(max(280, avail // 2), max(avail - 60, 0))  # tall enough for the reprojection plot; the columns keep at least 60 px
             self.proof.draw(pg, surf, pg.Rect(rect.x, rect.bottom - h, rect.w, h), font, self.poses, self.ref)
             rect = pg.Rect(rect.x, rect.y, rect.w, rect.h - h)
         if not on:

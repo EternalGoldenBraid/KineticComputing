@@ -105,7 +105,8 @@ def test_small_pane_columns_do_not_paint_into_the_proof_panel():
         pg.init()
         surf = pg.Surface((420, 300))
         pane.draw(pg, surf, (0, 0, 420, 300), pg.font.Font(None, 20))
-        return pg.surfarray.array3d(surf), 300 - (300 - 300 * 11 // 20) // 2  # y where the proof panel starts
+        avail = 300 - 300 * 7 // 20
+        return pg.surfarray.array3d(surf), 300 - min(max(280, avail // 2), max(avail - 60, 0))  # y where the proof panel starts
 
     with_cols, y = render(True)
     without, _ = render(False)
@@ -165,3 +166,17 @@ def test_pane_feeds_reprojection_error_per_camera():
     for k in range(5):
         pane.feed(0.1 * k, {"c0": obs(POSES[0]), "c1": obs(POSES[1])})
     assert pane.proof.reproj.order == ["c0", "c1"] and len(pane.proof.reproj.data["c0"]) == 5
+
+
+def test_pane_proof_panel_is_tall_enough_for_the_reprojection_plot_in_a_700px_window():
+    pane = CalibPane([Dev(0), Dev(1)], Cal())
+    pane.sel.toggle(0); pane.sel.toggle(1)
+    pane.sel.proof_on = True
+    for k in range(30):
+        pane.feed(0.1 * k, {"c0": obs(POSES[0]), "c1": obs(POSES[1])})
+    seen = []
+    orig = pane.proof.reproj.draw
+    pane.proof.reproj.draw = lambda pg_, s_, r, *a, **k: (seen.append(r), orig(pg_, s_, r, *a, **k))[1]
+    pg.init()
+    pane.draw(pg, pg.Surface((800, 700)), (0, 0, 800, 700), pg.font.Font(None, 20))
+    assert seen and seen[0].h >= 70
