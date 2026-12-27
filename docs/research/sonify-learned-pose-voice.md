@@ -7,11 +7,11 @@ status: proposal
 
 # Learned pose–voice space for sonification
 
-**Status: proposal, draft for review.** Nothing is built. Idea from Nicklas; drafted by Helm.
+**Status: proposal, draft for review.** Nothing is built. Idea from Nicklas; drafted by Helm, reviewed & sharpened by Plumb.
 
 ## Idea
 
-Today the sonifier maps pose to sound by hand-written rules (node motion drives sine voices). Instead, learn a joint space of **body pose** and **speech spectrogram** from recorded people speaking, then sample speech-like sound from that space with live pose. The learned space is a warped spectral basis: it only contains sounds a human voice makes in one language (English first), so pose moves through voice-like sound rather than through raw sine frequencies.
+Today the sonifier maps pose to sound by hand-written rules (node motion drives sine or cello-modal voices). Instead, learn a joint space of **body pose** and **speech spectrogram** from recorded people speaking, then sample speech-like sound from that space with live pose. The learned space is a warped spectral basis: it only contains sounds a human voice makes in one language (English first), so pose moves through voice-like sound rather than through raw sine frequencies.
 
 ## Model: masked two-stream, BERT style
 
@@ -38,20 +38,51 @@ Output: predicted mel frames, turned into a waveform by a pretrained vocoder (an
 
 ## Data
 
-Needs synchronised speech audio and body or face pose. Candidates to check (from memory, **not verified**; licences and sizes unchecked): co-speech gesture sets such as BEAT, TED-Gesture, Trinity; audiovisual speech sets for the face (for example LRS or VoxCeleb). Alternative: extract pose from ordinary talking-head video with our own pose estimators, which gives pose and audio in sync with no mocap. We only need a small set first. No data is downloaded until Nicklas accepts a candidate.
+Needs synchronised English speech audio and body/hand/face pose. Verified candidates (checked against primary sources; **no data is downloaded until Nicklas accepts a candidate**):
+
+| Candidate | Modalities & size | Licence | Access & caveats |
+|---|---|---|---|
+| **BEAT** (`haiyangliu0/BEAT`) | 76 h total (**60 h English**), 30 speakers (self-talk + conversation); synchronised audio, 3D mocap body + fingers, 52D facial blendshapes | **Apache-2.0** | Direct download on Hugging Face (can fetch a single speaker / ~2 h subset). Mocap skeleton + blendshapes differ from MediaPipe (`mp_pose33`/`hand21`/`face10`), so requires joint mapping or offline-only validation first. |
+| **Self-recorded / MediaPipe webcam** | ~1 h single-speaker English recorded through our own `CameraWorker` + mic | Owned by us | Zero domain gap to live `kinetic-sonify` (`mp_pose33` + `hand21` + `face10` in sync), zero licence friction; directly tests the single-speaker ("personal instrument") regime. |
+| **Talking With Hands 16.2M** | ~20 h dyadic English conversation mocap (body + fingers, 32 sessions); audio in 17 sessions | CC-BY-NC 4.0 | Archived repo; no facial motion; portions of audio are masked for privacy. Strictly weaker than BEAT for Milestone 1. |
+| **TED-Gesture** | ~106 h of shots of interest (1,766 TED talks), pre-extracted OpenPose poses (1.1–13.3 GB) | Code MIT / video copyright TED | **Audio/video not distributed** due to copyright — requires scraping YouTube via `video_ids.txt` (link rot and frame-sync drift risk). |
+| **LRS2** (Oxford–BBC) | ~50 GB cropped BBC face tracks + English speech | Non-commercial academic | Requires signed BBC R&D Data Sharing Agreement + password; face only (no body/hands). |
+| **VoxCeleb2** | 1M+ celebrity utterances | CC-BY-SA metadata | **Official downloads removed** from Oxford VGG site. |
+| **Trinity Speech-Gesture** | Monologue English mocap + audio | *Unverified* | Official site (`trinityspeechgesture.scss.tcd.ie`) unreachable at check time. |
+
+**Recommendation for Milestone 1:** start with either a **1–2 h English subset of BEAT** (Apache-2.0, body + hands + face in one clean sync) or a **1 h self-recording through our own MediaPipe pipeline** (zero sensor mismatch for live play).
 
 ## Relation to predictive coding
 
 Nicklas notes temporal predictive coding is probably too heavy for this step. Start with the simplest sequence model that does masked prediction (a small transformer or a GRU); keep the interface (two token streams, masks) fixed so a temporal predictive-coding network can replace it later and be compared on the same task. This keeps the model decoupled from the inference method.
 
-## Milestones (proposal)
+## Baselines, metrics & milestones (proposal)
 
-1. **Data check:** pick one dataset, confirm licence and sync, extract 1 h of paired pose and mel. Report counts and quality.
-2. **Baseline:** audio → pose and pose → audio on held-out speakers, against trivial baselines (mean, nearest neighbour in time, pose-energy → loudness).
-3. **Listening test:** vocoded output from pose-only input, by ear, with the hand-coded sonifier as reference.
-4. **Live:** causal pose → mel with latency budget, in the sonifier app. Only after 3 looks promising.
+Align both streams on a shared 50 Hz grid (20 ms hop — standard for pretrained neural vocoders such as HiFi-GAN / Vocos — with pose kinematics resampled to 50 Hz).
 
-Metrics: mel reconstruction error on masked frames, correlation of predicted loudness and pitch contour with the true one, and ablation of pose parts (hands, body, face).
+### Trivial baselines (must beat all four)
+
+1. **Mean prior:** predict the training-set mean log-mel (or mean pose) at every masked frame.
+2. **Shuffled-pose control:** feed real pose from a *different* utterance. Critical sanity check — catches a model that ignores pose and generates generic speech-like mel frames.
+3. **Energy-only regressor:** map scalar pose speed / kinetic energy to mel frame loudness. Tests whether pose *geometry* adds anything beyond raw movement energy.
+4. **Static nearest neighbour:** retrieve the training mel frame whose pose vector is closest to the query frame. Tests whether temporal context beats frame-wise lookup.
+
+### Metrics
+
+- **Pose → Audio (sonification direction):**
+  - *Spectral:* masked-frame log-mel L1 / RMSE and multi-resolution STFT distance after vocoding.
+  - *Prosodic:* Pearson $r$ of framewise RMS energy envelope and voiced $\log F_0$ (pitch contour), plus voicing F1 (speech vs. silence predicted from pose).
+  - *Anti-mush check:* ratio of generated-to-ground-truth framewise spectral variance (detects mode-averaging collapse).
+  - *Pose-part ablation:* evaluate `body only`, `body + hands`, `face only`, and `body + hands + face` (mapping directly to `mp_pose33`, `hand21`, `face10`).
+- **Audio → Pose (diagnostic direction):** masked-frame joint RMSE (MPJPE) and joint-velocity correlation against mean and shuffled-audio baselines.
+- **Live budget (Milestone 4 only):** real-time factor $\text{RTF} < 1$ and end-to-end causal latency $< 80\,\text{ms}$ (pose frame → model → streaming vocoder chunk) so it stays playable as an instrument.
+
+### Milestones
+
+1. **Data check:** pick BEAT subset (Apache-2.0) or 1 h self-recording, confirm sync and frame alignment at 50 Hz, extract 1 h of paired pose and log-mel. Report counts, missing-frame rate, and quality.
+2. **Baseline:** train masked two-stream model; evaluate audio → pose and pose → audio on held-out speakers (or held-out sessions if single-speaker) against the four trivial baselines and pose-part ablations.
+3. **Listening test:** vocoded output from pose-only input, judged by ear against the shuffled-pose control and the hand-coded sonifier (`kinetic-sonify`).
+4. **Live:** causal pose → mel with streaming vocoder inside `kinetic-sonify` under the $< 80\,\text{ms}$ latency budget. Only after Milestone 3 sounds promising.
 
 ## Open questions
 
