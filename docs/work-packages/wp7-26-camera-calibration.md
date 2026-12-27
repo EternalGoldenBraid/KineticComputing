@@ -45,6 +45,20 @@ Module inventory, build log and synthetic findings: [WP7.25](/work-packages/wp7-
 
 The covariance excludes calibration error. A wrong pose shows in reprojection and bone lengths, not in the covariance.
 
+## Off-the-shelf alternatives (proposal — not yet accepted)
+
+Survey to avoid reinventing standard geometry while keeping only genuine research contributions. **No code will be replaced until Nicklas accepts.**
+
+| Module | Off-the-shelf alternative | Fit (board-free · N-cam · online · shared bones · uncertainty) | Licence & install cost | Recommendation |
+|---|---|---|---|---|
+| `camgeom.py` (8-pt RANSAC `E`, cheirality, DLT) | **OpenCV** (`findEssentialMat` 5-pt/USAC, `recoverPose`, `triangulatePoints`) | Yes · pairwise (we chain N) · stateless · no · inlier mask only | Apache-2.0; **already installed** (`opencv-python`) | **Adopt / wrap OpenCV** for `E`, pose recovery and triangulation; keep our degeneracy/bootstrap verdict wrapper. 5-pt + USAC is better conditioned than hand-rolled 8-pt. |
+| `intrinsics.py` (Zhang board + radial undistort + `FOV_TABLE`) | **OpenCV** (`calibrateCamera`, `undistortPoints`) | Board-only · per-cam · offline · no · std-dev vectors | Apache-2.0; **already installed** | **Wrap OpenCV** for checkerboard & undistortion; **keep** `FOV_TABLE` + `guess_intrinsics` + JSON identity store. |
+| `calibrate_online.py` (sparse BA + shared bones + verdict gate) | **`scipy.optimize.least_squares`** (already used) · **GTSAM** (iSAM2) · **`pyceres`** · **`pycolmap`** · **`aniposelib`** | `scipy`: generic sparse BA. `gtsam`: incremental iSAM2 + `Marginals` + custom bone factors. `pycolmap`: SIFT image features, not 2D keypoints. `aniposelib`: batch, board-first, no covariance. | `scipy`: BSD-3 (**installed**). `gtsam` 4.3.0: BSD, `cp312` x86_64/aarch64 wheels. `pyceres` 2.6: Apache-2.0, x86_64 wheel. `pycolmap` 4.2.1: BSD-3, x86_64 only. `aniposelib` 0.8.0: BSD, pulls `opencv-contrib-python` (conflicts with `opencv-python`), `jax`, `numba`. | **Keep ours** (already uses `scipy` sparse BA) for articulated hand-bone BA + verdict gate (board-free research contribution). **Evaluate GTSAM** only if real cameras need faster incremental solves or multi-joint factor graphs. Reject `pycolmap` (image features), `aniposelib` (dep conflict/batch), `freemocap` (AGPL-3.0+), `pose2sim` (`opensim` + `PySide6`). |
+| `fuse3d.py` (iterated EKF, 3D posterior + `depth_sd`) | **GTSAM** (sliding-window factor graph) · `aniposelib` / `pose2sim` (offline smoothing) | `gtsam`: yes, factor graph + marginals. `aniposelib`/`pose2sim`: offline batch, no online covariance. | `gtsam`: BSD wheel. | **Keep ours** — online probabilistic 3D inference with explicit covariance is the core research contribution. Revisit GTSAM when adding cross-joint kinematic factors. |
+| `audio_sync.py` & `calibsync.py` (GCC-PHAT + video clap A/V lag) | **`scipy.signal`** (already used) · **`syncstart`** | `scipy.signal`: building blocks. `syncstart`: offline file pairs only, no live stream or A/V hand-clap lag. | `scipy`: BSD-3 (**installed**). `syncstart` 1.1.1: MIT, pulls `matplotlib`. | **Keep ours** — ~150 lines wrapping `scipy.signal` with live ring buffer + A/V latency + `.sync` sidecar. |
+
+*Verification notes:* PyPI JSON API verified on 2026-12-27 for licences, Python 3.12 Linux wheels, and dependencies (`opencv-python` 5.1.0.95, `scipy` 1.18.1, `pycolmap` 4.2.1, `gtsam` 4.3.0, `pyceres` 2.6, `aniposelib` 0.8.0, `freemocap` 1.8.2, `pose2sim` 0.10.51, `syncstart` 1.1.1). *Not verified from primary source:* exact `aniposelib.cameras` regulariser names, whether `pyceres`/`pycolmap` Python bindings expose covariance, and exact paper venues for prior board-free pose calibration work (Puwein et al. ACCV 2014; Takahashi et al. CVPRW 2018; Karashchuk et al. *Anipose* Cell Reports 2021).
+
 ## Status
 
 | Part | State |
@@ -52,8 +66,8 @@ The covariance excludes calibration error. A wrong pose shows in reprojection an
 | Geometry, intrinsics, online calibration, 3D fuser | built, synthetic only |
 | `C` screen, in-app pane (`:calib`), proof panel, clap sync, thumbnails | built, synthetic only; screenshots checked by eye |
 | App wiring (`--calibration`, `.sync`, 2D fallback on fuser error) | built, synthetic only |
-| Per-camera reprojection plot | requested |
-| Off-the-shelf survey (OpenCV, scipy, pycolmap, Anipose, …) | requested; nothing replaced until accepted |
+| Per-camera reprojection plot (`calibproof.ReprojPlot`, `1350576`) | built, synthetic only; `test_f` screenshot reviewed (minor vertical squeeze on bone bars being tightened; `:calib` pane height check pending) |
+| Off-the-shelf survey (above) | proposed; nothing replaced until accepted |
 | Real two-camera, microphone and clap run | **not done** |
 
 ## First live test
@@ -72,7 +86,7 @@ Report: devices that opened, sync offsets and gap, frames to `agree` (or the rea
 ## Gaps and open questions
 
 - Nothing real yet. C930e failed to open at OpenCV index 4 once.
-- `CairnCalibrator` does not yet enable focal refinement or bone lengths by default; a wrong field-of-view entry (Trust, Integrated) can stall calibration. Plumb is wiring this.
+- `CairnCalibrator` does not yet enable focal refinement or bone lengths by default; a wrong field-of-view entry (Trust, Integrated) can stall calibration. Note: enabling `refine_focal=True` + `set_bones(HAND21.edges)` passed all 62 synthetic tests accurately, but dense `pinv(JᵀJ)` in `_refine_focal_result` slowed `test_f` from ~11 s to 94 s — holding off enabling by default until Nicklas decides on the off-the-shelf proposal.
 - Per-node view-dependent bias and radial distortion (C930e at 90° diagonal) are not modelled.
 - No bone factor inside `Fuser3D`; the fusion view still draws 2D ellipses.
 - Should landmark noise be estimated per node and view from real data?
