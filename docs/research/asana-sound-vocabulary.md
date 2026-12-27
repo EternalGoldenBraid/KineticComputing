@@ -27,11 +27,14 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
   - **Acceleration / energy → frequency:** higher acceleration / energy maps to higher frequency (e.g. $f_i = f_0 + k_a \|a_i\|$ or log-frequency mapping; velocity $\|v_i\|$ and jerk $\|j_i\|$ can contribute to pitch or modulate timbre/brightness).
   - **Settling into a pose → frequency-aware cave reverberation:** once motion stops and you settle into a pose, dry excitation ceases and the sound decays through a **cave-like reverberator with frequency-dependent dissipation** (e.g. a Feedback Delay Network with lowpass damping in each feedback loop, giving frequency-dependent decay time $RT_{60}(f)$ — higher frequencies dissipate faster while lower frequencies linger in longer tails, making the dissipation audible by pitch).
 
-## 2. Gravity-aware graph diffusion
+## 2. Gravity-aware graph diffusion *(Phase 2 — documented, deferred from initial prototype)*
 
 - **Gravity vector field:** world-frame unit vector $g$ pointing down.
-- **Kundalini source node $s(t)$:** either fixed by arbitrary choice (e.g. pelvis/spine base, wrist, head) or dynamic — e.g. **the highest node along $-g$ at any instant**:
-  $$s(t) = \arg\max_{i:\,\text{ok}_i} (-g \cdot x_i(t))$$
+- **Kundalini source node $s(t)$:** candidate rules to explore once Phase 1 stateful playback is working:
+  - Fixed / randomly selected node,
+  - Dynamic **highest node along $-g$** at any instant:
+    $$s(t) = \arg\max_{i:\,\text{ok}_i} (-g \cdot x_i(t))$$
+  - **Last node still ringing** (typically the lowest-frequency voice, since frequency-aware dissipation gives lower frequencies the longest tail — linking the acoustic tail directly back into the graph source).
 - **Gravity-biased graph Laplacian $L_g$:** energy $e(t) \in \mathbb{R}^N$ flows along graph edges $(i, j) \in E$ with conductance weighted by edge alignment with gravity (downward edges conduct more strongly than upward edges, controlled by a bias parameter $\beta \ge 0$):
   $$w_{i \to j} = w_0 \exp\!\left(\beta\, g \cdot \frac{x_j - x_i}{\|x_j - x_i\| + \varepsilon}\right)$$
   with directed/weighted out-degree Laplacian $(L_g e)_i = \sum_j w_{i \to j} e_i - \sum_j w_{j \to i} e_j$ (reducing to the standard symmetric Laplacian when $\beta = 0$).
@@ -54,9 +57,15 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 
 ## Smallest first prototype (proposal)
 
-1. Implement the pure math core: smoothed 3rd-order per-node kinematics $(x, v, a, j)$ + gravity-aware Laplacian diffusion $e(t)$ on any `(X, ok, edges)`.
-2. Build a minimal `sounddevice` multi-voice synth bank (one voice per node, smooth parameter slewing so there are no clicks) feeding a **frequency-damped cave reverb** (small FDN with per-delay lowpass damping so $RT_{60}(f)$ is shorter for high frequencies and longer for low frequencies).
-3. Wire a standalone viewer + live single-webcam `mp_pose33` input (plus replay mode for synthetic/logged sequences) with controls for $\beta$ (gravity bias), $D$ (diffusivity), $\lambda$ (decay), reverb decay/damping, and source mode (`highest` vs fixed node).
+**Phase 1 — stateful per-node playback + cave reverb (build first):**
+
+1. Implement the pure kinematic core: smoothed per-node state up to 3rd temporal order $(x, v, a, j)$ on any `(t, X, ok, edges)` stream.
+2. Build a minimal `sounddevice` multi-voice synth bank (one voice per node, smooth parameter slewing so there are no clicks; stillness = silence, acceleration/energy → excitation & frequency) feeding a **frequency-damped cave reverb** (small FDN with per-delay lowpass damping so $RT_{60}(f)$ is shorter for high frequencies and longer for low frequencies).
+3. Wire a standalone viewer + live single-webcam `mp_pose33` input (plus replay mode for synthetic/logged sequences) with controls for frequency mapping and reverb decay/damping.
+
+**Phase 2 — gravity-aware graph diffusion (next in line):**
+
+4. Add the gravity-biased Laplacian $L_g$ diffusion field $e(t)$ with selectable source $s(t)$ (`highest`, fixed/random, or last-ringing/lowest-frequency node) and controls for $\beta$ (gravity bias), $D$ (diffusivity), and $\lambda$ (decay).
 
 ## Open questions
 
