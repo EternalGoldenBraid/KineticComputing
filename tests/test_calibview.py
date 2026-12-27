@@ -259,3 +259,48 @@ def test_live_feed_resolves_two_hands_temporally_for_calibration():
     assert len(cal.calls) > 0
     assert all(set(obs) == {"0:RGB", "4:RGB"} for _, obs in cal.calls)
 
+
+def test_live_feed_background_matches_and_blank_wall_fallback():
+    """LiveFeed extracts background matches at ~1 Hz, feeds CairnCalibrator, and reports fallback cleanly on blank frames."""
+    from kineticcomputing.interface import camgeom as cg
+
+    d = devs(2)
+    cal = cv.CairnCalibrator(d)
+    cal.add(d[0].tag)
+    cal.add(d[1].tag)
+
+    class _Worker:
+        def __init__(self, frame):
+            self.seq, self.t, self.hands, self._frame = 0, 0.0, [], frame
+        def latest(self):
+            return self.seq, self.t, self.hands
+        def latest_frame(self):
+            return self._frame
+        def close(self):
+            pass
+
+    # Blank uniform colour frame -> fallback=True, ok=False, zero exceptions
+    blank = np.full((120, 160, 3), [120, 140, 160], dtype=np.uint8)
+    feed = cv.LiveFeed(cal)
+    feed.workers = {d[0].tag: _Worker(blank), d[1].tag: _Worker(blank)}
+    feed.pump(1.0)
+    st = feed.bg_state[d[1].tag]
+    assert st["ok"] is False and st["fallback"] is True and st["n_inliers"] == 0 and st["reasons"]
+
+    # Textured colour frames with slight perspective shift -> ok=True, fallback=False, matches added to calibrator
+    rng = np.random.default_rng(99)
+    tex = np.zeros((240, 320, 3), dtype=np.uint8)
+    for _ in range(180):
+        x, y = int(rng.integers(20, 300)), int(rng.integers(20, 220))
+        r = int(rng.integers(3, 12))
+        col = tuple(int(c) for c in rng.integers(30, 240, 3))
+        tex[max(y - r, 0):min(y + r, 240), max(x - r, 0):min(x + r, 320)] = col
+    tex_shifted = np.roll(tex, 10, axis=1)
+    feed2 = cv.LiveFeed(cal)
+    feed2.workers = {d[0].tag: _Worker(tex), d[1].tag: _Worker(tex_shifted)}
+    feed2.pump(1.0)
+    st2 = feed2.bg_state[d[1].tag]
+    assert st2["ok"] is True and st2["fallback"] is False and st2["n_inliers"] >= 25
+    assert len(cal.cal.bg_frames) > 0
+
+

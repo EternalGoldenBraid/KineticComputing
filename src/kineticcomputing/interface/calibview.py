@@ -265,6 +265,15 @@ class CairnCalibrator:
     def update(self, t, obs):
         self.cal.update(t, {self.k[tag]: (np.asarray(pts, float) * self.size[tag], ok) for tag, (pts, ok) in obs.items() if tag in self.on})
 
+    def K_of(self, tag):
+        return self.cal.K[self.k[tag]]
+
+    def add_background_matches(self, tag_a: str, tag_b: str, uv_a, uv_b) -> bool:
+        """Feed inlier background pixel matches (in each camera's calibration resolution) into OnlineCalibrator."""
+        if tag_a not in self.on or tag_b not in self.on:
+            return False
+        return bool(self.cal.add_background_matches(self.k[tag_a], self.k[tag_b], uv_a, uv_b))
+
     def reset(self) -> None:
         """Clear accumulated calibration frames while keeping active cameras and known baselines (used on track-pairing revision)."""
         from .calibrate_online import OnlineCalibrator
@@ -316,6 +325,7 @@ class CameraSelect:
         self.proof, self.proof_on, self.entering = ProofPanel(), False, None  # T shows the proof panel, U cycles the view, B enters a baseline
         self.delays, self.syncrun, self.gap = Delays(), None, (float('nan'), 0)  # Z: clap sync; delays are applied by the LiveFeed that pairs the frames
         self.feed_on, self.mirror, self.two_hands, self.pair_status = True, False, False, ""  # V: thumbnails, M: mirror, pair_status: multi-instance pairing state
+        self.bg_state: dict[str, dict] = {}  # tag -> {n_inliers, inlier_ratio, ok, fallback, reasons} from WP7.26b BackgroundMatcher
         self.refresh_saved()
 
     def set_baseline(self, text: str) -> str:
@@ -807,6 +817,7 @@ def run_camera_select(devices, calibrator=None, on_toggle=None, pump=None, size=
         if feed is not None:
             sel.two_hands = bool(getattr(feed, "two_hands", False))
             sel.pair_status = str(getattr(feed, "pair_status", ""))
+            sel.bg_state = dict(getattr(feed, "bg_state", {}))
             if feed.pairer is not None:
                 sel.gap = pair_gap(feed.pairer.skew)
         tg = sel.step(dt)
@@ -830,6 +841,9 @@ class LiveFeed:
         self.syncrun = None  # a SyncRun while Z is active: it is given every hand the workers produce
         self.pairer, self.last, self.two_hands = None, {}, set()  # last: tag -> (pts, ok); two_hands: tags currently seeing >1 hand
         self.track_pairer, self.pair_status = None, ""  # persistent cross-camera TrackPairer + human-readable status for C screen
+        self.bg_matcher, self.bg_state, self._bg_last_t = None, {}, -1e9  # WP7.26b static background feature state per non-ref camera
+        self.bg_interval_s = 1.0  # run background feature extraction at ~1 Hz while calibrating, never 30 Hz
+        self._last_boxes: dict[str, list[tuple[float, float, float, float]]] = {}  # normalised [0,1] hand boxes to mask out
 
     def thumbs(self) -> dict:
         """{tag: (frame RGB or None, landmarks or None, ok or None)} for the screen: the frame is in memory only and is only drawn."""
@@ -886,6 +900,62 @@ class LiveFeed:
                 sizes[tag] = (w, h)
         return cams, sizes
 
+    def _step_background(self, t: float, ref: str) -> None:
+        """Periodically (~1 Hz) extract & match static background features across RGB camera pairs (WP7.26b, in-memory only)."""
+        if not hasattr(self.cal, "add_background_matches") or not hasattr(self.cal, "K_of"):
+            return
+        if t - self._bg_last_t < self.bg_interval_s or ref not in self.workers or len(self.workers) < 2:
+            return
+        self._bg_last_t = t
+        st = self.cal.state() if hasattr(self.cal, "state") else {}
+        others = [tag for tag in self.workers if tag != ref and _get(st.get(tag), "verdict") != "agree"]
+        if not others:
+            return
+        if self.bg_matcher is None:
+            from .bgfeatures import BackgroundMatcher
+
+            self.bg_matcher = BackgroundMatcher()
+
+        def _extract_for(tag: str):
+            f_fn = getattr(self.workers[tag], "latest_frame", None)
+            frame = f_fn() if f_fn else None
+            if frame is None:
+                return None, None, None
+            h, w = frame.shape[:2]
+            boxes = [(x0 * w, y0 * h, x1 * w, y1 * h) for x0, y0, x1, y1 in self._last_boxes.get(tag, ())]
+            feat = self.bg_matcher.extract(frame, boxes=boxes)
+            cal_w, cal_h = getattr(self.cal, "size", {}).get(tag, (w, h))
+            sx, sy = float(w) / float(cal_w), float(h) / float(cal_h)
+            K = np.asarray(self.cal.K_of(tag), float).copy()
+            K[0] *= sx
+            K[1] *= sy
+            return feat, K, (float(cal_w) / float(w), float(cal_h) / float(h))
+
+        f_ref, K_ref, sc_ref = _extract_for(ref)
+        for tag in others:
+            f_cam, K_cam, sc_cam = _extract_for(tag)
+            if f_ref is None or f_cam is None:
+                self.bg_state[tag] = {
+                    "n_inliers": 0,
+                    "inlier_ratio": 0.0,
+                    "ok": False,
+                    "fallback": True,
+                    "reasons": ["a camera is grey/IR or has no frame"],
+                }
+                continue
+            m = self.bg_matcher.match(f_ref, f_cam, K_ref, K_cam)
+            self.bg_state[tag] = {
+                "n_inliers": int(m.n_inliers),
+                "inlier_ratio": float(m.inlier_ratio),
+                "ok": bool(m.ok),
+                "fallback": bool(not m.ok),
+                "reasons": list(m.reasons),
+            }
+            if m.ok:
+                uv_r = m.uv_a * np.array(sc_ref, float)
+                uv_c = m.uv_b * np.array(sc_cam, float)
+                self.cal.add_background_matches(ref, tag, uv_r, uv_c)
+
     def pump(self, t: float) -> None:
         """New hands from every worker are queued by their capture stamp, paired by time (`Pairer`), and cross-camera associated over time (`TrackPairer`)."""
         from .calibpane import Obs
@@ -907,7 +977,12 @@ class LiveFeed:
                 self.two_hands.discard(tag)
             obs_list = [Obs(np.asarray(h.img, float), np.ones(len(h.img), bool), float(h.score), float(h.latency_ms)) for h in valid]
             self.last[tag] = (obs_list[0].pts, obs_list[0].ok) if obs_list else (None, None)
+            self._last_boxes[tag] = [
+                (float(np.nanmin(o.pts[:, 0])), float(np.nanmin(o.pts[:, 1])), float(np.nanmax(o.pts[:, 0])), float(np.nanmax(o.pts[:, 1])))
+                for o in obs_list if np.isfinite(o.pts).any()
+            ]
             pr.push(tag, tt, obs_list)
+        self._step_background(t, pr.ref)
 
         tp = self._track_pairer(pr.ref)
         for tr, got in pr.pairs(float(self.to_ref(pr.ref, time.perf_counter() - self.t0)) if self.to_ref else time.perf_counter() - self.t0):
