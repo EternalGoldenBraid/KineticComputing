@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+import json
 import math
 import os
 from pathlib import Path
@@ -507,6 +508,93 @@ class SonifyController:
     def drain_energy(self) -> None:
         """Smoothly silence the diffusion energy field (DJ calm/reset)."""
         self.diffuser.reset()
+        self._drain_seq = getattr(self, "_drain_seq", 0) + 1
+
+    def export_state(self) -> dict[str, object]:
+        """Snapshot live DJ deck parameters for TUI <-> Sonify Visual sync."""
+        cfg = self.pitch_cfg
+        return {
+            "scene": self.scene,
+            "graph": self.graph,
+            "max_people": self.max_people,
+            "voice_preset": self.voice_preset,
+            "timbre": self.bank.timbre,
+            "tuning": self.tuning,
+            "root_hz": float(self.root_hz),
+            "master_gain": float(self.master_gain),
+            "muted": bool(self.muted),
+            "reverb_mix": float(self.bank.reverb_mix),
+            "reverb_decay": float(self.bank.reverb_decay),
+            "diffusivity": float(self.diffuser.diffusivity),
+            "decay": float(self.diffuser.decay),
+            "gravity_beta": float(self.diffuser.gravity_beta),
+            "paused": bool(self.diffuser.paused),
+            "f_min": float(cfg.f_min),
+            "f_max": float(cfg.f_max),
+            "height_anchor": float(cfg.height_anchor),
+            "node_span_oct": float(cfg.node_span_oct),
+            "gravity_bias": float(cfg.gravity_bias),
+            "drain_seq": int(getattr(self, "_drain_seq", 0)),
+        }
+
+    def apply_state(self, data: dict[str, object]) -> tuple[bool, bool]:
+        """Apply a synced DJ deck snapshot. Returns ``(graph_changed, people_changed)``."""
+        graph_changed = False
+        people_changed = False
+        g = data.get("graph")
+        if isinstance(g, str) and g in SKELETONS and g != self.graph:
+            self.set_graph(g)
+            graph_changed = True
+        mp = data.get("max_people")
+        if isinstance(mp, (int, float)) and int(mp) != self.max_people:
+            self.set_max_people(int(mp))
+            people_changed = True
+        vp = data.get("voice_preset")
+        if isinstance(vp, str) and vp in GRAPH_VOICE_PRESETS.get(self.graph, {}):
+            self.voice_preset = vp
+        timbre = data.get("timbre")
+        if isinstance(timbre, str) and timbre in TIMBRE_MODES:
+            self.bank.timbre = timbre
+        tuning = data.get("tuning")
+        if isinstance(tuning, str) and tuning in TUNING_MODES:
+            self.tuning = tuning
+        if "root_hz" in data:
+            self.root_hz = float(data["root_hz"])  # type: ignore[arg-type]
+        if "master_gain" in data:
+            self.master_gain = float(np.clip(float(data["master_gain"]), 0.0, 1.5))  # type: ignore[arg-type]
+        if "muted" in data:
+            self.muted = bool(data["muted"])
+            if self.muted:
+                self.bank.set_targets(self._last_freqs, np.zeros_like(self._last_gains))
+        if "reverb_mix" in data:
+            self.bank.reverb_mix = float(data["reverb_mix"])  # type: ignore[arg-type]
+        if "reverb_decay" in data:
+            self.bank.reverb_decay = float(data["reverb_decay"])  # type: ignore[arg-type]
+        if "diffusivity" in data:
+            self.diffuser.diffusivity = float(data["diffusivity"])  # type: ignore[arg-type]
+        if "decay" in data:
+            self.diffuser.decay = float(data["decay"])  # type: ignore[arg-type]
+        if "gravity_beta" in data:
+            self.diffuser.gravity_beta = float(data["gravity_beta"])  # type: ignore[arg-type]
+        if "paused" in data:
+            self.diffuser.paused = bool(data["paused"])
+        self.pitch_cfg = replace(
+            self.pitch_cfg,
+            f_min=float(data.get("f_min", self.pitch_cfg.f_min)),  # type: ignore[arg-type]
+            f_max=float(data.get("f_max", self.pitch_cfg.f_max)),  # type: ignore[arg-type]
+            height_anchor=float(data.get("height_anchor", self.pitch_cfg.height_anchor)),  # type: ignore[arg-type]
+            node_span_oct=float(data.get("node_span_oct", self.pitch_cfg.node_span_oct)),  # type: ignore[arg-type]
+            gravity_bias=float(data.get("gravity_bias", self.pitch_cfg.gravity_bias)),  # type: ignore[arg-type]
+        )
+        scene = data.get("scene")
+        if isinstance(scene, str):
+            self.scene = scene
+        cur_seq = int(getattr(self, "_drain_seq", 0))
+        dseq = int(data.get("drain_seq", cur_seq))  # type: ignore[arg-type]
+        if dseq > cur_seq:
+            self.diffuser.reset()
+            self._drain_seq = dseq
+        return graph_changed, people_changed
 
     def apply_scene(self, scene: str) -> str:
         """Apply a named dance/yoga performance preset in one step."""
@@ -1099,24 +1187,27 @@ class SonifyViewer:
         surf.blit(title, (x0, y))
         y += 28
 
-        # Badges row
+        # Badges row (matching TUI DJ deck)
+        scene_lbl = controller.scene.replace("-", " ").upper()
         src_col = T.MIST if source_label == "SYNTHETIC" else T.SAGE
         aud_col = T.SAGE if audio_status.startswith("AUDIO") else (T.ACCENT if audio_status == "MUTED" else T.DIM)
         bx = x0
-        for label, col in ((source_label, src_col), (audio_status, aud_col)):
-            max_pill_w = max(80, x0 + w - bx - 14)
+        for label, col in ((scene_lbl, T.GOLD), (source_label, src_col), (audio_status, aud_col)):
+            max_pill_w = max(72, x0 + w - bx - 14)
             ts = self.font_mono.render(T.fit(self.font_mono, label, max_pill_w), True, col)
-            pill = pg.Rect(bx, y, ts.get_width() + 14, 22)
+            pill = pg.Rect(bx, y, ts.get_width() + 12, 22)
             pg.draw.rect(surf, T.RAISED, pill, border_radius=5)
             pg.draw.rect(surf, col, pill, width=1, border_radius=5)
-            surf.blit(ts, (pill.left + 7, pill.top + 3))
-            bx = pill.right + 8
+            surf.blit(ts, (pill.left + 6, pill.top + 3))
+            bx = pill.right + 6
         y += 32
 
         # Runtime parameters (2x2 cards)
         cfg = controller.pitch_cfg
-        band_lbl = f"{cfg.f_min:.0f}-{cfg.f_max:.0f} Hz"
-        mode_short = "cont" if cfg.mode == "continuous" else ("harm" if cfg.mode == "harmonic" else f"{cfg.edo_steps}-EDO")
+        timbre_short = {"cello-string": "c-string", "cello-modal": "c-modal"}.get(
+            controller.bank.timbre, controller.bank.timbre
+        )
+        tuning_short = {"continuous": "cont", "pentatonic": "penta"}.get(controller.tuning, controller.tuning)
         graph_short = "pose33" if controller.graph == "mp_pose33" else controller.graph
         diff = controller.diffuser
         if diff.diffusivity <= 0.0:
@@ -1129,9 +1220,9 @@ class SonifyViewer:
             diff_lbl = f"D={diff.diffusivity:.1f} · rev {controller.bank.reverb_decay:.2f}"
             diff_col = T.GOLD
         cards = (
-            ("TIMBRE / MODE", f"{controller.bank.timbre} · {mode_short}", T.ACCENT, cfg.quant_strength),
-            ("BAND / GRAVITY", f"{controller.spectral_preset} · grav {cfg.gravity_bias:.1f}", T.MIST, cfg.gravity_bias),
-            ("GRAPH / VOICES", f"{graph_short} · {controller.voice_preset}", T.SAGE, None),
+            ("TIMBRE / TUNING", f"{timbre_short} · {tuning_short}", T.ACCENT, controller.master_gain / 1.5),
+            ("BAND / GRAVITY", f"{cfg.f_min:.0f}-{cfg.f_max:.0f}Hz · g {cfg.gravity_bias:.1f}", T.MIST, cfg.gravity_bias),
+            ("GRAPH / PEOPLE", f"{graph_short} · {controller.max_people}p · {len(controller.active_nodes())}v", T.SAGE, None),
             ("DIFFUSION / REV", diff_lbl, diff_col, diff.diffusivity / 2.5),
         )
         cw = (w - 10) // 2
@@ -1194,8 +1285,8 @@ class SonifyViewer:
         # Footer with key bindings
         fy = rect.bottom - 38
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "T timb · G grp · M mode · [/] · Q/q · B · D/d grav"
-        f2 = "L/l diff · P play · V vox · R/r · C · A · I · F · Spc"
+        f1 = "F1-F5 scene · T timb · G grp · L/l diff · P freeze · Spc mute"
+        f2 = "C cam · A aud · I img · F full · V vox · R/r rev · Esc quit"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
         surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
 
@@ -1235,6 +1326,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--diffusivity", type=float, default=0.4, help="graph Laplacian diffusivity D (0 = Phase 1 independent voices, default: 0.4)")
     p.add_argument("--diffusion-beta", type=float, default=1.5, help="gravity drift bias beta on graph edges (default: 1.5)")
     p.add_argument("--max-people", type=int, default=None, help="maximum simultaneous people/graphs in view (default: 2 for camera, 1 for synthetic)")
+    p.add_argument("--scene", choices=DJ_SCENES, default=None, help="initial DJ scene (yoga-flow, stillness-cascade, ecstatic-dance, hand-harp, raw-physics)")
+    p.add_argument("--sync-state", type=str, default=None, help="optional JSON state file written by Kinetic DJ TUI for live remote control")
     p.add_argument("--tui", action="store_true", help="launch the AudioViz-style Textual TUI instead of the pygame window")
     p.add_argument("--ir", type=str, default=None, help="optional WAV impulse response to extract modal basis from")
     p.add_argument("--audio-device", type=int, default=None, help="sounddevice output device index (see --list-devices)")
@@ -1317,6 +1410,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         diffusion_beta=float(args.diffusion_beta),
         max_people=max_ppl,
     )
+    if getattr(args, "scene", None):
+        controller.apply_scene(args.scene)
+        source.set_graph(controller.graph)
 
     engine: AudioEngine | None = None
     audio_ok = False
@@ -1355,16 +1451,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         pg = viewer.pg
+        sync_path = Path(args.sync_state) if getattr(args, "sync_state", None) else None
+        last_sync_mtime: float = 0.0
+        scene_keys = {
+            pg.K_F1: "yoga-flow",
+            pg.K_F2: "stillness-cascade",
+            pg.K_F3: "ecstatic-dance",
+            pg.K_F4: "hand-harp",
+            pg.K_F5: "raw-physics",
+        }
         clock = pg.time.Clock()
         t0 = time.perf_counter()
         running = True
         while running:
+            if sync_path is not None:
+                try:
+                    st = sync_path.stat()
+                    if st.st_mtime > last_sync_mtime:
+                        last_sync_mtime = st.st_mtime
+                        data = json.loads(sync_path.read_text(encoding="utf-8"))
+                        g_chg, p_chg = controller.apply_state(data)
+                        if g_chg and hasattr(source, "set_graph"):
+                            source.set_graph(controller.graph)
+                        if p_chg and hasattr(source, "set_max_people"):
+                            source.set_max_people(controller.max_people)
+                        if engine is not None and engine.bank is not controller.bank:
+                            engine.bank = controller.bank
+                except (OSError, ValueError):
+                    pass
             for ev in pg.event.get():
                 if ev.type == pg.QUIT:
                     running = False
                 elif ev.type == pg.KEYDOWN:
                     if ev.key == pg.K_ESCAPE:
                         running = False
+                    elif ev.key in scene_keys:
+                        controller.apply_scene(scene_keys[ev.key])
+                        if hasattr(source, "set_graph"):
+                            source.set_graph(controller.graph)
+                        if engine is not None and engine.bank is not controller.bank:
+                            engine.bank = controller.bank
                     elif ev.key == pg.K_g:
                         nxt_graph = controller.cycle_graph()
                         source.set_graph(nxt_graph)

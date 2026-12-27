@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import math
 import os
+from pathlib import Path
 import sys
+import tempfile
 import time
 from typing import Any, Iterator
 
@@ -626,6 +629,21 @@ class SonifyTUI(App):
         self._spec_cols = 56
         self._spec = np.zeros((self._spec_bins, self._spec_cols), dtype=np.float32)
         self._tick_count = 0
+        self._sync_state_path = Path(tempfile.gettempdir()) / "kinetic-dj-state.json"
+        self._last_state_json: str = ""
+
+    def _publish_sync_state(self) -> None:
+        """Atomically publish live DJ deck state so Sonify Visual mirrors every TUI control."""
+        try:
+            payload = json.dumps(self.ctrl.export_state(), sort_keys=True)
+            if payload == self._last_state_json:
+                return
+            self._last_state_json = payload
+            tmp = self._sync_state_path.with_suffix(".tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self._sync_state_path)
+        except OSError:
+            pass
 
     def compose(self) -> ComposeResult:
         yield Static(id="perf-bar")
@@ -661,10 +679,14 @@ class SonifyTUI(App):
                         self._yield_camera_to_child()
                     extra_list: list[str] = []
                     if k == "sonify-visual":
+                        self._publish_sync_state()
                         if self.use_synthetic:
                             extra_list.append("--synthetic")
                         else:
                             extra_list.extend(["--camera", str(self.camera_index)])
+                        if self.ctrl.scene in DJ_SCENES:
+                            extra_list.extend(["--scene", self.ctrl.scene])
+                        extra_list.extend(["--sync-state", str(self._sync_state_path)])
                         if self.no_audio:
                             extra_list.append("--no-audio")
                     self.launcher.start(k, extra_args=tuple(extra_list))
@@ -967,6 +989,8 @@ class SonifyTUI(App):
         ctrl_w.update(self._render_controls())
         vox_w.update(self._render_voices())
         self.query_one("#perf-bar", Static).update(self._render_perf_bar())
+        if self.launcher.is_running("sonify-visual"):
+            self._publish_sync_state()
 
         bar_w.update(
             Text(

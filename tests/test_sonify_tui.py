@@ -181,3 +181,26 @@ def test_sonify_tui_cli_renders_to_real_pty() -> None:
             proc.wait(timeout=2)
         os.close(master)
     assert len(buf) > 1024, f"TUI produced only {len(buf)} bytes on a real PTY"
+
+
+def test_sonify_controller_state_sync_roundtrip() -> None:
+    from kineticcomputing.sonify.app import SonifyController
+
+    tui_ctrl = SonifyController(graph="mp_pose33", max_people=2)
+    app_ctrl = SonifyController(graph="mp_pose33", max_people=2)
+
+    tui_ctrl.apply_scene("ecstatic-dance")
+    tui_ctrl.master_gain = 1.2
+    tui_ctrl.muted = True
+    g_chg, p_chg = app_ctrl.apply_state(tui_ctrl.export_state())
+    assert not g_chg and not p_chg
+    assert app_ctrl.scene == "ecstatic-dance"
+    assert app_ctrl.tuning == tui_ctrl.tuning
+    assert app_ctrl.master_gain == 1.2
+    assert app_ctrl.muted is True
+
+    tui_ctrl.apply_scene("hand-harp")
+    g_chg, p_chg = app_ctrl.apply_state(tui_ctrl.export_state())
+    assert g_chg is True
+    assert app_ctrl.graph == "hand21"
+    assert app_ctrl.scene == "hand-harp"
