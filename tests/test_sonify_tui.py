@@ -76,3 +76,29 @@ def test_sonify_tui_multi_person_and_multi_output_toggle() -> None:
             assert 99 not in app.selected_audio_devices
 
     asyncio.run(_run())
+
+
+def test_sonify_tui_launches_and_stops_companion_app_from_apps_tab(monkeypatch) -> None:
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+
+    async def _run() -> None:
+        app = SonifyTUI(synthetic=True, no_audio=True)
+        async with app.run_test(size=(124, 34)) as pilot:
+            await pilot.press("6")
+            assert app.tab_idx == 5
+            assert app.launcher.running_count() == 0
+
+            # Press Enter on first Apps row (Sonify Visual) to spawn it
+            await pilot.press("enter")
+            await asyncio.sleep(0.5)
+            assert app.launcher.is_running("sonify-visual") is True
+            assert app.launcher.running_count() == 1
+
+            # Press Enter again to stop it cleanly
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.launcher.is_running("sonify-visual") is False
+            assert app.launcher.running_count() == 0
+
+    asyncio.run(_run())

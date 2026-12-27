@@ -567,6 +567,7 @@ class SonifyTUI(App):
         super().__init__()
         self.use_synthetic = synthetic
         self.camera_index = camera
+        self._camera_yielded = False
         self.no_audio = no_audio
         self.audio_device = audio_device
         self.selected_audio_devices: list[int | None] = [audio_device] if audio_device is not None else [None]
@@ -638,10 +639,14 @@ class SonifyTUI(App):
 
             def _set(_c, v, k=key) -> None:
                 if bool(v):
+                    if not self.use_synthetic:
+                        self._yield_camera_to_child()
                     extra = ("--synthetic",) if (k == "sonify-visual" and self.use_synthetic) else ()
                     self.launcher.start(k, extra_args=extra)
                 else:
                     self.launcher.stop(k)
+                    if not self.use_synthetic and self.launcher.running_count() == 0:
+                        self._reclaim_camera()
 
             out.append(
                 Control(
@@ -723,7 +728,36 @@ class SonifyTUI(App):
         cat = TABS[self.tab_idx][0]
         return [c for c in self.controls if c.category == cat]
 
+    def _yield_camera_to_child(self) -> None:
+        """Release the V4L2 camera so a launched companion app can open it."""
+        if self._camera_yielded or isinstance(self.source, SyntheticPoseSource):
+            return
+        if hasattr(self.source, "close"):
+            try:
+                self.source.close()
+            except Exception:
+                pass
+        self._camera_yielded = True
+        self.source_label = f"cam:{self.camera_index} (in child)"
+
+    def _reclaim_camera(self) -> None:
+        """Re-open the camera once all launched companion apps have exited."""
+        if not self._camera_yielded or self.use_synthetic:
+            return
+        self._camera_yielded = False
+        self.source = _open_source(
+            synthetic=False, camera=self.camera_index, graph=self.ctrl.graph, max_people=self.ctrl.max_people
+        )
+        self.source_label = (
+            "synthetic" if isinstance(self.source, SyntheticPoseSource) else f"cam:{self.camera_index}"
+        )
+
     def _sync_source_graph(self) -> None:
+        if self._camera_yielded:
+            if self.launcher.running_count() == 0:
+                self._reclaim_camera()
+            else:
+                return
         if getattr(self.source, "graph", None) != self.ctrl.graph:
             if isinstance(self.source, SyntheticPoseSource):
                 self.source = SyntheticPoseSource(graph=self.ctrl.graph, max_people=self.ctrl.max_people)
@@ -737,6 +771,9 @@ class SonifyTUI(App):
 
     def _tick(self) -> None:
         self._sync_source_graph()
+        if self._camera_yielded:
+            self._render_all()
+            return
         t = time.monotonic() - self._t0
         if isinstance(self.source, SyntheticPoseSource):
             X, ok = self.source.sample(t)
