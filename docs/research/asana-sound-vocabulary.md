@@ -55,7 +55,7 @@ Yoga asanas and vinyasa sequences are **not required** for the core system; they
 - **Reuse shared computational blocks, avoid blind duplication or over-constraining:** import existing graph definitions (`MP_POSE33`, etc.) and camera/pose capture blocks rather than re-implementing them, while keeping `sonify` cleanly packaged with a narrow public API so it — and the underlying pose-graph blocks — can be imported at the repo level or from outside this repository in the future.
 - **Clean input contract:** `(t, X (N, 3), ok (N,), edges)` — decoupled from sensing and inference (`AGENTS.md`).
   - **Now:** single webcam (`mp_pose33`) or replay from recorded pose logs / synthetic test trajectories.
-  - **Later:** plug directly into Kinetic Computing's calibrated multi-camera 3D `mp_pose33` stream (`UnifiedStream` / `MultiFuser3D`), which will help significantly in low light and under self-occlusion.
+  - **Later:** plug directly into Kinetic Computing's calibrated multi-camera 3D stream (`UnifiedStream` / `MultiFuser3D`) and future IMUs. Combining independent sensors reduces net observation variance ($\sigma^2_{\text{fused}} < \sigma^2_{\text{single}}$) without over-smoothing away fast motion — while calibration remains the shared bottleneck with the main kinematic UI. Notably, sonification also acts as an **auditory diagnostic** for calibration and fusion quality: jitter, drift, or cross-view reprojection jumps become immediately audible ("brought to the ear") even when a visual trace looks superficially smooth.
 
 ## 4. Role of yoga asanas (optional test / dev set)
 

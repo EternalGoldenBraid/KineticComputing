@@ -14,8 +14,10 @@ from typing import Sequence
 import numpy as np
 
 from kineticcomputing.interface import theme as T
-from kineticcomputing.interface.graph import MP_POSE33
+from kineticcomputing.interface.graph import MP_POSE33, SKELETONS, Skeleton
 from kineticcomputing.sonify.kinematics import (
+    GRAPH_NAMES,
+    GRAPH_VOICE_PRESETS,
     KinematicState,
     KinematicTracker,
     PitchConfig,
@@ -23,7 +25,15 @@ from kineticcomputing.sonify.kinematics import (
     VOICE_PRESETS,
     map_kinematics_to_voices,
 )
-from kineticcomputing.sonify.synth import AudioEngine, VoiceBank, list_output_devices
+from kineticcomputing.sonify.synth import (
+    AudioEngine,
+    ModalBasis,
+    TIMBRE_MODES,
+    VoiceBank,
+    default_cello_basis,
+    list_output_devices,
+    load_ir_wav,
+)
 
 WIDTH = 960
 HEIGHT = 540
@@ -59,9 +69,17 @@ class SyntheticPoseSource:
       [6.5, 8.0)  still  — rest hold
     """
 
-    def __init__(self, period: float = 8.0):
+    def __init__(self, period: float = 8.0, graph: str = "mp_pose33"):
+        if graph not in SKELETONS:
+            raise ValueError(f"Unknown graph {graph!r}; expected one of {tuple(SKELETONS)}")
         self.period = float(period)
+        self.graph = graph
         self.label = "SYNTHETIC"
+
+    def set_graph(self, graph: str) -> None:
+        if graph not in SKELETONS:
+            raise ValueError(f"Unknown graph {graph!r}")
+        self.graph = graph
 
     def phase_name(self, t: float) -> str:
         tm = float(t) % self.period
@@ -90,9 +108,62 @@ class SyntheticPoseSource:
             return a, 1.0 * math.sin(math.pi * a)
         return 0.0, 0.0
 
+    def _sample_hand(self, alpha: float, arc: float) -> tuple[np.ndarray, np.ndarray]:
+        """21-node synthetic hand: wrist sway + finger spread/curl."""
+        X = np.zeros((21, 3), dtype=float)
+        ok = np.ones(21, dtype=bool)
+        wx = 0.18 * arc
+        wy = -0.50 + 0.16 * alpha
+        X[0] = (wx, wy, 0.0)
+        angles = (-0.75, -0.28, 0.0, 0.28, 0.56)
+        lengths = (0.14, 0.18, 0.20, 0.18, 0.15)
+        spread = 0.65 + 0.55 * alpha
+        for f, (ang, seg) in enumerate(zip(angles, lengths)):
+            a = ang * spread
+            base_x = wx + 0.22 * math.sin(a)
+            base_y = wy + 0.22 * math.cos(a)
+            curl = (1.0 - alpha) * 0.45
+            cur = np.array([base_x, base_y, 0.0])
+            for j in range(4):
+                idx = 1 + 4 * f + j
+                if j == 0:
+                    X[idx] = cur
+                else:
+                    ang_j = a + (0.12 * j * curl * (1.0 if f < 2 else -1.0))
+                    step = seg * (0.95 ** j) * (1.0 - 0.18 * curl)
+                    cur = cur + np.array([step * math.sin(ang_j), step * math.cos(ang_j), 0.05 * j * curl])
+                    X[idx] = cur
+        return X, ok
+
+    def _sample_face(self, alpha: float, arc: float) -> tuple[np.ndarray, np.ndarray]:
+        """10-node synthetic face (FACE10): nod, slight turn, brow raise & mouth open."""
+        X = np.zeros((10, 3), dtype=float)
+        ok = np.ones(10, dtype=bool)
+        cx = 0.16 * arc
+        cy = 0.14 * alpha
+        brow_lift = 0.09 * alpha
+        jaw_drop = 0.14 * arc
+        # FACE10 order: nose_tip, chin, right_eye_outer, right_eye_inner, left_eye_inner,
+        #               left_eye_outer, mouth_right, mouth_left, right_brow, left_brow
+        X[0] = (cx, cy + 0.02, 0.12)
+        X[1] = (cx, cy - 0.44 - jaw_drop, 0.04)
+        X[2] = (cx - 0.34, cy + 0.20, 0.0)
+        X[3] = (cx - 0.12, cy + 0.20, 0.03)
+        X[4] = (cx + 0.12, cy + 0.20, 0.03)
+        X[5] = (cx + 0.34, cy + 0.20, 0.0)
+        X[6] = (cx - 0.18, cy - 0.20 - 0.4 * jaw_drop, 0.06)
+        X[7] = (cx + 0.18, cy - 0.20 - 0.4 * jaw_drop, 0.06)
+        X[8] = (cx - 0.26, cy + 0.34 + brow_lift, 0.02)
+        X[9] = (cx + 0.26, cy + 0.34 + brow_lift, 0.02)
+        return X, ok
+
     def sample(self, t: float) -> tuple[np.ndarray, np.ndarray]:
-        """Return (X (33, 3), ok (33,)) in body-relative coords (x right, y up, z forward)."""
+        """Return (X (N, 3), ok (N,)) in body-relative coords for the active graph."""
         alpha, arc = self._progress(t)
+        if self.graph == "hand21":
+            return self._sample_hand(alpha, arc)
+        if self.graph == "face10":
+            return self._sample_face(alpha, arc)
         X = np.zeros((MP_POSE33.n, 3), dtype=float)
         ok = np.ones(MP_POSE33.n, dtype=bool)
 
@@ -192,18 +263,19 @@ def normalise_pose2d(
     clip_to_frame: bool = True,
     frame_margin: float = 0.02,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Convert MediaPipe 2D normalised image landmarks (33, 2) to body-relative 3D coords (33, 3).
+    """Convert MediaPipe 2D normalised image landmarks (N, 2) to body-relative 3D coords (N, 3).
 
     When `clip_to_frame` is True, landmarks outside `[frame_margin, 1 - frame_margin]` in image space
-    are masked out (`ok = False`) so hallucinated off-screen limbs do not inject noise.
+    are masked out (`ok = False`) so hallucinated off-screen landmarks do not inject noise.
     """
     pts = np.asarray(pts, dtype=float)
+    n_nodes = pts.shape[0]
     ok_b = np.asarray(ok, dtype=bool).copy()
     if clip_to_frame:
         m = float(frame_margin)
         in_frame = (pts[:, 0] >= m) & (pts[:, 0] <= 1.0 - m) & (pts[:, 1] >= m) & (pts[:, 1] <= 1.0 - m)
         ok_b &= in_frame
-    X = np.zeros((MP_POSE33.n, 3), dtype=float)
+    X = np.zeros((n_nodes, 3), dtype=float)
     scale_x = 2.0 * min(float(aspect), 1.5)
     x = (0.5 - pts[:, 0] if mirror else pts[:, 0] - 0.5) * scale_x
     y = (0.5 - pts[:, 1]) * 2.0
@@ -214,36 +286,74 @@ def normalise_pose2d(
 
 
 class LivePoseSource:
-    """Thin wrapper around `CameraWorker` with `graphs=("mp_pose33",)`."""
+    """Thin wrapper around `CameraWorker` supporting `mp_pose33`, `hand21`, and `face10`."""
 
-    def __init__(self, camera_index: int = 0, mirror: bool = True, clip_to_frame: bool = True):
+    def __init__(
+        self,
+        camera_index: int = 0,
+        mirror: bool = True,
+        clip_to_frame: bool = True,
+        graph: str = "mp_pose33",
+    ):
         from kineticcomputing.interface.sources import Cam, CameraWorker
 
+        if graph not in SKELETONS:
+            raise ValueError(f"Unknown graph {graph!r}; expected one of {tuple(SKELETONS)}")
         self.camera_index = int(camera_index)
         self.mirror = bool(mirror)
         self.clip_to_frame = bool(clip_to_frame)
+        self.graph = graph
         self.label = f"LIVE CAM {self.camera_index}"
         self._worker = CameraWorker(Cam(self.camera_index), time.perf_counter())
-        self._worker.graphs = ("mp_pose33",)
+        self._worker.graphs = (graph,)
         self._last_seq = 0
-        self._last_X = np.zeros((MP_POSE33.n, 3), dtype=float)
-        self._last_ok = np.zeros(MP_POSE33.n, dtype=bool)
+        n = SKELETONS[graph].n
+        self._last_X = np.zeros((n, 3), dtype=float)
+        self._last_ok = np.zeros(n, dtype=bool)
+
+    def set_graph(self, graph: str) -> None:
+        if graph not in SKELETONS:
+            raise ValueError(f"Unknown graph {graph!r}")
+        self.graph = graph
+        self._worker.graphs = (graph,)
+        self._last_seq = 0
+        n = SKELETONS[graph].n
+        self._last_X = np.zeros((n, 3), dtype=float)
+        self._last_ok = np.zeros(n, dtype=bool)
 
     def sample_observation(self, t: float) -> tuple[np.ndarray, np.ndarray] | None:
         """Return (X, ok) only when a new camera capture has arrived; None between captures."""
         del t
+        n = SKELETONS[self.graph].n
+        if self.graph == "hand21":
+            seq, _wt, hfs = self._worker.latest()
+            if seq == self._last_seq:
+                return None
+            self._last_seq = seq
+            valid = [hf for hf in (hfs or ()) if hf.img is not None]
+            if valid:
+                best = max(valid, key=lambda h: float(getattr(h, "confidence", 1.0)))
+                pts = np.asarray(best.img, dtype=float)[:, :2]
+                vis = np.asarray(best.vis, dtype=float) if best.vis is not None else np.ones(n, dtype=float)
+                self._last_X, self._last_ok = normalise_pose2d(
+                    pts, vis >= 0.4, aspect=self._worker.aspect, mirror=self.mirror, clip_to_frame=self.clip_to_frame
+                )
+            else:
+                self._last_ok = np.zeros(n, dtype=bool)
+            return self._last_X.copy(), self._last_ok.copy()
+
         seq, _wt, gmap = self._worker.latest_graphs()
         if seq == self._last_seq:
             return None
         self._last_seq = seq
-        poses = gmap.get("mp_pose33") or []
-        if poses:
-            pts, ok, _score = max(poses, key=lambda p: p[2])
+        dets = gmap.get(self.graph) or []
+        if dets:
+            pts, ok, _score = max(dets, key=lambda p: p[2])
             self._last_X, self._last_ok = normalise_pose2d(
                 pts, ok, aspect=self._worker.aspect, mirror=self.mirror, clip_to_frame=self.clip_to_frame
             )
         else:
-            self._last_ok = np.zeros(MP_POSE33.n, dtype=bool)
+            self._last_ok = np.zeros(n, dtype=bool)
         return self._last_X.copy(), self._last_ok.copy()
 
     def sample(self, t: float) -> tuple[np.ndarray, np.ndarray]:
@@ -264,16 +374,32 @@ class SonifyController:
         tracker: KinematicTracker | None = None,
         pitch_cfg: PitchConfig | None = None,
         bank: VoiceBank | None = None,
-        voice_preset: str = "major13",
+        graph: str = "mp_pose33",
+        voice_preset: str | None = None,
         spectral_preset: str = "mid",
+        timbre: str = "sine",
+        modal_basis: ModalBasis | None = None,
         muted: bool = False,
         paused: bool = False,
     ):
-        self.tracker = tracker if tracker is not None else KinematicTracker(MP_POSE33.n)
+        if graph not in SKELETONS:
+            raise ValueError(f"Unknown graph {graph!r}; expected one of {tuple(SKELETONS)}")
+        self.graph = graph
+        self.skeleton: Skeleton = SKELETONS[graph]
+        n = self.skeleton.n
+        self.tracker = tracker if tracker is not None else KinematicTracker(n)
         self.pitch_cfg = pitch_cfg if pitch_cfg is not None else PitchConfig()
-        self.bank = bank if bank is not None else VoiceBank(MP_POSE33.n)
-        if voice_preset not in VOICE_PRESETS:
-            raise ValueError(f"Unknown voice_preset {voice_preset!r}; expected one of {tuple(VOICE_PRESETS)}")
+        self.modal_basis = modal_basis if modal_basis is not None else default_cello_basis()
+        self.bank = (
+            bank
+            if bank is not None
+            else VoiceBank(n, timbre=timbre, modal_basis=self.modal_basis)
+        )
+        presets = GRAPH_VOICE_PRESETS[graph]
+        if voice_preset is None:
+            voice_preset = next(iter(presets))
+        if voice_preset not in presets:
+            raise ValueError(f"Unknown voice_preset {voice_preset!r} for {graph}; expected one of {tuple(presets)}")
         if spectral_preset not in SPECTRAL_PRESETS:
             raise ValueError(f"Unknown spectral_preset {spectral_preset!r}; expected one of {tuple(SPECTRAL_PRESETS)}")
         self.voice_preset = voice_preset
@@ -281,11 +407,46 @@ class SonifyController:
         self.muted = bool(muted)
         self.paused = bool(paused)
         self._last_state: KinematicState | None = None
-        self._last_freqs = np.full(MP_POSE33.n, self.pitch_cfg.f_min, dtype=float)
-        self._last_gains = np.zeros(MP_POSE33.n, dtype=float)
+        self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
+        self._last_gains = np.zeros(n, dtype=float)
+
+    def active_nodes(self) -> tuple[int, ...]:
+        return GRAPH_VOICE_PRESETS[self.graph][self.voice_preset]
+
+    def set_graph(self, graph: str) -> str:
+        """Switch active skeleton graph (`mp_pose33`, `hand21`, `face10`) cleanly."""
+        if graph not in SKELETONS:
+            raise ValueError(f"Unknown graph {graph!r}")
+        self.graph = graph
+        self.skeleton = SKELETONS[graph]
+        n = self.skeleton.n
+        self.tracker = KinematicTracker(n)
+        self.bank = VoiceBank(
+            n,
+            sr=self.bank.sr,
+            reverb_mix=self.bank.reverb_mix,
+            reverb_decay=self.bank.reverb_decay,
+            timbre=self.bank.timbre,
+            modal_basis=self.modal_basis,
+        )
+        self.voice_preset = next(iter(GRAPH_VOICE_PRESETS[graph]))
+        self._last_state = None
+        self._last_freqs = np.full(n, self.pitch_cfg.f_min, dtype=float)
+        self._last_gains = np.zeros(n, dtype=float)
+        return self.graph
+
+    def cycle_graph(self) -> str:
+        idx = GRAPH_NAMES.index(self.graph) if self.graph in GRAPH_NAMES else -1
+        return self.set_graph(GRAPH_NAMES[(idx + 1) % len(GRAPH_NAMES)])
+
+    def cycle_timbre(self) -> str:
+        idx = TIMBRE_MODES.index(self.bank.timbre) if self.bank.timbre in TIMBRE_MODES else -1
+        nxt = TIMBRE_MODES[(idx + 1) % len(TIMBRE_MODES)]
+        self.bank.timbre = nxt
+        return nxt
 
     def _apply_state(self, state: KinematicState) -> tuple[KinematicState, np.ndarray, np.ndarray]:
-        active = VOICE_PRESETS[self.voice_preset]
+        active = self.active_nodes()
         freqs, gains = map_kinematics_to_voices(state, self.pitch_cfg, active_nodes=active)
         out_gains = np.zeros_like(gains) if self.muted else gains
         self.bank.set_targets(freqs, out_gains)
@@ -296,7 +457,7 @@ class SonifyController:
 
     def step(self, t: float, X: np.ndarray, ok: np.ndarray) -> tuple[KinematicState, np.ndarray, np.ndarray]:
         if self.paused and self._last_state is not None:
-            zeros = np.zeros(MP_POSE33.n, dtype=float)
+            zeros = np.zeros(self.skeleton.n, dtype=float)
             self.bank.set_targets(self._last_freqs, zeros)
             return self._last_state, self._last_freqs.copy(), zeros
         state = self.tracker.update(t, X, ok)
@@ -305,7 +466,7 @@ class SonifyController:
     def predict(self, t: float) -> tuple[KinematicState, np.ndarray, np.ndarray]:
         """Advance pose graph and voices smoothly between camera pose captures."""
         if self.paused and self._last_state is not None:
-            zeros = np.zeros(MP_POSE33.n, dtype=float)
+            zeros = np.zeros(self.skeleton.n, dtype=float)
             self.bank.set_targets(self._last_freqs, zeros)
             return self._last_state, self._last_freqs.copy(), zeros
         state = self.tracker.predict(t)
@@ -335,8 +496,9 @@ class SonifyController:
         return new_q
 
     def cycle_voices(self) -> str:
-        idx = VOICE_PRESET_ORDER.index(self.voice_preset) if self.voice_preset in VOICE_PRESET_ORDER else -1
-        self.voice_preset = VOICE_PRESET_ORDER[(idx + 1) % len(VOICE_PRESET_ORDER)]
+        order = tuple(GRAPH_VOICE_PRESETS[self.graph])
+        idx = order.index(self.voice_preset) if self.voice_preset in order else -1
+        self.voice_preset = order[(idx + 1) % len(order)]
         return self.voice_preset
 
     def step_reverb_decay(self, delta: float) -> float:
@@ -372,6 +534,9 @@ class SonifyController:
             return True
         if key == pg.K_b:
             self.cycle_spectral()
+            return True
+        if key == pg.K_t:
+            self.cycle_timbre()
             return True
         if key == pg.K_r:
             self.step_reverb_decay(0.05 if (unicode == "R" or shift) else -0.05)
@@ -422,6 +587,41 @@ class SonifyViewer:
         self.font_mono = pg.font.SysFont("dejavusansmono", 12)
         self.font_small = pg.font.SysFont("dejavusans", 11)
 
+        # Rolling spectrogram history (n_cols time slices x n_bins log-frequency bins)
+        self._spec_cols = 144
+        self._spec_bins = 56
+        self._spec_fmin = 30.0
+        self._spec_fmax = 4000.0
+        self._spec_hist = np.zeros((self._spec_cols, self._spec_bins), dtype=np.float32)
+        self._spec_lut = self._build_spec_lut()
+
+    @staticmethod
+    def _build_spec_lut() -> np.ndarray:
+        """256x3 RGB lookup table along the warm forest-amber spectrogram palette."""
+        stops = (
+            (0.00, T.BG),
+            (0.28, (26, 48, 42)),
+            (0.55, T.SAGE),
+            (0.80, T.ACCENT),
+            (1.00, T.GOLD),
+        )
+        lut = np.zeros((256, 3), dtype=np.uint8)
+        for i in range(256):
+            u = i / 255.0
+            for (u0, c0), (u1, c1) in zip(stops, stops[1:]):
+                if u <= u1:
+                    t = (u - u0) / max(u1 - u0, 1e-6)
+                    lut[i] = T.lerp(c0, c1, t)
+                    break
+        return lut
+
+    def push_spectrum(self, bank: VoiceBank) -> None:
+        col = bank.compute_spectrum(
+            n_fft=2048, f_min=self._spec_fmin, f_max=self._spec_fmax, n_bins=self._spec_bins
+        )
+        self._spec_hist[:-1] = self._spec_hist[1:]
+        self._spec_hist[-1] = col
+
     def _project_point(self, x: float, y: float, rect) -> tuple[int, int]:
         cx = rect.centerx
         cy = rect.centery + 8
@@ -466,7 +666,9 @@ class SonifyViewer:
     ) -> None:
         pg = self.pg
         surf = self.screen
-        active_set = set(VOICE_PRESETS[controller.voice_preset])
+        sk = controller.skeleton
+        active_nodes = controller.active_nodes()
+        active_set = set(active_nodes)
         cfg = controller.pitch_cfg
 
         # Subtle reference floor & vertical centerline
@@ -474,10 +676,10 @@ class SonifyViewer:
         pg.draw.line(surf, T.FAINT, (rect.left + 28, floor_y), (rect.right - 28, floor_y), 1)
         pg.draw.line(surf, T.FAINT, (rect.centerx, rect.top + 28), (rect.centerx, floor_y), 1)
 
-        pts = [self._project_point(float(state.x[i, 0]), float(state.x[i, 1]), rect) for i in range(MP_POSE33.n)]
+        pts = [self._project_point(float(state.x[i, 0]), float(state.x[i, 1]), rect) for i in range(sk.n)]
 
-        # Bones
-        for i, j in MP_POSE33.edges:
+        # Edges
+        for i, j in sk.edges:
             if not (state.ok[i] and state.ok[j]):
                 continue
             g_edge = max(float(gains[i]), float(gains[j]))
@@ -492,13 +694,13 @@ class SonifyViewer:
             pg.draw.line(surf, col, pts[i], pts[j], width)
 
         # Inactive nodes first (dim)
-        for i in range(MP_POSE33.n):
+        for i in range(sk.n):
             if not state.ok[i] or i in active_set:
                 continue
             pg.draw.circle(surf, T.FAINT, pts[i], 3)
 
         # Active nodes (sized & lit proportionally to gain with frequency tint/glow)
-        for i in VOICE_PRESETS[controller.voice_preset]:
+        for i in active_nodes:
             if not state.ok[i]:
                 continue
             g = float(np.clip(gains[i], 0.0, 1.0))
@@ -517,11 +719,36 @@ class SonifyViewer:
             pg.draw.circle(surf, T.BG, (px, py), core_r, 1)
 
         # Bottom-left subtle caption
-        cap = f"MP_POSE33 · {controller.voice_preset} ({len(active_set)} voices)"
+        cap = f"{sk.name.upper()} · {controller.voice_preset} ({len(active_set)} voices)"
         if phase_text:
             cap += f" · {phase_text}"
         txt = self.font_small.render(cap, True, T.DIM)
         surf.blit(txt, (rect.left + 14, rect.bottom - 22))
+
+    def _draw_spectrogram(self, rect) -> None:
+        pg = self.pg
+        surf = self.screen
+        pg.draw.rect(surf, T.BG, rect, border_radius=5)
+
+        # Render (cols, bins) -> RGB surface (low freq at bottom, high freq at top)
+        idx = np.clip((self._spec_hist[:, ::-1] * 255.0).astype(np.uint8), 0, 255)
+        rgb = self._spec_lut[idx]  # (cols, bins, 3) -> pygame surfarray expects (W, H, 3)
+        raw_surf = pg.surfarray.make_surface(rgb)
+        scaled = pg.transform.smoothscale(raw_surf, (rect.width - 2, rect.height - 2))
+        surf.blit(scaled, (rect.left + 1, rect.top + 1))
+
+        # Subtle log-frequency guide lines & labels
+        lo_l = math.log2(self._spec_fmin)
+        hi_l = math.log2(self._spec_fmax)
+        for f_tick, lbl in ((65.0, "65"), (250.0, "250"), (1000.0, "1k"), (3000.0, "3k")):
+            frac = (math.log2(f_tick) - lo_l) / max(hi_l - lo_l, 1e-6)
+            if 0.05 < frac < 0.95:
+                ty = int(round(rect.bottom - 1 - frac * (rect.height - 2)))
+                pg.draw.line(surf, T.FAINT, (rect.left + 1, ty), (rect.right - 1, ty), 1)
+                ly = max(rect.top + 2, ty - 11)
+                surf.blit(self.font_small.render(lbl, True, T.DIM), (rect.left + 5, ly))
+
+        pg.draw.rect(surf, T.BARK, rect, width=1, border_radius=5)
 
     def _draw_hud(
         self,
@@ -562,38 +789,48 @@ class SonifyViewer:
         # Runtime parameters (2x2 cards)
         cfg = controller.pitch_cfg
         band_lbl = f"{cfg.f_min:.0f}-{cfg.f_max:.0f} Hz"
+        mode_short = "cont" if cfg.mode == "continuous" else ("harm" if cfg.mode == "harmonic" else f"{cfg.edo_steps}-EDO")
+        graph_short = "pose33" if controller.graph == "mp_pose33" else controller.graph
         cards = (
-            ("MODE", f"{_mode_label(cfg)} · q={cfg.quant_strength:.1f}", T.ACCENT, cfg.quant_strength),
+            ("TIMBRE / MODE", f"{controller.bank.timbre} · {mode_short}", T.ACCENT, cfg.quant_strength),
             ("BAND", f"{controller.spectral_preset} ({band_lbl})", T.MIST, None),
-            ("VOICES", f"{controller.voice_preset} ({len(VOICE_PRESETS[controller.voice_preset])})", T.SAGE, None),
-            ("REVERB", f"{controller.bank.reverb_decay:.2f}", T.GOLD, controller.bank.reverb_decay / 0.9),
+            ("GRAPH / VOICES", f"{graph_short} · {controller.voice_preset}", T.SAGE, None),
+            ("REVERB", f"decay {controller.bank.reverb_decay:.2f}", T.GOLD, controller.bank.reverb_decay / 0.9),
         )
         cw = (w - 10) // 2
-        ch = 44
+        ch = 42
         for idx, (k_lbl, v_lbl, col, frac) in enumerate(cards):
             col_i = idx % 2
             row_i = idx // 2
             cx = x0 + col_i * (cw + 10)
-            cy = y + row_i * (ch + 8)
+            cy = y + row_i * (ch + 7)
             card = pg.Rect(cx, cy, cw, ch)
             pg.draw.rect(surf, T.RAISED, card, border_radius=6)
-            surf.blit(self.font_small.render(k_lbl, True, T.DIM), (cx + 10, cy + 5))
-            surf.blit(self.font_label.render(T.fit(self.font_label, v_lbl, cw - 20), True, col), (cx + 10, cy + 19))
+            surf.blit(self.font_small.render(k_lbl, True, T.DIM), (cx + 10, cy + 4))
+            surf.blit(self.font_label.render(T.fit(self.font_label, v_lbl, cw - 20), True, col), (cx + 10, cy + 18))
             if frac is not None:
-                bar = pg.Rect(cx + 10, cy + ch - 6, cw - 20, 3)
+                bar = pg.Rect(cx + 10, cy + ch - 5, cw - 20, 3)
                 pg.draw.rect(surf, T.BG, bar, border_radius=2)
                 fw = int(round(bar.width * float(np.clip(frac, 0.0, 1.0))))
                 if fw > 0:
                     pg.draw.rect(surf, col, pg.Rect(bar.left, bar.top, fw, bar.height), border_radius=2)
-        y += 2 * (ch + 8) + 8
+        y += 2 * (ch + 7) + 6
 
-        # Active voices bar list
+        # Real-time rolling log-frequency spectrogram
+        surf.blit(self.font_small.render("SPECTROGRAM (30 Hz – 4 kHz)", True, T.DIM), (x0, y))
+        y += 15
+        spec_h = 96
+        self._draw_spectrogram(pg.Rect(x0, y, w, spec_h))
+        y += spec_h + 10
+
+        # Active voices bar list (top 6 loudest)
         surf.blit(self.font_small.render("ACTIVE VOICES", True, T.DIM), (x0, y))
-        y += 18
+        y += 16
 
-        active_indices = list(VOICE_PRESETS[controller.voice_preset])
-        ranked = sorted(active_indices, key=lambda idx: (-float(gains[idx]), idx))[:10]
-        row_h = 24
+        sk = controller.skeleton
+        active_indices = list(controller.active_nodes())
+        ranked = sorted(active_indices, key=lambda idx: (-float(gains[idx]), idx))[:6]
+        row_h = 22
         name_w = 112
         freq_w = 62
         meter_x = x0 + name_w + freq_w + 8
@@ -602,14 +839,14 @@ class SonifyViewer:
         for idx in ranked:
             g = float(np.clip(gains[idx], 0.0, 1.0))
             f = float(freqs[idx])
-            jname = MP_POSE33.names[idx].replace("_", " ")
+            jname = sk.names[idx].replace("_", " ")
             name_col = T.TEXT if g > 0.02 else T.DIM
-            surf.blit(self.font_body.render(T.fit(self.font_body, jname, name_w), True, name_col), (x0, y + 3))
+            surf.blit(self.font_body.render(T.fit(self.font_body, jname, name_w), True, name_col), (x0, y + 2))
 
             freq_txt = f"{f:5.0f} Hz" if g > 0.01 else "   ---  "
-            surf.blit(self.font_mono.render(freq_txt, True, T.MIST if g > 0.01 else T.DIM), (x0 + name_w + 4, y + 4))
+            surf.blit(self.font_mono.render(freq_txt, True, T.MIST if g > 0.01 else T.DIM), (x0 + name_w + 4, y + 3))
 
-            track = pg.Rect(meter_x, y + 7, meter_w, 9)
+            track = pg.Rect(meter_x, y + 6, meter_w, 8)
             pg.draw.rect(surf, T.RAISED, track, border_radius=4)
             fw = int(round(meter_w * g))
             if fw > 0:
@@ -620,8 +857,8 @@ class SonifyViewer:
         # Footer with key bindings
         fy = rect.bottom - 38
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "M mode · [/] K-EDO · Q/q quant · B band · F frame"
-        f2 = "V voices · R/r reverb · C cam · A audio · Space mute"
+        f1 = "T timbre · G graph · M mode · [/] EDO · Q/q · B band"
+        f2 = "V voices · R/r rev · C cam · A audio · F frame · Spc mute"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
         surf.blit(self.font_small.render(T.fit(self.font_small, f2, w), True, T.DIM), (x0, fy + 15))
 
@@ -637,23 +874,26 @@ class SonifyViewer:
         self.pg.quit()
 
 
-def _open_source(synthetic: bool, camera: int | None):
+def _open_source(synthetic: bool, camera: int | None, graph: str = "mp_pose33"):
     if synthetic:
-        return SyntheticPoseSource()
+        return SyntheticPoseSource(graph=graph)
     if camera is not None:
-        return LivePoseSource(camera_index=camera)
+        return LivePoseSource(camera_index=camera, graph=graph)
     try:
-        return LivePoseSource(camera_index=0)
+        return LivePoseSource(camera_index=0, graph=graph)
     except (SystemExit, Exception) as exc:
         print(f"[kinetic-sonify] camera 0 unavailable ({exc}); falling back to synthetic pose", file=sys.stderr)
-        return SyntheticPoseSource()
+        return SyntheticPoseSource(graph=graph)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="kinetic-sonify", description="Kinetic Computing — Phase 1 kinematic sonifier")
     src = p.add_mutually_exclusive_group()
-    src.add_argument("--synthetic", action="store_true", help="use synthetic Urdhva Hastasana pose generator")
+    src.add_argument("--synthetic", action="store_true", help="use synthetic pose generator")
     src.add_argument("--camera", type=int, default=None, help="use live webcam at given index (default: try 0, fallback synthetic)")
+    p.add_argument("--graph", choices=GRAPH_NAMES, default="mp_pose33", help="pose graph topology (default: mp_pose33)")
+    p.add_argument("--timbre", choices=TIMBRE_MODES, default="sine", help="synthesizer timbre/basis (default: sine)")
+    p.add_argument("--ir", type=str, default=None, help="optional WAV impulse response to extract modal basis from")
     p.add_argument("--audio-device", type=int, default=None, help="sounddevice output device index (see --list-devices)")
     p.add_argument("--list-devices", action="store_true", help="list available RGB cameras and audio output devices and exit")
     p.add_argument("--no-audio", action="store_true", help="run without opening an audio output stream")
@@ -697,8 +937,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     headless = args.screenshot is not None
     use_synthetic = bool(args.synthetic or (headless and args.camera is None))
 
-    source = _open_source(synthetic=use_synthetic, camera=args.camera)
-    controller = SonifyController()
+    modal_basis = load_ir_wav(args.ir) if args.ir else default_cello_basis()
+    source = _open_source(synthetic=use_synthetic, camera=args.camera, graph=args.graph)
+    controller = SonifyController(graph=args.graph, timbre=args.timbre, modal_basis=modal_basis)
 
     engine: AudioEngine | None = None
     audio_ok = False
@@ -718,13 +959,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             dt = 1.0 / 30.0
             n_frames = max(1, int(args.frames))
             state = None
-            freqs = np.zeros(MP_POSE33.n, dtype=float)
-            gains = np.zeros(MP_POSE33.n, dtype=float)
+            freqs = np.zeros(controller.skeleton.n, dtype=float)
+            gains = np.zeros(controller.skeleton.n, dtype=float)
             t = 0.0
+            hop = max(512, int(round(controller.bank.sr * dt)))
             for k in range(n_frames):
                 t = k * dt
                 X, ok = source.sample(t)
                 state, freqs, gains = controller.step(t, X, ok)
+                controller.bank.render(hop)
+                viewer.push_spectrum(controller.bank)
             phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
             audio_status = _audio_badge(controller, engine, audio_ok)
             assert state is not None
@@ -743,13 +987,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 elif ev.type == pg.KEYDOWN:
                     if ev.key == pg.K_ESCAPE:
                         running = False
+                    elif ev.key == pg.K_g:
+                        nxt_graph = controller.cycle_graph()
+                        source.set_graph(nxt_graph)
+                        if engine is not None:
+                            engine.bank = controller.bank
                     elif ev.key == pg.K_c:
                         cur_cam = source.camera_index if isinstance(source, LivePoseSource) else None
                         c_idx = cam_choices.index(cur_cam) if cur_cam in cam_choices else -1
                         nxt = cam_choices[(c_idx + 1) % len(cam_choices)]
                         source.close()
                         controller.tracker.reset()
-                        source = _open_source(synthetic=(nxt is None), camera=nxt)
+                        source = _open_source(synthetic=(nxt is None), camera=nxt, graph=controller.graph)
                     elif ev.key == pg.K_a and engine is not None and audio_choices:
                         a_idx = audio_choices.index(engine.device) if engine.device in audio_choices else -1
                         nxt_dev = audio_choices[(a_idx + 1) % len(audio_choices)]
@@ -770,6 +1019,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 X, ok = source.sample(t)
                 state, freqs, gains = controller.step(t, X, ok)
+            if not audio_ok:
+                controller.bank.render(int(round(controller.bank.sr / 30.0)))
+            viewer.push_spectrum(controller.bank)
             phase_txt = source.phase_name(t) if isinstance(source, SyntheticPoseSource) else ""
             audio_status = _audio_badge(controller, engine, audio_ok)
             viewer.draw(controller, state, freqs, gains, source.label, audio_status, phase_text=phase_txt)

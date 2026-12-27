@@ -174,3 +174,31 @@ def test_normalise_pose2d_masks_out_of_frame_landmarks():
     assert ok_raw[25] and ok_raw[26] and ok_raw[27]
 
 
+def test_multi_graph_modes_and_timbre_switching(tmp_path: Path, monkeypatch):
+    import pygame as pg
+
+    ctrl = SonifyController()
+    assert ctrl.graph == "mp_pose33"
+    assert ctrl.handle_key(pg.K_t, "t", 0) is True
+    assert ctrl.bank.timbre == "cello-string"
+    assert ctrl.handle_key(pg.K_t, "t", 0) is True
+    assert ctrl.bank.timbre == "cello-modal"
+
+    for graph, expected_n in (("hand21", 21), ("face10", 10), ("mp_pose33", 33)):
+        ctrl.set_graph(graph)
+        src = SyntheticPoseSource(graph=graph)
+        X, ok = src.sample(2.0)
+        assert X.shape == (expected_n, 3)
+        state, freqs, gains = ctrl.step(2.0, X, ok)
+        assert state.x.shape == (expected_n, 3)
+        assert freqs.shape == (expected_n,)
+        assert gains.shape == (expected_n,)
+
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    out_png = tmp_path / "hand_cello.png"
+    rc = main(["--synthetic", "--graph", "hand21", "--timbre", "cello-modal", "--no-audio", "--screenshot", str(out_png), "--frames", "60"])
+    assert rc == 0
+    assert out_png.exists() and out_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+

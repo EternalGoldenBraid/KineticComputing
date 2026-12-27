@@ -176,3 +176,34 @@ def test_property_clamping_and_audio_engine_error_handling(monkeypatch: pytest.M
     assert engine.error is not None
     assert "no audio device" in engine.error
     engine.stop()
+
+
+def test_cello_string_and_modal_render_and_decay() -> None:
+    for timbre in ("cello-string", "cello-modal"):
+        bank = VoiceBank(n_voices=4, sr=48000, reverb_mix=0.0, reverb_decay=0.0, timbre=timbre)
+        bank.set_targets(np.array([130.0, 220.0, 330.0, 440.0]), np.array([0.8, 0.5, 0.0, 0.0]))
+        excited = np.concatenate([bank.render(512) for _ in range(12)])
+        assert np.all(np.isfinite(excited))
+        assert np.max(np.abs(excited)) <= 1.0
+        assert float(np.sqrt(np.mean(excited**2))) > 0.05
+
+        col = bank.compute_spectrum(n_fft=2048, f_min=30.0, f_max=4000.0, n_bins=48)
+        assert col.shape == (48,)
+        assert float(np.max(col)) > 0.2
+
+        bank.set_targets(np.array([130.0, 220.0, 330.0, 440.0]), np.zeros(4))
+        tail = np.concatenate([bank.render(512) for _ in range(250)])
+        assert float(np.sqrt(np.mean(tail[-1024:] ** 2))) < 0.02
+
+
+def test_extract_modal_basis_recovers_ir_peaks() -> None:
+    from kineticcomputing.sonify.synth import extract_modal_basis
+
+    sr = 48000
+    t = np.arange(sr // 2, dtype=np.float64) / sr
+    target_modes = (130.0, 248.0, 485.0)
+    ir = sum(np.exp(-4.0 * t) * np.sin(2.0 * np.pi * f * t) for f in target_modes)
+    basis = extract_modal_basis(ir, sr=sr, n_modes=8)
+    for f0 in target_modes:
+        assert np.min(np.abs(basis.freqs_hz - f0)) < 5.0
+

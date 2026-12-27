@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kineticcomputing.interface.graph import MP_POSE33
+from kineticcomputing.interface.graph import FACE10, HAND21, MP_POSE33, SKELETONS, Skeleton
 
 MAJOR_JOINT_INDICES: tuple[int, ...] = MP_POSE33.idx(
     "nose",
@@ -45,6 +45,21 @@ VOICE_PRESETS: dict[str, tuple[int, ...]] = {
     "upper7": UPPER_JOINT_INDICES,
     "all33": ALL_NODE_INDICES,
 }
+
+GRAPH_VOICE_PRESETS: dict[str, dict[str, tuple[int, ...]]] = {
+    "mp_pose33": VOICE_PRESETS,
+    "hand21": {
+        "tips5": HAND21.idx("thumb_tip", "index_tip", "middle_tip", "ring_tip", "pinky_tip"),
+        "palm6": HAND21.idx("wrist", "thumb_cmc", "index_mcp", "middle_mcp", "ring_mcp", "pinky_mcp"),
+        "all21": tuple(range(HAND21.n)),
+    },
+    "face10": {
+        "core6": FACE10.idx("nose_tip", "chin", "right_eye_outer", "left_eye_outer", "mouth_right", "mouth_left"),
+        "all10": tuple(range(FACE10.n)),
+    },
+}
+
+GRAPH_NAMES: tuple[str, ...] = ("mp_pose33", "hand21", "face10")
 
 SPECTRAL_PRESETS: dict[str, tuple[float, float]] = {
     "mid": (110.0, 880.0),
