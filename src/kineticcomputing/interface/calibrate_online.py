@@ -109,12 +109,14 @@ def _triangulate_n(poses, obs):
 class OnlineCalibrator:
     def __init__(self, K_list, ref: int = 0, window: int = 60, min_frames: int = 8, solve_every: int = 8, refine_every: int = 16,
                  min_div_px: float = 8.0, thresh_px: float = 3.0, boot: int = 8, scale=None, max_points: int = 300, seed: int = 0,
-                 refine_focal: bool = False, focal_prior: float = 0.2, focal_weak_rel: float = 0.05, bone_px: float = 20.0):
+                 refine_focal: bool = False, focal_prior: float = 0.2, focal_weak_rel: float = 0.05, bone_px: float = 20.0,
+                 min_verdict_frames: int = 25):
         self.K = {i: np.asarray(K, float) for i, K in enumerate(K_list)}
         self.ref, self.window, self.min_frames = ref, window, min_frames
         self.solve_every, self.refine_every, self.min_div, self.thresh = solve_every, refine_every, min_div_px, thresh_px
         self.boot, self.scale, self.max_points, self.seed = boot, scale, max_points, seed
         self.refine_focal, self.focal_prior, self.focal_weak_rel, self.bone_px = refine_focal, focal_prior, focal_weak_rel, bone_px
+        self.min_verdict_frames = min_verdict_frames
         self.known, self._est, self._focal, self._node_px = {}, {}, {}, {}
         self.bones, self.bone_known, self._bones = [], {}, {}
         self.active = set(self.K)
@@ -147,7 +149,7 @@ class OnlineCalibrator:
 
     # known geometry
     def set_known_baseline(self, cam: int, distance: float, direction=None) -> None:
-        """A measured distance (m) from the reference camera centre to this camera, optionally the direction in the reference frame.
+        """A measured distance (m) from the reference camera centre to this camera, optionally the unit direction of the camera centre in the reference frame (centre = -R^T t, not the translation t).
 
         The distance fixes the metric scale (unless known bone lengths do) and `ground_truth_check` reports the estimate's error."""
         d = None if direction is None else np.asarray(direction, float) / np.linalg.norm(direction)
@@ -156,7 +158,7 @@ class OnlineCalibrator:
     def set_known_pose(self, cam: int, pose: CameraPose) -> None:
         """A fully known pose (reference frame, x_cam = R X + t, metres). It replaces the estimate in `state()`; the estimate is kept
         for `ground_truth_check`."""
-        self.known[cam] = {"distance": float(np.linalg.norm(pose.t)), "direction": pose.t / np.linalg.norm(pose.t), "pose": pose}
+        self.known[cam] = {"distance": float(np.linalg.norm(pose.t)), "direction": pose.centre / np.linalg.norm(pose.centre), "pose": pose}
 
     def set_bones(self, edges, known=None) -> None:
         """Bones (pairs of node ids) of constant length shared by every frame in the bundle adjustment. known: {(a, b): metres}
@@ -188,7 +190,7 @@ class OnlineCalibrator:
             est = self._est.get(i, self._pose.get(i))
             if est is None:
                 continue
-            t = est.t / max(np.linalg.norm(est.t), 1e-12)
+            t = est.centre / max(np.linalg.norm(est.centre), 1e-12)  # direction convention: the camera centre in the reference frame
             row = {"direction_err_deg": None, "rotation_err_deg": None, "baseline_err": None,
                    "scale_from": "bones" if self.bone_known else f"camera {self._scale_cam}" if getattr(self, "_scale_cam", None) is not None else None}
             if k["direction"] is not None:
@@ -516,6 +518,20 @@ class OnlineCalibrator:
         a, b = self.identities.get(self.ref), self.identities.get(i)
         return bool(a and b and a["label"] == b["label"])
 
+    def _not_yet(self, n_frames, c) -> list:
+        """Why the evidence is still too thin for a verdict: too few frames, nearly planar points, a poorly conditioned baseline or a
+        rotation spread above the limit. Empty when the verdict may be given."""
+        why = []
+        if n_frames < self.min_verdict_frames:
+            why.append(f"collecting frames for a verdict ({n_frames}/{self.min_verdict_frames})")
+        if c.planarity < 0.02 or c.conditioning < 3e-3:
+            why.append(f"points nearly planar (3D ratio {c.planarity:.3f}, conditioning {c.conditioning:.1e}): move the hand through depth")
+        if c.parallax_deg < 2.0:
+            why.append(f"baseline conditioning: parallax {c.parallax_deg:.1f} deg")
+        if not np.isfinite(c.rotation_sd_deg) or c.rotation_sd_deg > 2.0:
+            why.append(f"rotation spread {c.rotation_sd_deg:.1f} deg not yet below 2 deg")
+        return why
+
     def state(self) -> dict:
         out = {}
         for i in sorted(self.active):
@@ -535,6 +551,10 @@ class OnlineCalibrator:
                     reasons.append(f"joint reprojection error {reproj:.1f} px above {self.thresh:g} px")
                 st = {"pose": self._pose[i], "n_frames": inf["n_frames"], "reproj_px": reproj, "rotation_sd_deg": c.rotation_sd_deg,
                       "direction_sd_deg": c.direction_sd_deg}
+                wait = self._not_yet(inf["n_frames"], c)
+                if wait:  # too little evidence to call agree or disagree
+                    st["verdict"] = "calibrating"
+                    reasons = reasons + wait
             elif i in self._saved:
                 sv = self._saved[i]
                 reasons = list(sv["reasons"]) + ["loaded from file, refining"]

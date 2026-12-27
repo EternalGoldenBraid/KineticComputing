@@ -125,3 +125,26 @@ def test_cov_trace_history_unproject_rays_and_bone_stats():
     assert stats[0]["n"] > 20 and stats[0]["cv"] < 0.5
     stretch = np.array([[[0, 0, 0], [1 + 0.1 * k, 0, 0]] for k in range(5)], float)
     assert bone_stats(stretch, [(0, 1)])[0]["cv"] > 0.05
+
+
+def test_degenerate_input_never_raises_and_stays_finite():
+    rng = np.random.default_rng(0)
+    p = CameraPose(np.eye(3), np.zeros(3), K)
+    f = Fuser3D(N, {0: Camera3D(p, sd=1.5), 1: Camera3D(p, sd=1.5), 2: Camera3D(p, sd=0.0, bias=0.0)})  # identical poses, zero noise
+    X = rng.normal(0, 0.1, (N, 3)) + np.array([0, 0, 0.8])
+    y = p.project(X)
+    nanpix = y.copy()
+    nanpix[::3] = np.nan
+    infpix = y.copy()
+    infpix[1::3] = np.inf
+    cases = [{0: (y, None, None)},  # one camera
+             {0: (y, np.zeros(N), None), 1: (y, np.zeros(N), None)},  # zero confidence
+             {0: (nanpix, None, None), 1: (infpix, None, None), 2: (y, None, None)},
+             {0: (y, None, np.zeros(N, bool)), 1: (y, None, np.zeros(N, bool))},  # all masked
+             {0: (y, None, None), 1: (y, None, None), 2: (y, None, None)}, {}]
+    for k, obs in enumerate(cases * 3):
+        post = f.update(k / 30, obs)
+        assert np.all(np.isfinite(post.cov)) and np.all(np.linalg.eigvalsh(post.cov) > 0)
+    f.m[2] = np.nan  # a corrupted node recovers
+    post = f.update(1.0, {0: (y, None, None), 1: (y, None, None)})
+    assert np.all(np.isfinite(post.cov))

@@ -90,6 +90,28 @@ def unproject(pose: CameraPose, pts_px):
     return pose.centre, d / np.linalg.norm(d, axis=1, keepdims=True)
 
 
+def _sym(A):
+    return 0.5 * (A + A.transpose(0, 2, 1))
+
+
+def _solve(Lam, rhs):
+    """Batched solve that never raises: a singular or non-finite system falls back to the pseudo-inverse, then to a zero step."""
+    Lam = _sym(Lam) + 1e-9 * np.eye(Lam.shape[-1])
+    try:
+        out = np.linalg.solve(Lam, rhs[..., None])[..., 0]
+    except np.linalg.LinAlgError:
+        out = np.einsum("nij,nj->ni", np.linalg.pinv(np.nan_to_num(Lam)), np.nan_to_num(rhs))
+    return np.where(np.isfinite(out), out, 0.0)
+
+
+def _inv(Lam):
+    Lam = _sym(Lam) + 1e-9 * np.eye(Lam.shape[-1])
+    try:
+        return np.linalg.inv(Lam)
+    except np.linalg.LinAlgError:
+        return np.linalg.pinv(np.nan_to_num(Lam))
+
+
 def _project(pose: CameraPose, X: np.ndarray):
     """Pixels (N,2), camera-frame points (N,3) and the (N,2,3) Jacobian of the pixels w.r.t. the world point."""
     c = X @ pose.R.T + pose.t
@@ -157,7 +179,9 @@ class Fuser3D:
         cam = self.cams[c]
         cf = np.ones(self.n) if conf is None else np.clip(np.nan_to_num(np.asarray(conf, float), nan=0.0), 0.0, 1.0)
         r = (cam.bias**2 + cam.sd**2 / np.maximum(cf, cam.conf_min)) / self.trust[c]
-        return np.where(v, 1.0 / r, 0.0)
+        with np.errstate(all="ignore"):
+            w = np.where(v, 1.0 / r, 0.0)
+        return np.where(np.isfinite(w), w, 0.0)
 
     def _initialise(self, data):
         """data: {cam: (y, v)}. Triangulate (>= 2 cameras) or back-project at depth0 (1 camera) the nodes not yet initialised."""
@@ -213,10 +237,14 @@ class Fuser3D:
             y = np.asarray(y, float)[:, :2]
             v = np.isfinite(y).all(1) if ok is None else np.asarray(ok, bool) & np.isfinite(y).all(1)
             data[c], weights[c] = (np.nan_to_num(y), v), self._noise(c, conf, v)
+        bad = ~(np.isfinite(self.m).all(1) & np.isfinite(self.P).all((1, 2)))
+        if bad.any():  # a corrupted node restarts from the prior instead of poisoning the solve
+            self.m[bad], self.init[bad] = 0.0, False
+            self.P[bad] = np.diag([self.depth0**2] * 3 + [self.v0**2] * 3)
         self._relocalise(data)
         self._initialise(data)
 
-        Pinv = np.linalg.inv(self.P)
+        Pinv = _inv(self.P)
         m_pred = self.m.copy()
         x = self.m.copy()
 
@@ -237,7 +265,7 @@ class Fuser3D:
                 J6 = np.concatenate([J, np.zeros((self.n, 2, 3))], 2)
                 Lam += w[:, None, None] * np.einsum("nki,nkj->nij", J6, J6)
                 rhs += w[:, None] * np.einsum("nki,nk->ni", J6, y - u)
-            step = np.linalg.solve(Lam, rhs[..., None])[..., 0]
+            step = _solve(Lam, rhs)
             best, alpha = c0.copy(), np.zeros(self.n)
             for a in (1.0, 0.5, 0.25, 0.1, 0.03):  # backtracking per node: the projection is nonlinear far from the solution
                 ca = cost(x + a * step)
@@ -261,7 +289,7 @@ class Fuser3D:
             Lam += w[:, None, None] * JtJ
             info[:, k] = w * np.trace(JtJ, axis1=1, axis2=2)
             reproj[:, k] = np.where(w > 0, np.linalg.norm(y - u, axis=1), np.nan)
-        P = np.linalg.inv(Lam)
+        P = _inv(Lam)
         w, V = np.linalg.eigh(0.5 * (P + P.transpose(0, 2, 1)))
         # the nearly unobserved depth next to well-observed lateral directions is ill-conditioned: keep P positive definite
         self.m, self.P = x, np.einsum("nij,nj,nkj->nik", V, np.maximum(w, 1e-10), V)

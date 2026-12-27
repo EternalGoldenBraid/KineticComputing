@@ -172,14 +172,14 @@ def fit_hand(rng, n=70, **kw):
 def test_known_baseline_fixes_scale_and_direction_error_is_reported():
     d = float(np.linalg.norm(TRUE[1].t))
     oc = OnlineCalibrator([K, K])
-    oc.set_known_baseline(1, d, direction=TRUE[1].t)
+    oc.set_known_baseline(1, d, direction=TRUE[1].centre)  # centre direction, not t (the camera is rotated)
     for t, o in stream(np.random.default_rng(0), 70, (0, 1)):
         oc.update(t, o)
     assert abs(np.linalg.norm(oc.state()[1]["pose"].t) - d) < 1e-6
     gt = oc.ground_truth_check()[1]
     assert gt["direction_err_deg"] < 4 and gt["baseline_err"] is None  # the entry fixes the scale, so no length check
     bad = OnlineCalibrator([K, K])
-    bad.set_known_baseline(1, d, direction=rot_y(0.5) @ TRUE[1].t)  # a wrongly entered direction shows up as error
+    bad.set_known_baseline(1, d, direction=rot_y(0.5) @ TRUE[1].centre)  # a wrongly entered direction shows up as error
     for t, o in stream(np.random.default_rng(0), 70, (0, 1)):
         bad.update(t, o)
     assert bad.ground_truth_check()[1]["direction_err_deg"] > 20
@@ -219,3 +219,17 @@ def test_focal_refinement_recovers_a_wrong_fov_and_flags_weak_determination():
     s = oc.state()
     assert "focal_sd_px" in s[1] and s[1]["focal_sd_px"] > 0
     assert abs(s[1]["focal_px"] - K[0, 0]) < 0.03 * K[0, 0] and not s[1]["focal_weak"], (s[1]["focal_px"], K[0, 0], Kw[0, 0])
+
+
+def test_verdict_stays_calibrating_until_enough_frames_and_non_planar():
+    oc = OnlineCalibrator([K, K])
+    rng = np.random.default_rng(5)
+    early = None
+    for t, o in stream(rng, 70, (0, 1)):
+        oc.update(t, o)
+        if len(oc.frames) == 12 and oc.state()[1]["calibrated"]:
+            early = oc.state()[1]
+    if early is not None:
+        assert early["verdict"] == "calibrating"
+    final = oc.state()[1]
+    assert final["verdict"] in ("agree", "disagree") and final["n_frames"] >= 30
