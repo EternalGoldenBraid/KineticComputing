@@ -82,9 +82,9 @@ Align both streams on a shared 50 Hz grid (20 ms hop — standard for pretrained
 ### Milestones
 
 1. **Data check (done — [BEAT M1 report](/experiments/2026-12-27-beat-m1-data-check)):** pulled 59 clips (61.5 min, 1.31 GB) of speaker `1_wayne` from BEAT (`Apache-2.0`), extracted 184,388 paired 50 Hz frames (`log-mel + 75-joint 3D BVH + 51D ARKit face`, 0 NaNs), audited sync, and caught two data quirks (3 clips with shorter BVH; consistent −140 ms mouth-speed lag vs. +320 ms hand lead).
-2. **Baseline:** train masked two-stream model; evaluate audio → pose and pose → audio on held-out speakers (or held-out sessions if single-speaker) against the four trivial baselines and pose-part ablations.
-3. **Listening test:** vocoded output from pose-only input, judged by ear against the shuffled-pose control and the hand-coded sonifier (`kinetic-sonify`).
-4. **Live:** causal pose → mel with streaming vocoder inside `kinetic-sonify` under the $< 80\,\text{ms}$ latency budget. Only after Milestone 3 sounds promising.
+2. **Baseline (done — [BEAT M2 report](/experiments/2026-12-27-beat-m2-baseline)):** trained 1.45M–1.60M-param masked two-stream Transformers (bidirectional and strictly causal 0 ms lookahead) on 47/6/6 clip splits of `1_wayne`. Every learned model beat all four trivial baselines (`mean`, `energy-only`, `static NN`, `shuffled pose`); `face` reached `RMS r = 0.81` (`mel L1 = 2.37`), `body` alone reached `RMS r = 0.64` (`3.13`), and causal `body+hands` matched bidirectional (`3.29` vs. `3.24`) at ~8 ms/frame CPU latency.
+3. **Listening test (proposal — next):** vocoded output from pose-only input using a pretrained neural vocoder (Vocos / HiFi-GAN), judged by ear against the shuffled-pose control and the hand-coded sonifier (`kinetic-sonify`).
+4. **Live (proposal):** causal pose → mel with streaming vocoder inside `kinetic-sonify` under the $< 80\,\text{ms}$ latency budget (benchmarking laptop CPU first). Only after Milestone 3 sounds promising.
 
 ## Open questions
 
