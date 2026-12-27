@@ -108,11 +108,15 @@ def _triangulate_n(poses, obs):
 
 class OnlineCalibrator:
     def __init__(self, K_list, ref: int = 0, window: int = 60, min_frames: int = 8, solve_every: int = 8, refine_every: int = 16,
-                 min_div_px: float = 8.0, thresh_px: float = 3.0, boot: int = 8, scale=None, max_points: int = 300, seed: int = 0):
+                 min_div_px: float = 8.0, thresh_px: float = 3.0, boot: int = 8, scale=None, max_points: int = 300, seed: int = 0,
+                 refine_focal: bool = False, focal_prior: float = 0.2, focal_weak_rel: float = 0.05, bone_px: float = 20.0):
         self.K = {i: np.asarray(K, float) for i, K in enumerate(K_list)}
         self.ref, self.window, self.min_frames = ref, window, min_frames
         self.solve_every, self.refine_every, self.min_div, self.thresh = solve_every, refine_every, min_div_px, thresh_px
         self.boot, self.scale, self.max_points, self.seed = boot, scale, max_points, seed
+        self.refine_focal, self.focal_prior, self.focal_weak_rel, self.bone_px = refine_focal, focal_prior, focal_weak_rel, bone_px
+        self.known, self._est, self._focal, self._node_px = {}, {}, {}, {}
+        self.bones, self.bone_known, self._bones = [], {}, {}
         self.active = set(self.K)
         self.frames, self._next_id, self._accepted = [], 0, 0
         self._info, self._pose = {}, {}
@@ -127,6 +131,99 @@ class OnlineCalibrator:
 
     def set_intrinsics(self, i: int, K, source: str) -> None:
         self.K[i], self.K_source[i] = np.asarray(K, float), source
+
+    def use_device_intrinsics(self, i: int, directory=None) -> str:
+        """K for camera i from a saved checkerboard calibration of this device, else the spec-FOV table, else a 60 deg guess."""
+        from .intrinsics import DEFAULT_DIR, guess_intrinsics, load_intrinsics
+
+        ident = self.identities[i]
+        got = load_intrinsics(ident, directory or DEFAULT_DIR)
+        if got is not None:
+            self.set_intrinsics(i, got.K, f"checkerboard ({got.n_views} views, {got.rms_px:.2f} px rms)")
+        else:
+            K, src = guess_intrinsics(ident["label"], ident["width"], ident["height"])
+            self.set_intrinsics(i, K, src)
+        return self.K_source[i]
+
+    # known geometry
+    def set_known_baseline(self, cam: int, distance: float, direction=None) -> None:
+        """A measured distance (m) from the reference camera centre to this camera, optionally the direction in the reference frame.
+
+        The distance fixes the metric scale (unless known bone lengths do) and `ground_truth_check` reports the estimate's error."""
+        d = None if direction is None else np.asarray(direction, float) / np.linalg.norm(direction)
+        self.known[cam] = {"distance": float(distance), "direction": d, "pose": None}
+
+    def set_known_pose(self, cam: int, pose: CameraPose) -> None:
+        """A fully known pose (reference frame, x_cam = R X + t, metres). It replaces the estimate in `state()`; the estimate is kept
+        for `ground_truth_check`."""
+        self.known[cam] = {"distance": float(np.linalg.norm(pose.t)), "direction": pose.t / np.linalg.norm(pose.t), "pose": pose}
+
+    def set_bones(self, edges, known=None) -> None:
+        """Bones (pairs of node ids) of constant length shared by every frame in the bundle adjustment. known: {(a, b): metres}
+        fixes the scale (a hand span or a measured segment) independently of any baseline."""
+        self.bones = [tuple(map(int, e)) for e in edges]
+        self.bone_known = {tuple(map(int, k)): float(v) for k, v in (known or {}).items()}
+
+    def _apply_known(self):
+        scale_cam = None if self.bone_known else next((i for i in sorted(self.known) if i in self._pose), None)
+        if scale_cam is not None:
+            s = self.known[scale_cam]["distance"] / max(np.linalg.norm(self._pose[scale_cam].t), 1e-12)
+            for i, p in list(self._pose.items()):
+                self._pose[i] = CameraPose(p.R, p.t * s, p.K)
+            self._unit *= s
+        self._scale_cam = scale_cam
+        for i, k in self.known.items():
+            if i in self._pose:
+                self._est[i] = self._pose[i]
+                if k["pose"] is not None:
+                    self._pose[i] = k["pose"]
+
+    def ground_truth_check(self) -> dict:
+        """Estimate versus entered geometry per camera: {direction_err_deg, rotation_err_deg, baseline_err (relative, m/m), scale_from}.
+
+        Direction and rotation are scale-free, so they are always independent evidence. The baseline length is only a check when the
+        scale comes from somewhere else (known bones, or another camera's entry); otherwise it is fixed to the entry and err is None."""
+        out = {}
+        for i, k in self.known.items():
+            est = self._est.get(i, self._pose.get(i))
+            if est is None:
+                continue
+            t = est.t / max(np.linalg.norm(est.t), 1e-12)
+            row = {"direction_err_deg": None, "rotation_err_deg": None, "baseline_err": None,
+                   "scale_from": "bones" if self.bone_known else f"camera {self._scale_cam}" if getattr(self, "_scale_cam", None) is not None else None}
+            if k["direction"] is not None:
+                row["direction_err_deg"] = float(np.degrees(np.arccos(np.clip(t @ k["direction"], -1, 1))))
+            if k["pose"] is not None:
+                row["rotation_err_deg"] = float(np.degrees(np.arccos(np.clip((np.trace(est.R @ k["pose"].R.T) - 1) / 2, -1, 1))))
+            if row["scale_from"] is not None and row["scale_from"] != f"camera {i}":
+                row["baseline_err"] = float((np.linalg.norm(est.t) - k["distance"]) / k["distance"])
+            out[i] = row
+        return out
+
+    # skeleton consistency
+    def points3d(self, cams=None) -> np.ndarray:
+        """(T, N, 3) multi-view triangulation of every retained frame with the current poses; NaN where fewer than two cameras saw a node."""
+        cams = [i for i in (cams or sorted(self._pose | {self.ref: None})) if i in self.active and (i == self.ref or i in self._pose)]
+        poses = {i: (CameraPose(np.eye(3), np.zeros(3), self.K[i]) if i == self.ref else self._pose[i]) for i in cams}
+        n = max((len(f["obs"][i][0]) for f in self.frames for i in f["obs"]), default=0)
+        out = np.full((len(self.frames), n, 3), np.nan)
+        for t, f in enumerate(self.frames):
+            for k in range(n):
+                cs = [i for i in cams if i in f["obs"] and f["obs"][i][1][k]]
+                if len(cs) >= 2:
+                    out[t, k] = _triangulate_n([poses[i] for i in cs], [normalise(f["obs"][i][0][k][None], self.K[i])[0] for i in cs])
+        return out
+
+    def bone_stats(self, edges=None) -> list:
+        """Triangulated bone length per bone over the retained frames: mean, sd, cv, n. A wrong calibration stretches bones with motion."""
+        from .fuse3d import bone_stats
+
+        return bone_stats(self.points3d(), edges if edges is not None else self.bones)
+
+    def bone_report(self) -> dict:
+        """Bone lengths estimated inside the bundle adjustment ({bone: {length, sd (over frames), n, known}}) and the per-node median
+        reprojection error in px from its last run (landmark noise per node)."""
+        return {"bones": dict(self._bones), "node_px": dict(self._node_px)}
 
     # camera set
     def add_camera(self, i: int, K=None) -> None:
@@ -222,6 +319,7 @@ class OnlineCalibrator:
             self._unify_scale()
         if solved or self._accepted % self.refine_every == 0:
             self._refine()
+            self._apply_known()
 
     def _unify_scale(self):
         """Put every pairwise solution on the scale of the lowest calibrated camera (a no-op if metric scale is given)."""
@@ -257,6 +355,9 @@ class OnlineCalibrator:
         return [(k, seen[k]) for k in keys]
 
     def _refine(self):
+        for i, k in self.known.items():  # the entered pose is a check, not an input: refine from the estimate
+            if i in self._est:
+                self._pose[i] = self._est[i]
         cams = [self.ref] + [i for i in sorted(self._pose) if i in self.active and i != self.ref]
         if len(cams) < 2 or len(self.frames) < self.min_frames:
             return
@@ -275,29 +376,67 @@ class OnlineCalibrator:
         data, X0 = [d for d, g in zip(data, good) if g], X0[good]
         if len(data) < 12:
             return
+        nm, npt, nc = len(movers), len(data), len(cams)
+        # bones shared by every frame: rows (point a, point b, bone index) where both ends were triangulated in the same frame
+        index = {k: j for j, (k, _) in enumerate(data)}
+        brow = [(index[(f, a)], index[(f, b)], e) for (f, a), j in index.items() for e, (aa, bb) in enumerate(self.bones)
+                if aa == a for b in [bb] if (f, b) in index]
+        brow = np.array(brow, int).reshape(-1, 3)
+        nb = len(self.bones) if len(brow) else 0
+        used = sorted(set(brow[:, 2])) if nb else []
+        L0 = np.full(len(self.bones), np.nan)
+        for e in used:
+            r = brow[brow[:, 2] == e]
+            L0[e] = np.median(np.linalg.norm(X0[r[:, 0]] - X0[r[:, 1]], axis=1))
+        known = {e: self.bone_known[self.bones[e]] for e in used if self.bones[e] in self.bone_known}
+        if known:  # fix the scale from the known bones before the fit: points and translations scale together
+            s = float(np.median([known[e] / L0[e] for e in known]))
+            X0, L0 = X0 * s, L0 * s
+            poses0 = {i: CameraPose(p.R, p.t * s, p.K) for i, p in poses0.items()}
         anchor_norm = np.linalg.norm(poses0[movers[0]].t)
+        fit_scale = not self.scale and not known
         pidx = {i: 6 * k for k, i in enumerate(movers)}
-        npar = 6 * len(movers) + 3 * len(data)
-        nres = 2 * sum(len(o) for _, o in data) + 1
+        o_pt, o_f, o_L = 6 * nm, 6 * nm + 3 * npt, 6 * nm + 3 * npt + (nc if self.refine_focal else 0)
+        npar = o_L + (len(self.bones) if nb else 0)
+        nobs = sum(len(o) for _, o in data)
+        nres = 2 * nobs + int(fit_scale) + (nc if self.refine_focal else 0) + (len(brow) + len(known) if nb else 0)
         sp = lil_matrix((nres, npar), dtype=int)
         r = 0
         for j, (_, o) in enumerate(data):
             for i in o:
-                sp[r:r + 2, 6 * len(movers) + 3 * j:6 * len(movers) + 3 * j + 3] = 1
+                sp[r:r + 2, o_pt + 3 * j:o_pt + 3 * j + 3] = 1
                 if i != self.ref:
                     sp[r:r + 2, pidx[i]:pidx[i] + 6] = 1
+                if self.refine_focal:
+                    sp[r:r + 2, o_f + cams.index(i)] = 1
                 r += 2
-        if not self.scale:
+        if fit_scale:
             sp[r, pidx[movers[0]] + 3:pidx[movers[0]] + 6] = 1
-        x0 = np.concatenate([np.concatenate([Rotation.from_matrix(poses0[i].R).as_rotvec(), poses0[i].t]) for i in movers] + [X0.ravel()])
+            r += 1
+        if self.refine_focal:
+            for k in range(nc):
+                sp[r + k, o_f + k] = 1
+            r += nc
+        for a, b, e in brow:
+            sp[r, o_pt + 3 * a:o_pt + 3 * a + 3] = 1
+            sp[r, o_pt + 3 * b:o_pt + 3 * b + 3] = 1
+            sp[r, o_L + e] = 1
+            r += 1
+        for e in known:
+            sp[r, o_L + e] = 1
+            r += 1
+        x0 = np.concatenate([np.concatenate([Rotation.from_matrix(poses0[i].R).as_rotvec(), poses0[i].t]) for i in movers] + [X0.ravel()]
+                            + ([np.zeros(nc)] if self.refine_focal else []) + ([np.nan_to_num(L0, nan=1.0)] if nb else []))
 
         cam_of = np.array([movers.index(i) if i != self.ref else -1 for _, o in data for i in o])
+        cidx = np.array([cams.index(i) for _, o in data for i in o])
         pt_of = np.array([j for j, (_, o) in enumerate(data) for _ in o])
         cams_of = [i for _, o in data for i in o]
         Y = np.array([y for _, o in data for y in o.values()])
-        foc = np.array([[self.K[i][0, 0], self.K[i][1, 1]] for i in cams_of])
+        foc0 = np.array([[self.K[i][0, 0], self.K[i][1, 1]] for i in cams_of])
         cen = np.array([self.K[i][:2, 2] for i in cams_of])
-        nm = len(movers)
+        ke = np.array(list(known), int)
+        kv = np.array([known[e] for e in known])
 
         def poses_of(x):
             ps = {self.ref: poses0[self.ref]}
@@ -309,13 +448,22 @@ class OnlineCalibrator:
         def resid(x):
             Rs = np.concatenate([Rotation.from_rotvec(x[:6 * nm].reshape(nm, 6)[:, :3]).as_matrix(), np.eye(3)[None]])
             ts = np.concatenate([x[:6 * nm].reshape(nm, 6)[:, 3:], np.zeros((1, 3))])
-            X = x[6 * nm:].reshape(-1, 3)[pt_of]
-            c = np.einsum("kij,kj->ki", Rs[cam_of], X) + ts[cam_of]
+            Xs = x[o_pt:o_f if self.refine_focal else o_L].reshape(-1, 3)
+            c = np.einsum("kij,kj->ki", Rs[cam_of], Xs[pt_of]) + ts[cam_of]
             z = np.where(c[:, 2] > 1e-9, c[:, 2], 1e-9)
-            out = (c[:, :2] / z[:, None] * foc + cen - Y).ravel()
-            if not self.scale:
-                out = np.append(out, 1e3 * (np.linalg.norm(x[pidx[movers[0]] + 3:pidx[movers[0]] + 6]) - anchor_norm))
-            return out
+            foc = foc0 * (np.exp(x[o_f:o_f + nc])[cidx][:, None] if self.refine_focal else 1.0)
+            out = [(c[:, :2] / z[:, None] * foc + cen - Y).ravel()]
+            if fit_scale:
+                out.append([1e3 * (np.linalg.norm(x[pidx[movers[0]] + 3:pidx[movers[0]] + 6]) - anchor_norm)])
+            if self.refine_focal:
+                out.append(x[o_f:o_f + nc] / self.focal_prior)  # prior on log f with sd focal_prior, in units of ~1 px
+            if nb:
+                Lb = x[o_L:]
+                d = np.linalg.norm(Xs[brow[:, 0]] - Xs[brow[:, 1]], axis=1)
+                out.append(self.bone_px * (d / np.maximum(Lb[brow[:, 2]], 1e-6) - 1))
+                if len(ke):
+                    out.append(1e3 * (Lb[ke] / kv - 1))
+            return np.concatenate(out)
 
         try:
             sol = least_squares(resid, x0, jac_sparsity=sp, loss="soft_l1", f_scale=self.thresh, max_nfev=15, x_scale="jac")
@@ -324,11 +472,44 @@ class OnlineCalibrator:
         ps = poses_of(sol.x)
         for i in movers:
             self._pose[i] = ps[i]
-        pix = np.linalg.norm(resid(sol.x)[:2 * len(cams_of)].reshape(-1, 2), axis=1)
+        res = resid(sol.x)
+        pix = np.linalg.norm(res[:2 * nobs].reshape(-1, 2), axis=1)
         for k, i in enumerate(movers):
             e = pix[cam_of == k]
             if len(e):
                 self._joint[i] = float(np.median(e))
+        nodes = np.array([k[1] for k, o in data for _ in o])
+        self._node_px = {int(n): float(np.median(pix[nodes == n])) for n in np.unique(nodes)}
+        if self.refine_focal:
+            self._refine_focal_result(sol, res, nobs, cams, o_f)
+        if nb:
+            Xs = sol.x[o_pt:o_f if self.refine_focal else o_L].reshape(-1, 3)
+            self._bones = {}
+            for e in used:
+                rr = brow[brow[:, 2] == e]
+                d = np.linalg.norm(Xs[rr[:, 0]] - Xs[rr[:, 1]], axis=1)
+                self._bones[self.bones[e]] = {"length": float(sol.x[o_L + e]), "sd": float(d.std()), "n": int(len(d)),
+                                              "known": self.bones[e] in self.bone_known}
+
+    def _refine_focal_result(self, sol, res, nobs, cams, o_f):
+        """Focal sd from the fit's Jacobian (sigma from the robust pixel residual); a large relative sd means weakly determined."""
+        J = sol.jac.toarray()
+        sigma = max(1.4826 * float(np.median(np.abs(res[:2 * nobs]))), 0.3)
+        try:
+            cov = sigma**2 * np.linalg.pinv(J.T @ J)
+        except np.linalg.LinAlgError:
+            return
+        for k, i in enumerate(cams):
+            lf, sd = float(sol.x[o_f + k]), float(np.sqrt(max(cov[o_f + k, o_f + k], 0)))
+            K = self.K[i].copy()
+            K[0, 0] *= np.exp(lf)
+            K[1, 1] *= np.exp(lf)
+            self.K[i] = K
+            self.K_source[i] = "refined in bundle adjustment"
+            if i in self._pose:
+                p = self._pose[i]
+                self._pose[i] = CameraPose(p.R, p.t, K)
+            self._focal[i] = {"f_px": float(K[0, 0]), "sd_px": float(K[0, 0] * sd), "weak": bool(sd > self.focal_weak_rel)}
 
     # output
     def _same_device(self, i):
@@ -339,6 +520,8 @@ class OnlineCalibrator:
         out = {}
         for i in sorted(self.active):
             base = {"K_source": self.K_source.get(i), "identity": self.identities.get(i), "loaded": False}
+            if i in self._focal:
+                base.update(focal_px=self._focal[i]["f_px"], focal_sd_px=self._focal[i]["sd_px"], focal_weak=self._focal[i]["weak"])
             if i == self.ref:
                 out[i] = {**base, "pose": CameraPose(np.eye(3), np.zeros(3), self.K[i]), "calibrated": True, "placeholder": False,
                           "verdict": "reference", "reasons": [], "n_frames": len(self.frames), "reproj_px": 0.0,

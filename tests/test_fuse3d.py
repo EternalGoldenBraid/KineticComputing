@@ -106,3 +106,22 @@ def test_set_pose_after_recalibration_recovers():
         if k == 29:
             before = post.reproj_median()[1]
     assert post.reproj_median()[1] < 0.5 * before
+
+
+def test_cov_trace_history_unproject_rays_and_bone_stats():
+    from kineticcomputing.interface.fuse3d import bone_stats, unproject
+
+    rng = np.random.default_rng(0)
+    poses = rig(0.3, 2)
+    truth = motion(rng, 40)
+    _, _, f = run(poses, truth, rng)
+    t, tr = f.cov_trace()
+    assert tr.shape == (40, N) and np.all(np.diff(t) > 0) and tr[-1].mean() < tr[0].mean()
+    o, d = f.unproject(1, poses[1].project(truth[0]))
+    assert np.allclose(np.linalg.norm(d, axis=1), 1)
+    s = np.einsum("ni,ni->n", truth[0] - o, d)
+    assert np.all(s > 0) and np.allclose(o + s[:, None] * d, truth[0], atol=1e-6)
+    stats = f.bone_stats([(0, 1), (1, 2)])
+    assert stats[0]["n"] > 20 and stats[0]["cv"] < 0.5
+    stretch = np.array([[[0, 0, 0], [1 + 0.1 * k, 0, 0]] for k in range(5)], float)
+    assert bone_stats(stretch, [(0, 1)])[0]["cv"] > 0.05

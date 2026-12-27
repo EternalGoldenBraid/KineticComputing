@@ -147,3 +147,75 @@ def test_warm_up_reports_nan_and_calibrating_not_garbage():
         junk.update(float(k), {0: (rng.uniform(0, 640, (21, 2)), None), 1: (rng.uniform(0, 640, (21, 2)), None)})
     r = junk.state()[1]["reproj_px"]
     assert np.isnan(r) or r < 1e3
+
+
+# --- known geometry, skeleton consistency, focal refinement (WP7.25, #17042) ---
+EDGES = [(i, i + 1) for i in range(7)] + [(0, 4), (2, 6)]
+
+
+def hand_stream(rng, n_frames, cams, noise=0.5, scale=1.0, poses=TRUE, cameras_K=None):
+    """A rigid-ish articulated target: constant bone lengths (a chain with cross links), moving and rotating in front of the cameras."""
+    base = np.array([[np.cos(a) * 0.08, np.sin(a) * 0.08, 0.02 * (k % 3)] for k, a in enumerate(np.linspace(0, 5, 8))])
+    for k in range(n_frames):
+        R = rot_y(rng.uniform(-0.8, 0.8)) @ rot_x(rng.uniform(-0.8, 0.8))
+        X = base @ R.T + np.array([*rng.normal(0, 0.1, 2), 0.8 + rng.normal(0, 0.1)])
+        yield float(k), {i: (poses[i].project(X) + rng.normal(0, noise, (8, 2)), None) for i in cams}
+
+
+def fit_hand(rng, n=70, **kw):
+    oc = OnlineCalibrator([K, K], **kw)
+    for t, o in hand_stream(rng, n, (0, 1)):
+        oc.update(t, o)
+    return oc
+
+
+def test_known_baseline_fixes_scale_and_direction_error_is_reported():
+    d = float(np.linalg.norm(TRUE[1].t))
+    oc = OnlineCalibrator([K, K])
+    oc.set_known_baseline(1, d, direction=TRUE[1].t)
+    for t, o in stream(np.random.default_rng(0), 70, (0, 1)):
+        oc.update(t, o)
+    assert abs(np.linalg.norm(oc.state()[1]["pose"].t) - d) < 1e-6
+    gt = oc.ground_truth_check()[1]
+    assert gt["direction_err_deg"] < 4 and gt["baseline_err"] is None  # the entry fixes the scale, so no length check
+    bad = OnlineCalibrator([K, K])
+    bad.set_known_baseline(1, d, direction=rot_y(0.5) @ TRUE[1].t)  # a wrongly entered direction shows up as error
+    for t, o in stream(np.random.default_rng(0), 70, (0, 1)):
+        bad.update(t, o)
+    assert bad.ground_truth_check()[1]["direction_err_deg"] > 20
+
+
+def test_known_bone_gives_independent_baseline_check_and_bone_lengths():
+    oc = OnlineCalibrator([K, K])
+    base0 = np.array([[np.cos(a) * 0.08, np.sin(a) * 0.08, 0.02 * (k % 3)] for k, a in enumerate(np.linspace(0, 5, 8))])
+    L = float(np.linalg.norm(base0[0] - base0[1]))
+    oc.set_bones(EDGES, known={(0, 1): L})
+    oc.set_known_baseline(1, float(np.linalg.norm(TRUE[1].t)))
+    for t, o in hand_stream(np.random.default_rng(1), 80, (0, 1)):
+        oc.update(t, o)
+    gt = oc.ground_truth_check()[1]
+    assert gt["scale_from"] == "bones" and abs(gt["baseline_err"]) < 0.1, gt
+    rep = oc.bone_report()
+    assert abs(rep["bones"][(0, 1)]["length"] - L) / L < 0.02
+    other = rep["bones"][(2, 3)]
+    assert abs(other["length"] - np.linalg.norm(base0[2] - base0[3])) < 0.01 and len(rep["node_px"]) == 8
+
+
+def test_bone_cv_exposes_a_wrong_calibration():
+    oc = fit_hand(np.random.default_rng(2))
+    good = np.nanmean([b["cv"] for b in oc.bone_stats(EDGES)])
+    p = oc._pose[1]
+    oc._pose[1] = CameraPose(rot_x(0.3) @ p.R, p.t, p.K)  # a calibration error
+    bad = np.nanmean([b["cv"] for b in oc.bone_stats(EDGES)])
+    assert good < 0.05 and bad > 1.5 * good, (good, bad)
+
+
+def test_focal_refinement_recovers_a_wrong_fov_and_flags_weak_determination():
+    Kw = intrinsics(640, 480, 75)  # a wrong guess: the truth is 60 deg
+    oc = OnlineCalibrator([Kw, Kw], refine_focal=True, window=80)
+    oc.set_bones(EDGES)
+    for t, o in hand_stream(np.random.default_rng(3), 80, (0, 1)):
+        oc.update(t, o)
+    s = oc.state()
+    assert "focal_sd_px" in s[1] and s[1]["focal_sd_px"] > 0
+    assert abs(s[1]["focal_px"] - K[0, 0]) < 0.03 * K[0, 0] and not s[1]["focal_weak"], (s[1]["focal_px"], K[0, 0], Kw[0, 0])

@@ -66,6 +66,30 @@ class Posterior3D:
                     for k, c in enumerate(self.cams)}
 
 
+def bone_stats(points, edges) -> list:
+    """Per-bone length statistics of a (T, N, 3) trajectory: [{bone, mean, sd, cv, n}] over the frames where both ends are finite.
+
+    A rigid bone has a constant length: with a wrong calibration (scale or pose) triangulated bones stretch and shrink with motion,
+    so a large cv is the honest, ground-truth-free warning."""
+    P = np.asarray(points, float)
+    out = []
+    for a, b in edges:
+        d = np.linalg.norm(P[:, a] - P[:, b], axis=1)
+        d = d[np.isfinite(d)]
+        m = float(d.mean()) if len(d) else float("nan")
+        sd = float(d.std()) if len(d) > 1 else float("nan")
+        out.append({"bone": (int(a), int(b)), "mean": m, "sd": sd, "cv": sd / m if len(d) > 1 and m > 0 else float("nan"), "n": int(len(d))})
+    return out
+
+
+def unproject(pose: CameraPose, pts_px):
+    """Rays through pixel points in the reference frame: (origin (3,), unit directions (N, 3)). The point is origin + s * direction, s > 0."""
+    p = np.asarray(pts_px, float)
+    d_cam = np.c_[(p[:, 0] - pose.K[0, 2]) / pose.K[0, 0], (p[:, 1] - pose.K[1, 2]) / pose.K[1, 1], np.ones(len(p))]
+    d = d_cam @ pose.R  # R^T applied to row vectors
+    return pose.centre, d / np.linalg.norm(d, axis=1, keepdims=True)
+
+
 def _project(pose: CameraPose, X: np.ndarray):
     """Pixels (N,2), camera-frame points (N,3) and the (N,2,3) Jacobian of the pixels w.r.t. the world point."""
     c = X @ pose.R.T + pose.t
@@ -80,9 +104,9 @@ def _project(pose: CameraPose, X: np.ndarray):
 
 class Fuser3D:
     def __init__(self, n_nodes: int, cameras: dict, q: float = 1.0, sd_ok: float = 0.25, depth0: float = 1.0, v0: float = 1.0,
-                 iters: int = 6, gate_px: float = 20.0):
+                 iters: int = 6, gate_px: float = 20.0, history: int = 600):
         self.n, self.cams, self.q, self.sd_ok, self.depth0, self.v0, self.iters = n_nodes, dict(cameras), q, sd_ok, depth0, v0, iters
-        self.gate_px = gate_px
+        self.gate_px, self.history = gate_px, history
         self.trust = {c: 1.0 for c in self.cams}
         self.active = set(self.cams)
         self.reset()
@@ -92,6 +116,21 @@ class Fuser3D:
         self.P = np.tile(np.diag([self.depth0**2] * 3 + [self.v0**2] * 3), (self.n, 1, 1))
         self.init = np.zeros(self.n, bool)
         self.t = None
+        self._times, self._means, self._traces = [], [], []
+
+    def cov_trace(self):
+        """(times (T,), trace of the 3x3 position covariance (T, N)) over the retained history: the filter's own uncertainty."""
+        return np.array(self._times), np.array(self._traces)
+
+    def trajectory(self) -> np.ndarray:
+        """(T, N, 3) posterior means over the retained history (NaN where not ok)."""
+        return np.array(self._means)
+
+    def bone_stats(self, edges) -> list:
+        return bone_stats(self.trajectory(), edges) if self._means else []
+
+    def unproject(self, cam, pts_px):
+        return unproject(self.cams[cam].pose, pts_px)
 
     def set_trust(self, cam, trust: float) -> None:
         self.trust[cam] = max(float(trust), 1e-6)
@@ -231,4 +270,7 @@ class Fuser3D:
         cov = self.P[:, :3, :3].copy()
         ok = self.init & (np.sqrt(np.trace(cov, axis1=1, axis2=2) / 3.0) < self.sd_ok)
         mean = np.where(ok[:, None], self.m[:, :3], np.nan)
+        self._times.append(self.t), self._means.append(mean), self._traces.append(np.trace(cov, axis1=1, axis2=2))
+        if len(self._times) > self.history:
+            del self._times[0], self._means[0], self._traces[0]
         return Posterior3D(self.t, mean, cov, ok, share, cams, self.m[:, 3:].copy(), np.sqrt(np.maximum(cov[:, 2, 2], 0)), reproj)
