@@ -116,8 +116,24 @@ class Control:
         return f"{f:.2f}"
 
 
+_STYLE_CACHE: dict[tuple[int, int, int, int, int, int], Style] = {}
+
+
+def _cached_halfblock_style(key: tuple[int, int, int, int, int, int]) -> Style:
+    st = _STYLE_CACHE.get(key)
+    if st is None:
+        if len(_STYLE_CACHE) > 4096:
+            _STYLE_CACHE.clear()
+        st = Style(
+            color=Color.from_rgb(key[0], key[1], key[2]),
+            bgcolor=Color.from_rgb(key[3], key[4], key[5]),
+        )
+        _STYLE_CACHE[key] = st
+    return st
+
+
 class HalfBlockRenderable:
-    """Rich renderable for an ``(H, W, 3)`` uint8 RGB array using Unicode ``▀``."""
+    """Fast Rich renderable for an ``(H, W, 3)`` uint8 RGB array using Unicode ``▀``."""
 
     def __init__(self, rgb: np.ndarray) -> None:
         self.rgb = rgb
@@ -125,15 +141,25 @@ class HalfBlockRenderable:
     def __rich_console__(self, console, options):
         h, w, _ = self.rgb.shape
         rows = h // 2
-        rgb = self.rgb
+        if rows == 0 or w == 0:
+            return
+        # Quantize slightly to 6-bit per channel for high cache hit rate + RLE spans
+        q = (self.rgb[: rows * 2, :w] & 0xFC).tolist()
+        nl = Segment.line()
+        get_style = _cached_halfblock_style
         for r in range(rows):
-            top = rgb[2 * r]
-            bot = rgb[2 * r + 1]
-            for c in range(w):
-                fg = Color.from_rgb(int(top[c, 0]), int(top[c, 1]), int(top[c, 2]))
-                bg = Color.from_rgb(int(bot[c, 0]), int(bot[c, 1]), int(bot[c, 2]))
-                yield Segment("▀", Style(color=fg, bgcolor=bg))
-            yield Segment.line()
+            top = q[2 * r]
+            bot = q[2 * r + 1]
+            c = 0
+            while c < w:
+                t0, t1, t2 = top[c]
+                b0, b1, b2 = bot[c]
+                start = c
+                c += 1
+                while c < w and top[c] == top[start] and bot[c] == bot[start]:
+                    c += 1
+                yield Segment("▀" * (c - start), get_style((t0, t1, t2, b0, b1, b2)))
+            yield nl
 
 
 class HalfBlockImage(Widget):

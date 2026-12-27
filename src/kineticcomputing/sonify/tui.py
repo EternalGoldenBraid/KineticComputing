@@ -625,6 +625,7 @@ class SonifyTUI(App):
         self._spec_bins = 28
         self._spec_cols = 56
         self._spec = np.zeros((self._spec_bins, self._spec_cols), dtype=np.float32)
+        self._tick_count = 0
 
     def compose(self) -> ComposeResult:
         yield Static(id="perf-bar")
@@ -782,7 +783,12 @@ class SonifyTUI(App):
                 "synthetic" if isinstance(self.source, SyntheticPoseSource) else f"cam:{self.camera_index}"
             )
         if not self.no_audio:
-            self.audio_engine = AudioEngine(self.ctrl.bank, devices=self.selected_audio_devices)
+            self.audio_engine = AudioEngine(
+                self.ctrl.bank,
+                blocksize=2048,
+                devices=self.selected_audio_devices,
+                latency="high",
+            )
             ok = bool(self.audio_engine.start())
             self.audio_label = f"audio:{self.audio_engine.device_name}" if ok else "audio:off"
         self._tick_timer = self.set_interval(1.0 / 20.0, self._tick)
@@ -876,7 +882,9 @@ class SonifyTUI(App):
                 col[idx + 1] = max(col[idx + 1], 0.45 * float(g))
         self._spec = np.roll(self._spec, -1, axis=1)
         self._spec[:, -1] = col
-        self._render_all()
+        self._tick_count += 1
+        if self._tick_count % 2 == 1:
+            self._render_all()
 
     def _render_controls(self) -> Text:
         rows = self._active_tab_controls()

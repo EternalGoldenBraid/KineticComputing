@@ -570,9 +570,11 @@ class AudioEngine:
         blocksize: int = 512,
         device: int | None = None,
         devices: Sequence[int | None] | None = None,
+        latency: str | float | None = None,
     ) -> None:
         self.bank = bank
         self.blocksize = int(blocksize)
+        self.latency = latency
         if devices is not None:
             self.devices: list[int | None] = list(devices)
         else:
@@ -653,14 +655,17 @@ class AudioEngine:
                     sec_queues.append(q)
                     cb = _make_sec_cb(q)
                 try:
-                    stream = sd.OutputStream(
-                        samplerate=self.bank.sr,
-                        blocksize=self.blocksize,
-                        device=dev,
-                        channels=1,
-                        dtype="float32",
-                        callback=cb,
-                    )
+                    stream_kwargs: dict[str, object] = {
+                        "samplerate": self.bank.sr,
+                        "blocksize": self.blocksize,
+                        "device": dev,
+                        "channels": 1,
+                        "dtype": "float32",
+                        "callback": cb,
+                    }
+                    if self.latency is not None:
+                        stream_kwargs["latency"] = self.latency
+                    stream = sd.OutputStream(**stream_kwargs)
                     stream.start()
                     opened.append(stream)
                     active_devs.append(dev)
