@@ -702,9 +702,10 @@ class SonifyTUI(App):
 
     def on_mount(self) -> None:
         if not self.use_synthetic:
-            self.source = _open_source(
-                synthetic=False, camera=self.camera_index, graph=self.ctrl.graph, max_people=self.ctrl.max_people
-            )
+            with _silence_native_stderr():
+                self.source = _open_source(
+                    synthetic=False, camera=self.camera_index, graph=self.ctrl.graph, max_people=self.ctrl.max_people
+                )
             self.source_label = (
                 "synthetic" if isinstance(self.source, SyntheticPoseSource) else f"cam:{self.camera_index}"
             )
@@ -748,9 +749,10 @@ class SonifyTUI(App):
         if not self._camera_yielded or self.use_synthetic:
             return
         self._camera_yielded = False
-        self.source = _open_source(
-            synthetic=False, camera=self.camera_index, graph=self.ctrl.graph, max_people=self.ctrl.max_people
-        )
+        with _silence_native_stderr():
+            self.source = _open_source(
+                synthetic=False, camera=self.camera_index, graph=self.ctrl.graph, max_people=self.ctrl.max_people
+            )
         self.source_label = (
             "synthetic" if isinstance(self.source, SyntheticPoseSource) else f"cam:{self.camera_index}"
         )
@@ -1031,22 +1033,21 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(audio_dev, str) and audio_dev.isdigit():
         audio_dev = int(audio_dev)
     max_ppl = args.max_people if args.max_people is not None else (1 if args.synthetic else 2)
-    with _silence_native_stderr():
-        app = SonifyTUI(
-            synthetic=args.synthetic,
-            camera=args.camera,
-            graph=args.graph,
-            timbre=args.timbre,
-            diffusivity=args.diffusivity,
-            gravity_beta=args.diffusion_beta,
-            gravity_bias=args.gravity_bias,
-            height_anchor=args.height_anchor,
-            max_people=max(1, min(4, int(max_ppl))),
-            scene=args.scene,
-            no_audio=args.no_audio,
-            audio_device=audio_dev,
-        )
-        app.run()
+    app = SonifyTUI(
+        synthetic=args.synthetic,
+        camera=args.camera,
+        graph=args.graph,
+        timbre=args.timbre,
+        diffusivity=args.diffusivity,
+        gravity_beta=args.diffusion_beta,
+        gravity_bias=args.gravity_bias,
+        height_anchor=args.height_anchor,
+        max_people=max(1, min(4, int(max_ppl))),
+        scene=args.scene,
+        no_audio=args.no_audio,
+        audio_device=audio_dev,
+    )
+    app.run()
     return 0
 
 

@@ -128,3 +128,38 @@ def test_sonify_tui_ticks_non_synthetic_live_pose_source() -> None:
             assert app._last_X.shape == (33, 3)
 
     asyncio.run(_run())
+
+
+def test_sonify_tui_cli_renders_to_real_pty() -> None:
+    import os
+    import pty
+    import select
+    import subprocess
+    import sys
+    import time
+
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "kineticcomputing.sonify.tui", "--synthetic", "--no-audio"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+    )
+    os.close(slave)
+    buf = b""
+    try:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 2.0 and len(buf) < 4096:
+            r, _, _ = select.select([master], [], [], 0.1)
+            if r:
+                buf += os.read(master, 65536)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+        os.close(master)
+    assert len(buf) > 1024, f"TUI produced only {len(buf)} bytes on a real PTY"
