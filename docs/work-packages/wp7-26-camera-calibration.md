@@ -66,7 +66,7 @@ Survey to avoid reinventing standard geometry while keeping only genuine researc
 | Geometry, intrinsics, online calibration, 3D fuser | built, synthetic only |
 | `C` screen, in-app pane (`:calib`), proof panel, clap sync, thumbnails | built, synthetic only; screenshots checked by eye |
 | App wiring (`--calibration`, `.sync`, 2D fallback on fuser error) | built, synthetic only |
-| Per-camera reprojection plot (`calibproof.ReprojPlot`, `1350576`) | built, synthetic only; `test_f` screenshot reviewed (minor vertical squeeze on bone bars being tightened; `:calib` pane height check pending) |
+| Per-camera reprojection plot (`calibproof.ReprojPlot`, `1350576`, `24e75a1`, `4786f0d`, `44ccd9d`) | built, synthetic only; verified by eye on `C` screen and `:calib` pane |
 | Off-the-shelf survey (above) | proposed; nothing replaced until accepted |
 | Real two-camera, microphone and clap run | **not done** |
 
