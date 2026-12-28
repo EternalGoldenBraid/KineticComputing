@@ -22,6 +22,32 @@ card:
 **Status:** Finding (Act III complete).  
 **Hub:** [Latent Voice Storyboard](/experiments/2026-12-29-llm-kokoro-manifold) · **Theory:** [WP4 Predictive Coding](/work-packages/wp4-predictive-coding) · **Closed loop with:** [2. RAVE Reafferent Ear](/experiments/2026-12-29-lv-rave-reafference) · **Next:** [4. `latent_voice` Architecture & Human Imitation](/experiments/2026-12-29-lv-architecture-next).
 
+## What Is Frozen vs. What PC Updates
+
+**Neither RAVE's decoder nor RAVE's encoder is updated.** Both stay **100% frozen** as a fixed physical plant (mouth + ear). Predictive coding updates only the lightweight `SensorimotorPCN` cortex sitting *above* RAVE:
+
+```text
+          ┌──────────── UPDATED BY PREDICTIVE CODING (SensorimotorPCN) ───────────┐
+          │                                                                       │
+          │   x_prior ──► belief x ──(W_g, b_g)──► predicted ear z_hat            │
+          │                  ▲                         │          ▲               │
+          │            +η_x (perception)               │          │ ε = π(z_heard - z_hat)
+          │                  └───────── prediction error ε ───────┤               │
+          │                                            │   -η_m   │               │
+          │                                       motor m ◄───────┘               │
+          │                                            │  (active inference)      │
+          └────────────────────────────────────────────┼──────────────────────────┘
+                                                       ▼  z_out = z_hat + m
+          ┌───────────── 100% FROZEN PHYSICAL PLANT (RAVE VCTK.ts) ───────────────┐
+          │   z_out ──► RAVE.decode (mouth) ──► 48 kHz audio ──► RAVE.encode (ear)│
+          └────────────────────────────────────────────┼──────────────────────────┘
+                                                       ▼  z_heard (lag-aligned +15 fr)
+                                                 back to ε above
+```
+
+- **Act III (babbling / self-calibration, done here):** No external voice yet — the PCN starts from an internal prior $x_{\text{prior}}$, speaks through frozen RAVE, hears itself back through frozen RAVE, and adjusts $(x, W_g, m)$ so its ear matches its own efference copy.
+- **Act IV (human imitation, next):** RAVE still stays frozen; we encode Nicklas's voice into $z^*(t) = \text{RAVE.encode}(\text{human\_wav})$ and let the PCN steer motor offset $m$ until its own ear $z_{\text{heard}}$ matches $z^*(t)$.
+
 ## Plot Twist #3 — Why Biology Wins
 
 When we tried to backpropagate $\mathcal{L}_{\text{cycle}}$ end-to-end through `VCTK.ts`, PyTorch refused (`cached_conv`'s in-place ring buffer `copy_()` breaks autograd).
