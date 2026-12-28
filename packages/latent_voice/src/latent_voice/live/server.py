@@ -84,6 +84,7 @@ def create_app(
                 mode=body.get("mode"),
                 llm_url=body.get("llm_url"),
                 llm_model=body.get("llm_model"),
+                token_cmd=body.get("token_cmd"),
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)

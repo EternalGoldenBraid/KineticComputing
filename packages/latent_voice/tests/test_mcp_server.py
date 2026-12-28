@@ -161,3 +161,20 @@ def test_cortex_sse_streaming_and_token_cmd_secret_hygiene() -> None:
     assert "super-secret-tok" not in str(status)
 
 
+def test_tui_mounts_cleanly_headless() -> None:
+    """LatentVoiceTUI composes and mounts cleanly in Textual's headless pilot."""
+    import asyncio
+    from latent_voice.live.tui import LatentVoiceTUI
+
+    async def _run() -> None:
+        app = LatentVoiceTUI(daemon_url="http://127.0.0.1:1")
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            assert app.query_one("#modelList") is not None
+            assert app.query_one("#providerSel") is not None
+            assert app.query_one("#modeSel") is not None
+
+    asyncio.run(_run())
+
+
+

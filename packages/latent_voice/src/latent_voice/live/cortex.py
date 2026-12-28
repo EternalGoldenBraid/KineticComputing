@@ -162,16 +162,21 @@ class AutoReplyCortex:
         mode: str | None = None,
         llm_url: str | None = None,
         llm_model: str | None = None,
+        token_cmd: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if mode is not None:
                 if mode not in VALID_MODES:
                     raise ValueError(f"Unknown cortex mode {mode!r}; expected one of {VALID_MODES}")
                 self._mode = mode
-            if llm_url:
+            if llm_url is not None and llm_url != "":
                 self.llm_url = llm_url
-            if llm_model:
+            if llm_model is not None and llm_model != "":
                 self.llm_model = llm_model
+            if token_cmd is not None:
+                self.token_cmd = token_cmd
+                self._cached_token = ""
+                self._cached_token_at = 0.0
             self._last_error = None
         return self.get_status()
 
