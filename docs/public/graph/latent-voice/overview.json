@@ -86,17 +86,34 @@
    "link": "/experiments/2026-12-29-lv-pcn-loop"
   },
   {
+   "id": "act4-imitation",
+   "title": "4. Real Speech Imitation",
+   "body": "BEAT human speech -> PCN\nlag fix 15->14 (597 ms)\nMSE -67%, r_all=+0.82",
+   "status": "done",
+   "parent": null,
+   "kind": "node",
+   "fill": "#2e1a2e",
+   "stroke": "#f472b6",
+   "font": "#f8fafc",
+   "x": 820,
+   "y": 480,
+   "w": 250,
+   "h": 150,
+   "topics": ["latent-voice"],
+   "link": "/experiments/2026-12-29-lv-speech-imitation"
+  },
+  {
    "id": "act4-pkg",
-   "title": "4. latent_voice & Imitation",
-   "body": "Standalone packages/latent_voice/\nNext: imitate Nicklas's voice\nvia RAVE.encode -> PCN",
+   "title": "5. latent_voice Package",
+   "body": "Standalone packages/latent_voice/\nZero kineticcomputing imports\n5/5 unit tests passing",
    "status": "proposed",
    "parent": null,
    "kind": "node",
    "fill": "#2e2208",
    "stroke": "#f59e0b",
    "font": "#f8fafc",
-   "x": 400,
-   "y": 490,
+   "x": 200,
+   "y": 480,
    "w": 270,
    "h": 150,
    "topics": ["latent-voice"],
@@ -150,7 +167,7 @@
    "target": "act3-pcn",
    "color": "#34d399",
    "dashed": false,
-   "label": "z_heard (+640ms)"
+   "label": "z_heard (+597ms)"
   },
   {
    "id": "e-act3-act2",
@@ -169,20 +186,20 @@
    "label": "RaveCodec"
   },
   {
-   "id": "e-act3-act4",
+   "id": "e-act3-imit",
    "source": "act3-pcn",
-   "target": "act4-pkg",
-   "color": "#a78bfa",
+   "target": "act4-imitation",
+   "color": "#f472b6",
    "dashed": false,
-   "label": "PCN"
+   "label": "perceive + imitate"
   },
   {
-   "id": "e-act4-act3",
-   "source": "act4-pkg",
-   "target": "act3-pcn",
+   "id": "e-imit-pkg",
+   "source": "act4-imitation",
+   "target": "act4-pkg",
    "color": "#f59e0b",
    "dashed": true,
-   "label": "target z*(t)"
+   "label": "packaged API"
   }
  ]
 }

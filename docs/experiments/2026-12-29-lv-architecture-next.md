@@ -1,6 +1,7 @@
 ---
 parent: experiments/2026-12-29-llm-kokoro-manifold
-nav: "4. Architecture & Next"
+nav: "5. Package & Next"
+order: 5
 owner: plumb
 date: 2026-12-29
 status: planned

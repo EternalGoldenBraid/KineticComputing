@@ -152,3 +152,88 @@ class SensorimotorPCN(nn.Module):
                 free_energy=fe,
             ),
         )
+
+    @torch.no_grad()
+    def perceive(
+        self,
+        z_target: torch.Tensor,
+        n_steps: int = 40,
+        learn_weights: bool = True,
+        trim: int = 2,
+    ) -> tuple[torch.Tensor, torch.Tensor, list[float]]:
+        """Passive listening (mouth closed): settle internal belief `x` to track `z_target`.
+
+        Args:
+            z_target: `(T, D)` external sensory latent stream (e.g. `RAVE.encode(human_wav)`).
+            n_steps: Number of local PC inference (+ optional Hebbian weight) iterations.
+        Returns:
+            `(x_settled, z_hat, mse_history)` where `x_settled` has shape `(T, H)`.
+        """
+        T = z_target.shape[0]
+        sl = slice(trim, T - trim) if trim > 0 and T > 2 * trim else slice(0, T)
+        x = torch.zeros(T, self.hidden_dim, dtype=z_target.dtype, device=z_target.device)
+        mse_history: list[float] = []
+
+        for _ in range(n_steps):
+            z_hat = self.predict(x)
+            e_s = self.precision_sensory * (z_target - z_hat)
+            mse_history.append(float((z_target[sl] - z_hat[sl]).pow(2).mean()))
+
+            h = torch.tanh(x)
+            dx = (e_s @ self.W_g) * (1.0 - h * h) - self.precision_prior * x
+            x = x + self.lr_x * dx
+
+            if learn_weights:
+                h_in = h[sl]
+                e_in = e_s[sl]
+                n = max(h_in.shape[0], 1)
+                self.W_g.add_(self.lr_w * (e_in.T @ h_in) / n)
+                self.b_g.add_(self.lr_w * e_in.mean(dim=0))
+
+        z_hat = self.predict(x)
+        mse_history.append(float((z_target[sl] - z_hat[sl]).pow(2).mean()))
+        return x, z_hat, mse_history
+
+    @torch.no_grad()
+    def imitate_step(
+        self,
+        step: int,
+        x_intent: torch.Tensor,
+        z_target: torch.Tensor,
+        motor_offset: torch.Tensor,
+        plant_fn,
+        trim: int = 2,
+    ) -> tuple[torch.Tensor, PCNStepResult]:
+        """Active-inference vocal imitation (mouth open) against an external sensory target.
+
+        Emits `z_out = predict(x_intent) + motor_offset` through the frozen plant, hears
+        `z_heard`, and updates `motor_offset` locally to reduce `||z_heard - z_target||^2`.
+        """
+        z_hat = self.predict(x_intent)
+        z_out = torch.clamp(z_hat + motor_offset, -2.5, 2.5)
+        z_heard = plant_fn(z_out)
+
+        T = min(z_out.shape[0], z_heard.shape[0], z_target.shape[0])
+        sl = slice(trim, T - trim) if trim > 0 and T > 2 * trim else slice(0, T)
+
+        err_target = z_heard[:T] - z_target[:T]
+        imit_mse = float(err_target[sl].pow(2).mean())
+        cyc_mse = float((z_heard[:T] - z_out[:T])[sl].pow(2).mean())
+        fe = float(0.5 * self.precision_sensory * imit_mse)
+
+        # Active inference: steer mouth so what the ear hears matches the human target
+        m_next = motor_offset.clone()
+        m_next[:T] = 0.92 * motor_offset[:T] - self.lr_m * err_target
+
+        return (
+            m_next,
+            PCNStepResult(
+                step=step,
+                z_out=z_out[:T],
+                z_hat=z_hat[:T],
+                z_heard=z_heard[:T],
+                pred_error_mse=imit_mse,
+                cycle_mse=cyc_mse,
+                free_energy=fe,
+            ),
+        )

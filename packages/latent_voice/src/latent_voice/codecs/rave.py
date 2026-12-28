@@ -24,7 +24,7 @@ class RaveCodec:
         self.sr = 48000
         self.hop = 2048
         self.latent_dim = 8
-        self.roundtrip_lag = 15  # causal cached_conv group delay (~640 ms)
+        self.roundtrip_lag = 14  # exact causal cached_conv group delay (~597 ms)
 
     @torch.no_grad()
     def decode(self, z_frames: np.ndarray | torch.Tensor) -> np.ndarray:

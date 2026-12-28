@@ -56,6 +56,29 @@ def test_sensorimotor_pcn_settles_without_plant_backprop() -> None:
     assert errors[-1] < errors[0] * 0.25, f"PCN failed to settle: {errors[0]:.4f} -> {errors[-1]:.4f}"
 
 
+def test_pcn_perceive_and_imitate_on_synthetic_plant() -> None:
+    pcn = SensorimotorPCN(latent_dim=8, hidden_dim=12, lr_x=0.3, lr_m=0.35, lr_w=0.1, seed=2)
+    t = torch.linspace(0.0, 6.28, 30)
+    z_target = torch.stack([torch.sin(t + k * 0.4) * 0.8 for k in range(8)], dim=-1)
+
+    x_settled, _, mse_hist = pcn.perceive(z_target, n_steps=35, learn_weights=True, trim=0)
+    assert x_settled.shape == (30, 12)
+    assert mse_hist[-1] < mse_hist[0] * 0.25
+
+    bias = torch.linspace(-0.25, 0.25, 8)
+
+    def plant(z_out: torch.Tensor) -> torch.Tensor:
+        return 0.8 * z_out + bias
+
+    m = torch.zeros_like(z_target)
+    imit_hist = []
+    for step in range(10):
+        m, res = pcn.imitate_step(step, x_settled, z_target, m, plant, trim=0)
+        imit_hist.append(res.pred_error_mse)
+
+    assert imit_hist[-1] < imit_hist[0] * 0.35
+
+
 def test_speak_and_hear_harness(tmp_path) -> None:
     class _DummyCodec:
         sr = 24000
