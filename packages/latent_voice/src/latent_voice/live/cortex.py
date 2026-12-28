@@ -61,6 +61,21 @@ def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[s
     return duration_s, clean
 
 
+def _api_headers(url: str, *, accept: str, content_type: str | None = None, token: str = "") -> dict[str, str]:
+    """Build HTTP headers, adding standard Copilot client headers for Copilot API endpoints."""
+    headers: dict[str, str] = {"Accept": accept, "User-Agent": "GitHubCopilotChat/0.26.7"}
+    if content_type:
+        headers["Content-Type"] = content_type
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if "githubcopilot.com" in url or "copilot-api." in url:
+        headers["Editor-Version"] = "vscode/1.99.0"
+        headers["Editor-Plugin-Version"] = "copilot-chat/0.26.7"
+        headers["Copilot-Integration-Id"] = "vscode-chat"
+        headers["Openai-Intent"] = "conversation-panel"
+    return headers
+
+
 def parse_sse_content(lines: Iterable[bytes | str]) -> str:
     """Assemble assistant text from OpenAI-compatible SSE (`data: {...}`) lines.
 
@@ -263,12 +278,12 @@ class AutoReplyCortex:
 
         def _send(force_refresh: bool = False) -> str:
             token = self._resolve_bearer_token(force_refresh=force_refresh)
-            headers = {
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream, application/json" if self.stream else "application/json",
-            }
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
+            headers = _api_headers(
+                self.llm_url,
+                accept="text/event-stream, application/json" if self.stream else "application/json",
+                content_type="application/json",
+                token=token,
+            )
             req = urllib.request.Request(
                 self.llm_url,
                 data=json.dumps(body).encode("utf-8"),
