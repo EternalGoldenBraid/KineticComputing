@@ -357,3 +357,96 @@ def test_learned_voice_scene_and_audio_space_sync(monkeypatch) -> None:
         a.close()
         b.close()
 
+
+def test_pose_state_to_rave_z_silence_at_rest_and_motion_response() -> None:
+    import numpy as np
+
+    from kineticcomputing.sonify.kinematics import KinematicState
+    from kineticcomputing.sonify.rave_voice import pose_state_to_rave_z
+
+    # Invalid / empty state -> silence gate z[0] == -2.0
+    empty = KinematicState(
+        t=0.0,
+        x=np.zeros((21, 3)),
+        v=np.zeros((21, 3)),
+        a=np.zeros((21, 3)),
+        j=np.zeros((21, 3)),
+        ok=np.zeros(21, dtype=bool),
+        speed=np.zeros(21),
+        accel=np.zeros(21),
+        jerk=np.zeros(21),
+    )
+    z_empty, ok_empty = pose_state_to_rave_z(empty)
+    assert z_empty.shape == (8,)
+    assert z_empty[0] == -2.0 and ok_empty is False
+
+    # Still body (hand21 graph) -> z[0] near silence gate (-2.0)
+    x_still = np.linspace(-0.2, 0.2, 63).reshape(21, 3)
+    still = KinematicState(
+        t=0.1,
+        x=x_still,
+        v=np.zeros((21, 3)),
+        a=np.zeros((21, 3)),
+        j=np.zeros((21, 3)),
+        ok=np.ones(21, dtype=bool),
+        speed=np.zeros(21),
+        accel=np.zeros(21),
+        jerk=np.zeros(21),
+    )
+    z_still, ok_still = pose_state_to_rave_z(still)
+    assert z_still[0] < -1.5 and ok_still is True
+    assert np.all(np.abs(z_still) <= 2.5)
+
+    # Active upward/asymmetric motion -> voicing gate opens cleanly
+    v_active = np.zeros((21, 3))
+    v_active[:10, 1] = 0.8
+    v_active[10:, 0] = 0.5
+    active = KinematicState(
+        t=0.2,
+        x=x_still,
+        v=v_active,
+        a=np.ones((21, 3)) * 1.2,
+        j=np.zeros((21, 3)),
+        ok=np.ones(21, dtype=bool),
+        speed=np.linalg.norm(v_active, axis=1),
+        accel=np.full(21, 1.8),
+        jerk=np.zeros(21),
+    )
+    z_active, ok_active = pose_state_to_rave_z(active, np.full(21, 0.7))
+    assert z_active[0] > 0.0 and ok_active is True
+    assert np.all(np.abs(z_active) <= 2.5)
+
+
+def test_rave_voice_scene_and_audio_space_sync(monkeypatch) -> None:
+    from kineticcomputing.sonify.app import AUDIO_SPACES, DJ_SCENES, SonifyController
+    from kineticcomputing.sonify.rave_voice import RaveVoiceBank
+
+    orig_init = RaveVoiceBank.__init__
+
+    def _no_worker_init(self, *args, **kwargs):
+        kwargs["start_worker"] = False
+        orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(RaveVoiceBank, "__init__", _no_worker_init)
+
+    assert "rave-voice" in AUDIO_SPACES
+    assert "rave-voice" in DJ_SCENES
+
+    a = SonifyController(graph="hand21", max_people=1)
+    b = SonifyController(graph="hand21", max_people=1)
+    try:
+        a.apply_scene("rave-voice")
+        assert a.audio_space == "rave-voice"
+        assert a.graph == "hand21"  # graph-agnostic: preserves current graph
+        assert isinstance(a.active_bank, RaveVoiceBank)
+        b.apply_state(a.export_state())
+        assert b.audio_space == "rave-voice"
+        assert b.scene == "rave-voice"
+        assert isinstance(b.active_bank, RaveVoiceBank)
+        a.apply_scene("raw-physics")
+        assert a.audio_space == "physical-synth"
+        assert a.active_bank is a.bank
+    finally:
+        a.close()
+        b.close()
+

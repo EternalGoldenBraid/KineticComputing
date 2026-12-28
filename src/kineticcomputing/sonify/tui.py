@@ -561,6 +561,7 @@ class SonifyTUI(App):
         Binding("f5", "scene('raw-physics')", "Raw", show=False),
         Binding("f6", "scene('temple-cave')", "Temple Cave", show=False),
         Binding("f7", "scene('learned-voice')", "Learned Voice", show=False),
+        Binding("f8", "scene('rave-voice')", "RAVE Voice", show=False),
         Binding("1", "select_tab(0)", show=False),
         Binding("2", "select_tab(1)", show=False),
         Binding("3", "select_tab(2)", show=False),
@@ -904,7 +905,7 @@ class SonifyTUI(App):
         self._last_gains = gains
 
         # Update scrolling log-frequency spectrogram column
-        if self.ctrl.audio_space == "learned-voice":
+        if self.ctrl.audio_space in ("learned-voice", "rave-voice"):
             spec_col = self.ctrl.active_bank.compute_spectrum(
                 n_fft=2048, f_min=30.0, f_max=4000.0, n_bins=self._spec_bins
             )
@@ -957,6 +958,16 @@ class SonifyTUI(App):
                 out.append("VOCOS ERR", style="bold white on #b83b3b")
             else:
                 out.append("VOCOS loading…", style="bold #e8a849")
+        elif self.ctrl.audio_space == "rave-voice":
+            rb = self.ctrl._rave_bank
+            st = getattr(rb, "status", "init")
+            if st == "ready":
+                ms = getattr(rb, "last_compute_ms", 0.0)
+                out.append(f"RAVE {ms:.0f}ms", style="bold #82c49b")
+            elif st == "error":
+                out.append("RAVE ERR", style="bold white on #b83b3b")
+            else:
+                out.append("RAVE loading…", style="bold #e8a849")
         else:
             out.append(f"{self.ctrl.bank.timbre} · {self.ctrl.tuning}", style="bold #d8e2dc")
         out.append("   ")
@@ -990,6 +1001,28 @@ class SonifyTUI(App):
                 f"{self.ctrl.bank.reverb_space} · mix {self.ctrl.bank.reverb_mix:.0%} · decay {self.ctrl.bank.reverb_decay:.0%}\n",
                 style="#d8e2dc",
             )
+            return out
+        if self.ctrl.audio_space == "rave-voice":
+            rb = self.ctrl._rave_bank
+            st = getattr(rb, "status", "init")
+            out.append("audio space: ", style="dim")
+            out.append("rave-voice (VCTK VAE 48k, 8D)\n", style="bold #7cc4d9")
+            out.append("status:      ", style="dim")
+            if st == "ready":
+                ms = getattr(rb, "last_compute_ms", 0.0)
+                out.append(f"streaming ({ms:.1f} ms / 42.7 ms chunk)\n", style="bold #82c49b")
+            elif st == "error":
+                out.append(f"{getattr(rb, 'error', 'unavailable')}\n", style="bold #e06c75")
+            else:
+                out.append("loading data/rave/VCTK.ts…\n", style="#e8a849")
+            z = getattr(rb, "last_z", None)
+            if z is not None and len(z) == 8:
+                labels = ("gate", "warm", "brit", "form", "lift", "cons", "open", "timb")
+                for idx in range(0, 8, 2):
+                    out.append(
+                        f"z{idx} {labels[idx]} {z[idx]:+5.2f}   z{idx+1} {labels[idx+1]} {z[idx+1]:+5.2f}\n",
+                        style="#e8a849" if idx == 0 else "#d8e2dc",
+                    )
             return out
         skel = self.ctrl.skeleton
         pairs = [

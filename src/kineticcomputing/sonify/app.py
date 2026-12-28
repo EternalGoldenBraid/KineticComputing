@@ -39,6 +39,7 @@ from kineticcomputing.sonify.kinematics import (
 AUDIO_SPACES: tuple[str, ...] = (
     "physical-synth",
     "learned-voice",
+    "rave-voice",
 )
 
 DJ_SCENES: tuple[str, ...] = (
@@ -49,6 +50,7 @@ DJ_SCENES: tuple[str, ...] = (
     "raw-physics",
     "temple-cave",
     "learned-voice",
+    "rave-voice",
 )
 from kineticcomputing.sonify.synth import (
     AudioEngine,
@@ -502,6 +504,7 @@ class SonifyController:
         self.scene: str = "raw-physics"
         self.audio_space: str = "physical-synth"
         self._learned_bank: Any | None = None
+        self._rave_bank: Any | None = None
         self.muted = bool(muted)
         self.paused = bool(paused)
         self._last_state: KinematicState | None = None
@@ -511,13 +514,15 @@ class SonifyController:
 
     @property
     def active_bank(self):
-        """Return the currently active audio bank (`VoiceBank` or `LearnedVoiceBank`)."""
+        """Return the currently active audio bank (`VoiceBank`, `LearnedVoiceBank`, or `RaveVoiceBank`)."""
         if self.audio_space == "learned-voice" and self._learned_bank is not None:
             return self._learned_bank
+        if self.audio_space == "rave-voice" and self._rave_bank is not None:
+            return self._rave_bank
         return self.bank
 
     def set_audio_space(self, space: str) -> str:
-        """Switch between `'physical-synth'` and `'learned-voice'` (BEAT causal Vocos)."""
+        """Switch between `'physical-synth'`, `'learned-voice'`, and `'rave-voice'`."""
         if space not in AUDIO_SPACES:
             return self.audio_space
         if space == "learned-voice" and self._learned_bank is None:
@@ -529,18 +534,31 @@ class SonifyController:
                 reverb_decay=self.bank.reverb_decay,
                 reverb_space=self.bank.reverb_space,
             )
+        elif space == "rave-voice" and self._rave_bank is None:
+            from kineticcomputing.sonify.rave_voice import RaveVoiceBank
+
+            self._rave_bank = RaveVoiceBank(
+                sr=self.bank.sr,
+                reverb_mix=self.bank.reverb_mix,
+                reverb_decay=self.bank.reverb_decay,
+                reverb_space=self.bank.reverb_space,
+            )
         self.audio_space = space
-        if self._learned_bank is not None:
-            self._learned_bank.reverb_space = self.bank.reverb_space
-            self._learned_bank.reverb_mix = self.bank.reverb_mix
-            self._learned_bank.reverb_decay = self.bank.reverb_decay
-            self._learned_bank.set_controls(master_gain=self.master_gain, muted=self.muted)
+        for aux in (self._learned_bank, self._rave_bank):
+            if aux is not None:
+                aux.reverb_space = self.bank.reverb_space
+                aux.reverb_mix = self.bank.reverb_mix
+                aux.reverb_decay = self.bank.reverb_decay
+                aux.set_controls(master_gain=self.master_gain, muted=self.muted)
         return self.audio_space
 
     def close(self) -> None:
         if self._learned_bank is not None:
             self._learned_bank.close()
             self._learned_bank = None
+        if self._rave_bank is not None:
+            self._rave_bank.close()
+            self._rave_bank = None
 
     def _reset_coast_state(self, n: int) -> None:
         self._coast_x = np.zeros((n, 3), dtype=np.float64)
@@ -769,6 +787,23 @@ class SonifyController:
                 "node_span_oct": 0.75,
                 "gravity_bias": 0.60,
             },
+            "rave-voice": {
+                "audio_space": "rave-voice",
+                "timbre": "cello-modal",
+                "tuning": "continuous",
+                "root_hz": 110.0,
+                "reverb_space": "room",
+                "reverb_mix": 0.25,
+                "reverb_decay": 0.55,
+                "diffusivity": 0.35,
+                "decay": 0.45,
+                "gravity_beta": 1.2,
+                "f_min": 90.0,
+                "f_max": 880.0,
+                "height_anchor": 0.80,
+                "node_span_oct": 0.75,
+                "gravity_bias": 0.60,
+            },
         }
         cfg = presets.get(scene)
         if cfg is None:
@@ -885,6 +920,13 @@ class SonifyController:
             self._learned_bank.set_controls(master_gain=self.master_gain, muted=self.muted)
             if self.graph == "mp_pose33":
                 self._learned_bank.push_pose(state.t, state.x[:33], state.ok[:33])
+        elif self.audio_space == "rave-voice" and self._rave_bank is not None:
+            self._rave_bank.reverb_space = self.bank.reverb_space
+            self._rave_bank.reverb_mix = self.bank.reverb_mix
+            self._rave_bank.reverb_decay = self.bank.reverb_decay
+            self._rave_bank.set_controls(master_gain=self.master_gain, muted=self.muted)
+            diff_e = self.diffuser.energy if self.diffuser.diffusivity > 0.0 else None
+            self._rave_bank.push_state(state, diff_e)
         self._last_state = state
         self._last_freqs = freqs.copy()
         self._last_gains = out_gains.copy()
@@ -1426,7 +1468,7 @@ class SonifyViewer:
         # Minimal display footer (full config lives in TUI; quick performance keys still active)
         fy = rect.bottom - 22
         pg.draw.line(surf, T.FAINT, (x0, fy - 6), (x0 + w, fy - 6), 1)
-        f1 = "G graph · F1-F7 scene · Spc mute · F full · I img · Esc quit"
+        f1 = "G graph · F1-F8 scene · Spc mute · F full · I img · Esc quit"
         surf.blit(self.font_small.render(T.fit(self.font_small, f1, w), True, T.DIM), (x0, fy))
 
     def flip(self) -> None:
@@ -1610,6 +1652,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pg.K_F5: "raw-physics",
             pg.K_F6: "temple-cave",
             pg.K_F7: "learned-voice",
+            pg.K_F8: "rave-voice",
         }
         clock = pg.time.Clock()
         t0 = time.perf_counter()
