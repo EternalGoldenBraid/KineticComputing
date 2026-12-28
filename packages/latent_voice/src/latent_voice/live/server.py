@@ -259,8 +259,14 @@ def main(argv: list[str] | None = None) -> None:
         default="reflex",
         help="Direct zero-harness cortex auto-reply mode (default: reflex)",
     )
-    parser.add_argument("--llm-url", default=None, help="OpenAI-compatible / Ollama chat completions URL")
+    parser.add_argument("--llm-url", default=None, help="OpenAI-compatible / GHE / Ollama chat completions URL")
     parser.add_argument("--llm-model", default=None, help="Model name for --auto-reply=llm")
+    parser.add_argument(
+        "--token-cmd",
+        default=None,
+        help="Runtime command printing a bearer token (e.g. 'gh auth token -h your-ghe.example.com')",
+    )
+    parser.add_argument("--no-stream", action="store_true", help="Disable SSE streaming for --auto-reply=llm")
     parser.add_argument("--dummy-audio", action="store_true", help="Run without PortAudio")
     parser.add_argument("--input-device", default=None)
     parser.add_argument("--output-device", default=None)
@@ -298,6 +304,8 @@ def main(argv: list[str] | None = None) -> None:
         mode=args.auto_reply,
         llm_url=args.llm_url,
         llm_model=args.llm_model,
+        token_cmd=args.token_cmd,
+        stream=not args.no_stream,
     )
     app = create_app(engine, manage_lifecycle=True, cortex=cortex)
     print(f"latent-voice-live running at http://{args.host}:{args.port} (auto-reply={args.auto_reply})")

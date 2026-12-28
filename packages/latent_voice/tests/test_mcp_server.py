@@ -135,3 +135,29 @@ def test_auto_reply_cortex_reflex_and_llm_parser() -> None:
     assert any(u["kind"] == "agent" for u in utts)
     assert cortex.get_status()["last_latency_ms"] is not None
 
+
+def test_cortex_sse_streaming_and_token_cmd_secret_hygiene() -> None:
+    """SSE parser early-stops on complete JSON; token_cmd resolves without leaking in status."""
+    from latent_voice.live.cortex import AutoReplyCortex, parse_llm_knots, parse_sse_content
+
+    sse_lines = [
+        b'data: {"choices":[{"delta":{"content":"{\\"duration_s\\": 1.0, "}}]}\n',
+        b'data: {"choices":[{"delta":{"content":"\\"x_knots\\": [{\\"t\\":0,\\"x\\":[0.1]},{\\"t\\":1,\\"x\\":[-0.1]}]}"}}]}\n',
+        b'data: {"choices":[{"delta":{"content":" trailing commentary ignored"}}]}\n',
+        b"data: [DONE]\n",
+    ]
+    assembled = parse_sse_content(sse_lines)
+    assert "trailing commentary" not in assembled
+    dur, knots = parse_llm_knots(assembled, hidden_dim=16)
+    assert abs(dur - 1.0) < 1e-6 and len(knots) == 2
+
+    pcn = SensorimotorPCN(latent_dim=8, hidden_dim=16, seed=2)
+    audio = DuplexAudioStream(AudioConfig(sr=48000, hop=2048, dummy=True))
+    engine = LiveLatentEngine(codec=_StubCodec(), pcn=pcn, audio=audio, perceive_steps=2)
+    cortex = AutoReplyCortex(engine, mode="llm", token_cmd="python3 -c \"print('super-secret-tok')\"")
+    assert cortex._resolve_bearer_token() == "super-secret-tok"
+    status = cortex.get_status()
+    assert status["auth_configured"] is True
+    assert "super-secret-tok" not in str(status)
+
+

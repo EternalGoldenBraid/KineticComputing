@@ -16,11 +16,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 import torch
@@ -59,6 +61,46 @@ def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[s
     return duration_s, clean
 
 
+def parse_sse_content(lines: Iterable[bytes | str]) -> str:
+    """Assemble assistant text from OpenAI-compatible SSE (`data: {...}`) lines.
+
+    Stops early as soon as a complete top-level JSON object `{...}` has been received,
+    minimising tail latency for live vocal responses.
+    """
+    chunks: list[str] = []
+    brace_depth = 0
+    saw_open = False
+    for raw in lines:
+        line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+        line = line.strip()
+        if not line or not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            break
+        try:
+            evt = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        choices = evt.get("choices") or []
+        if not choices:
+            continue
+        delta = choices[0].get("delta") or choices[0].get("message") or {}
+        piece = delta.get("content") or ""
+        if not piece:
+            continue
+        chunks.append(piece)
+        for ch in piece:
+            if ch == "{":
+                brace_depth += 1
+                saw_open = True
+            elif ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+        if saw_open and brace_depth == 0:
+            break
+    return "".join(chunks)
+
+
 class AutoReplyCortex:
     """Zero-harness real-time responder attached directly to `LiveLatentEngine`."""
 
@@ -69,6 +111,8 @@ class AutoReplyCortex:
         llm_url: str | None = None,
         llm_model: str | None = None,
         llm_api_key: str | None = None,
+        token_cmd: str | None = None,
+        stream: bool = True,
     ) -> None:
         self.engine = engine
         self._lock = threading.Lock()
@@ -79,15 +123,34 @@ class AutoReplyCortex:
             or "http://127.0.0.1:11434/v1/chat/completions"
         )
         self.llm_model = llm_model or os.environ.get("LATENT_VOICE_LLM_MODEL") or "qwen3.5"
-        self.llm_api_key = (
+        self._static_api_key = (
             llm_api_key
             or os.environ.get("LATENT_VOICE_LLM_API_KEY")
             or os.environ.get("OPENAI_API_KEY")
             or ""
         )
+        self.token_cmd = token_cmd or os.environ.get("LATENT_VOICE_TOKEN_CMD") or ""
+        self.stream = bool(stream)
+        self._cached_token: str = ""
+        self._cached_token_at: float = 0.0
         self._busy = False
         self._last_latency_ms: float | None = None
         self._last_error: str | None = None
+
+    def _resolve_bearer_token(self, force_refresh: bool = False) -> str:
+        """Resolve bearer token from static env or runtime `--token-cmd` (never persisted)."""
+        if self._static_api_key:
+            return self._static_api_key
+        if not self.token_cmd:
+            return ""
+        now = time.monotonic()
+        if not force_refresh and self._cached_token and (now - self._cached_token_at) < 300.0:
+            return self._cached_token
+        argv = shlex.split(self.token_cmd)
+        tok = subprocess.check_output(argv, text=True, timeout=10.0).strip()
+        self._cached_token = tok
+        self._cached_token_at = now
+        return tok
 
     @property
     def mode(self) -> str:
@@ -119,6 +182,8 @@ class AutoReplyCortex:
                 "busy": self._busy,
                 "llm_url": self.llm_url,
                 "llm_model": self.llm_model,
+                "stream": self.stream,
+                "auth_configured": bool(self._static_api_key or self.token_cmd),
                 "last_latency_ms": self._last_latency_ms,
                 "last_error": self._last_error,
             }
@@ -167,7 +232,7 @@ class AutoReplyCortex:
         return out
 
     def _call_llm_knots(self, utt: dict[str, Any]) -> tuple[float, list[dict[str, Any]]]:
-        """Direct HTTP call to OpenAI-compatible / Ollama endpoint (zero CLI harness!)."""
+        """Direct HTTP/SSE call to OpenAI-compatible / GHE / Ollama endpoint (zero harness!)."""
         x_knots = (utt.get("x_knots") or [])[:6]
         compact = [
             {"t": round(float(k["t"]), 2), "x": [round(float(v), 2) for v in (k.get("v") or k.get("x") or [])]}
@@ -184,23 +249,41 @@ class AutoReplyCortex:
             "model": self.llm_model,
             "temperature": 0.7,
             "max_tokens": 220,
+            "stream": self.stream,
             "messages": [
                 {"role": "system", "content": _LLM_SYSTEM_PROMPT},
                 {"role": "user", "content": user_msg},
             ],
         }
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self.llm_api_key:
-            headers["Authorization"] = f"Bearer {self.llm_api_key}"
-        req = urllib.request.Request(
-            self.llm_url,
-            data=json.dumps(body).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        content = data["choices"][0]["message"]["content"]
+
+        def _send(force_refresh: bool = False) -> str:
+            token = self._resolve_bearer_token(force_refresh=force_refresh)
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream, application/json" if self.stream else "application/json",
+            }
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            req = urllib.request.Request(
+                self.llm_url,
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15.0) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if self.stream and "text/event-stream" in ctype:
+                    return parse_sse_content(resp)
+                data = json.loads(resp.read().decode("utf-8"))
+                return data["choices"][0]["message"]["content"]
+
+        try:
+            content = _send(force_refresh=False)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401 and self.token_cmd:
+                content = _send(force_refresh=True)
+            else:
+                raise
         return parse_llm_knots(content, hidden_dim=self.engine.pcn.hidden_dim)
 
     def _respond_worker(self, mode: str, utt: dict[str, Any]) -> None:
