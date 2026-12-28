@@ -1,17 +1,18 @@
 ---
-parent: research/sonify-speech-latent-spaces
-nav: "LLM Latent Voice (Hub)"
+parent: index
+nav: "Latent Voice (LLM Audio I/O)"
+order: 9
 owner: plumb
 date: 2026-12-29
 status: running
 topic: latent-voice
-question: "Can an LLM speak directly inside pretrained speech latents without text, hear itself via a matched neural ear, and close the loop with a Predictive Coding Network?"
+question: "Can we build a general latent audio I/O interface for an agentic LLM — speaking directly into neural speech latents without text, hearing itself via a matched neural ear, and closing the loop with a Predictive Coding Network?"
 verdict:
   result: supported
   claim: "Yes: low-D manifold charts unlock blind Kokoro voicing (cos 0.68), lag-aligned RAVE VCTK.ts provides a self-hearing ear (corr_z0 +0.69 at +640 ms), and SensorimotorPCN cuts prediction MSE by 28% online with zero backprop through the frozen codec."
   confidence: confirmed
 card:
-  gist: "Documentary hub & non-tree experiment graph for LLM latent speaking, RAVE reafferent hearing, and SensorimotorPCN."
+  gist: "Orthogonal track (packages/latent_voice/): general latent audio I/O interface for agentic LLMs — speaking, self-hearing, and predictive coding."
   tests:
     - {id: act1-blind-kokoro, name: "Act I: Blind Kokoro 512D vs PCA-8", state: done, doer: plumb, rank: 1}
     - {id: act2-rave-ear, name: "Act II: RAVE ear & 640 ms echo", state: done, doer: plumb, rank: 2}
@@ -21,7 +22,7 @@ card:
 
 # Giving an LLM a Voice — and Then Giving It Ears 🎙️👂
 
-**Status:** Finding (3-act pilot complete; decomposed into a non-tree experiment graph below; standalone package at `packages/latent_voice/`).  
+**Status:** Finding — **orthogonal standalone track** (`packages/latent_voice/`, zero `kineticcomputing` imports, ready to detach into its own repo). A general latent audio I/O interface for agentic LLMs, borrowing codec benchmarks laterally from Kinetic Computing.  
 **Subject:** Copilot CLI (`gemini-4-neon`), emitting raw numeric latent trajectories with **zero text-to-speech input**.  
 
 > *"Yo, are you up for a sick experiment? You're the subject. Let's give you a voice!"*  

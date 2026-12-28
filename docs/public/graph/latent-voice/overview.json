@@ -109,16 +109,16 @@
    "source": "speech-latents",
    "target": "act1-kokoro",
    "color": "#38bdf8",
-   "dashed": false,
-   "label": "Kokoro"
+   "dashed": true,
+   "label": "Kokoro (ref)"
   },
   {
    "id": "e-lat-act2",
    "source": "speech-latents",
    "target": "act2-rave",
    "color": "#34d399",
-   "dashed": false,
-   "label": "RAVE"
+   "dashed": true,
+   "label": "RAVE (ref)"
   },
   {
    "id": "e-act1-act2",
@@ -141,8 +141,8 @@
    "source": "wp4-pc",
    "target": "act3-pcn",
    "color": "#a78bfa",
-   "dashed": false,
-   "label": "PC theory"
+   "dashed": true,
+   "label": "PC theory (ref)"
   },
   {
    "id": "e-act2-act3",
