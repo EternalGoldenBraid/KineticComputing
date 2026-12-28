@@ -1,0 +1,259 @@
+"""Local HTTP + WebSocket daemon for `latent_voice` live audio I/O.
+
+Serves the single-file live visual studio UI at `/` and exposes a clean JSON/WS
+API at `/api/*` and `/ws` for both the browser UI and external MCP/LLM bridges.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from .audio import AudioConfig, DuplexAudioStream
+from .runtime import LiveLatentEngine, load_pcn_checkpoint
+
+_UI_HTML_PATH = Path(__file__).with_name("ui.html")
+
+
+def create_app(engine: LiveLatentEngine, manage_lifecycle: bool = True) -> Starlette:
+    """Create the Starlette ASGI app bound to `engine`."""
+    clients: set[asyncio.Queue[dict[str, Any]]] = set()
+    loop_holder: dict[str, asyncio.AbstractEventLoop | None] = {"loop": None}
+
+    def _on_event(payload: dict[str, Any]) -> None:
+        loop = loop_holder["loop"]
+        if loop is None or loop.is_closed():
+            return
+
+        def _dispatch() -> None:
+            for q in list(clients):
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    q.put_nowait(payload)
+                except asyncio.QueueFull:
+                    pass
+
+        loop.call_soon_threadsafe(_dispatch)
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette):
+        loop_holder["loop"] = asyncio.get_running_loop()
+        engine.subscribe(_on_event)
+        if manage_lifecycle:
+            engine.start()
+        try:
+            yield
+        finally:
+            engine.unsubscribe(_on_event)
+            if manage_lifecycle:
+                engine.stop()
+
+    async def index(_request: Request) -> HTMLResponse:
+        return HTMLResponse(_UI_HTML_PATH.read_text(encoding="utf-8"))
+
+    async def api_state(_request: Request) -> JSONResponse:
+        return JSONResponse(engine.get_state())
+
+    async def api_utterances(request: Request) -> JSONResponse:
+        limit = int(request.query_params.get("limit", "20"))
+        return JSONResponse({"utterances": engine.recent_utterances(limit=limit)})
+
+    async def api_ptt(request: Request) -> JSONResponse:
+        body = await request.json()
+        active = bool(body.get("active", False))
+        state = await asyncio.to_thread(engine.set_ptt, active)
+        return JSONResponse(state)
+
+    async def api_vad(request: Request) -> JSONResponse:
+        body = await request.json()
+        enabled = bool(body.get("enabled", False))
+        thresh = body.get("threshold_db")
+        state = await asyncio.to_thread(
+            engine.set_vad, enabled, float(thresh) if thresh is not None else None
+        )
+        return JSONResponse(state)
+
+    async def api_listen(request: Request) -> JSONResponse:
+        body = await request.json() if await request.body() else {}
+        timeout_s = float(body.get("timeout_s", 15.0))
+        after_id = body.get("after_id")
+        rec = await asyncio.to_thread(
+            engine.wait_for_utterance,
+            timeout_s,
+            int(after_id) if after_id is not None else None,
+        )
+        if rec is None:
+            return JSONResponse({"utterance": None, "timeout": True})
+        return JSONResponse({"utterance": rec.to_dict(), "timeout": False})
+
+    async def api_speak(request: Request) -> JSONResponse:
+        body = await request.json()
+        x_knots = body.get("x_knots", [])
+        duration_s = float(body.get("duration_s", 1.5))
+        settle_steps = int(body.get("settle_steps", 0))
+        learn_weights = bool(body.get("learn_weights", False))
+        try:
+            rec = await asyncio.to_thread(
+                engine.speak_knots,
+                x_knots,
+                duration_s,
+                settle_steps,
+                learn_weights,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"utterance": rec.to_dict()})
+
+    async def api_imitate(request: Request) -> JSONResponse:
+        body = await request.json() if await request.body() else {}
+        steps = int(body.get("steps", 5))
+        use_jacobian = bool(body.get("use_jacobian", True))
+        try:
+            rec = await asyncio.to_thread(engine.imitate_last, steps, use_jacobian)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"utterance": rec.to_dict()})
+
+    async def ws_endpoint(ws: WebSocket) -> None:
+        await ws.accept()
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
+        clients.add(q)
+        await ws.send_json(
+            {
+                "kind": "init",
+                "state": engine.get_state(),
+                "utterances": engine.recent_utterances(limit=12),
+            }
+        )
+
+        async def _sender() -> None:
+            while True:
+                msg = await q.get()
+                await ws.send_json(msg)
+
+        sender_task = asyncio.create_task(_sender())
+        try:
+            while True:
+                cmd = await ws.receive_json()
+                ctype = cmd.get("type")
+                if ctype == "ptt":
+                    await asyncio.to_thread(engine.set_ptt, bool(cmd.get("active", False)))
+                elif ctype == "vad":
+                    thresh = cmd.get("threshold_db")
+                    await asyncio.to_thread(
+                        engine.set_vad,
+                        bool(cmd.get("enabled", False)),
+                        float(thresh) if thresh is not None else None,
+                    )
+                elif ctype == "imitate":
+                    steps = int(cmd.get("steps", 5))
+                    try:
+                        await asyncio.to_thread(engine.imitate_last, steps, True)
+                    except ValueError as exc:
+                        await ws.send_json({"kind": "error", "message": str(exc)})
+                elif ctype == "speak":
+                    try:
+                        await asyncio.to_thread(
+                            engine.speak_knots,
+                            cmd.get("x_knots", []),
+                            float(cmd.get("duration_s", 1.2)),
+                            int(cmd.get("settle_steps", 0)),
+                            bool(cmd.get("learn_weights", False)),
+                        )
+                    except ValueError as exc:
+                        await ws.send_json({"kind": "error", "message": str(exc)})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            sender_task.cancel()
+            clients.discard(q)
+
+    return Starlette(
+        routes=[
+            Route("/", index, methods=["GET"]),
+            Route("/api/state", api_state, methods=["GET"]),
+            Route("/api/utterances", api_utterances, methods=["GET"]),
+            Route("/api/ptt", api_ptt, methods=["POST"]),
+            Route("/api/vad", api_vad, methods=["POST"]),
+            Route("/api/listen", api_listen, methods=["POST"]),
+            Route("/api/speak", api_speak, methods=["POST"]),
+            Route("/api/imitate", api_imitate, methods=["POST"]),
+            WebSocketRoute("/ws", ws_endpoint),
+        ],
+        lifespan=lifespan,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Run the standalone latent_voice live audio I/O daemon & web UI."
+    )
+    parser.add_argument(
+        "--model",
+        type=Path,
+        default=Path("data/rave/VCTK.ts"),
+        help="Path to TorchScript RAVE model (default: data/rave/VCTK.ts)",
+    )
+    parser.add_argument(
+        "--pcn",
+        type=Path,
+        default=Path("packages/latent_voice/checkpoints/pcn_beat_m1.pt"),
+        help="Path to SensorimotorPCN checkpoint",
+    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--vad", action="store_true", help="Enable VAD on startup")
+    parser.add_argument("--vad-db", type=float, default=-36.0)
+    parser.add_argument("--dummy-audio", action="store_true", help="Run without PortAudio")
+    parser.add_argument("--input-device", default=None)
+    parser.add_argument("--output-device", default=None)
+    parser.add_argument("--list-devices", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.list_devices:
+        for d in DuplexAudioStream.list_devices():
+            print(f"[{d['index']:2d}] {d['name']} (in={d['in']}, out={d['out']}, sr={d['sr']:.0f})")
+        return
+
+    from latent_voice.codecs.rave import RaveCodec
+    import uvicorn
+
+    codec = RaveCodec(args.model, num_threads=args.threads)
+    pcn = load_pcn_checkpoint(args.pcn)
+    audio = DuplexAudioStream(
+        AudioConfig(
+            sr=codec.sr,
+            hop=codec.hop,
+            input_device=args.input_device,
+            output_device=args.output_device,
+            dummy=args.dummy_audio,
+        )
+    )
+    engine = LiveLatentEngine(
+        codec=codec,
+        pcn=pcn,
+        audio=audio,
+        vad_enabled=args.vad,
+        vad_threshold_db=args.vad_db,
+    )
+    app = create_app(engine, manage_lifecycle=True)
+    print(f"latent-voice-live running at http://{args.host}:{args.port}")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

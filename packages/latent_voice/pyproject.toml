@@ -13,6 +13,17 @@ dependencies = [
     "torch>=2.4",
 ]
 
+[project.optional-dependencies]
+live = [
+    "sounddevice>=0.5",
+    "starlette>=0.40",
+    "uvicorn[standard]>=0.30",
+    "mcp>=1.0",
+]
+
+[project.scripts]
+latent-voice-live = "latent_voice.live.server:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/latent_voice"]
 
