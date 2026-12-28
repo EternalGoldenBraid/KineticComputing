@@ -77,10 +77,47 @@ class SensorimotorPCN(nn.Module):
             requires_grad=False,
         )
         self.b_g = nn.Parameter(torch.zeros(latent_dim), requires_grad=False)
+        # Temporal dynamics: predicts x_{t+1} from tanh(x_t) via local Hebbian learning
+        self.W_trans = nn.Parameter(
+            torch.eye(hidden_dim) * 0.5,
+            requires_grad=False,
+        )
+        self.b_trans = nn.Parameter(torch.zeros(hidden_dim), requires_grad=False)
+        # Local linear plant Jacobian: z_heard ~= z_out @ J_plant.T + b_plant (identity prior)
+        self.J_plant = nn.Parameter(torch.eye(latent_dim), requires_grad=False)
+        self.b_plant = nn.Parameter(torch.zeros(latent_dim), requires_grad=False)
 
     def predict(self, x: torch.Tensor) -> torch.Tensor:
         """Generative prediction z_hat from hidden state x: `(T, H)` -> `(T, D)`."""
         return torch.tanh(x) @ self.W_g.T + self.b_g
+
+    def predict_next_belief(self, x_prev: torch.Tensor) -> torch.Tensor:
+        """Temporal prediction of `x_{t+1}` from `x_t`: `(..., H)` -> `(..., H)`."""
+        return torch.tanh(x_prev) @ self.W_trans.T + self.b_trans
+
+    @torch.no_grad()
+    def calibrate_plant_jacobian(
+        self,
+        z_in: torch.Tensor,
+        z_out_heard: torch.Tensor,
+        ridge: float = 1e-2,
+    ) -> float:
+        """Estimate local plant Jacobian `J_plant` (`z_heard ≈ z_in @ J_plant.T + b_plant`).
+
+        Uses closed-form ridge regression over `(z_in, z_out_heard)` babble pairs — zero
+        backprop through the frozen codec. Returns fitted R^2 on the calibration pairs.
+        """
+        D = self.latent_dim
+        X = torch.cat([z_in, torch.ones(z_in.shape[0], 1, dtype=z_in.dtype, device=z_in.device)], dim=1)
+        reg = ridge * torch.eye(D + 1, dtype=z_in.dtype, device=z_in.device)
+        reg[-1, -1] = 0.0
+        W = torch.linalg.solve(X.T @ X + reg, X.T @ z_out_heard)  # (D+1, D)
+        self.J_plant.copy_(W[:D].T)
+        self.b_plant.copy_(W[D])
+        pred = z_in @ self.J_plant.T + self.b_plant
+        ss_res = (z_out_heard - pred).pow(2).sum()
+        ss_tot = (z_out_heard - z_out_heard.mean(dim=0, keepdim=True)).pow(2).sum().clamp_min(1e-8)
+        return float(1.0 - ss_res / ss_tot)
 
     @torch.no_grad()
     def settle_step(
@@ -160,12 +197,14 @@ class SensorimotorPCN(nn.Module):
         n_steps: int = 40,
         learn_weights: bool = True,
         trim: int = 2,
+        precision_temporal: float = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor, list[float]]:
         """Passive listening (mouth closed): settle internal belief `x` to track `z_target`.
 
         Args:
             z_target: `(T, D)` external sensory latent stream (e.g. `RAVE.encode(human_wav)`).
             n_steps: Number of local PC inference (+ optional Hebbian weight) iterations.
+            precision_temporal: Weight on temporal prediction `x_t ≈ W_trans @ tanh(x_{t-1})`.
         Returns:
             `(x_settled, z_hat, mse_history)` where `x_settled` has shape `(T, H)`.
         """
@@ -181,6 +220,13 @@ class SensorimotorPCN(nn.Module):
 
             h = torch.tanh(x)
             dx = (e_s @ self.W_g) * (1.0 - h * h) - self.precision_prior * x
+
+            if precision_temporal > 0.0 and T > 1:
+                x_pred_next = self.predict_next_belief(x[:-1])
+                e_t = precision_temporal * (x[1:] - x_pred_next)
+                dx[1:] -= e_t
+                dx[:-1] += (e_t @ self.W_trans) * (1.0 - h[:-1] * h[:-1])
+
             x = x + self.lr_x * dx
 
             if learn_weights:
@@ -189,6 +235,11 @@ class SensorimotorPCN(nn.Module):
                 n = max(h_in.shape[0], 1)
                 self.W_g.add_(self.lr_w * (e_in.T @ h_in) / n)
                 self.b_g.add_(self.lr_w * e_in.mean(dim=0))
+                if precision_temporal > 0.0 and T > 2:
+                    h_prev = torch.tanh(x[:-1])
+                    e_t_raw = x[1:] - self.predict_next_belief(x[:-1])
+                    self.W_trans.add_(self.lr_w * (e_t_raw.T @ h_prev) / max(T - 1, 1))
+                    self.b_trans.add_(self.lr_w * e_t_raw.mean(dim=0))
 
         z_hat = self.predict(x)
         mse_history.append(float((z_target[sl] - z_hat[sl]).pow(2).mean()))
@@ -203,14 +254,16 @@ class SensorimotorPCN(nn.Module):
         motor_offset: torch.Tensor,
         plant_fn,
         trim: int = 2,
+        use_jacobian: bool = True,
     ) -> tuple[torch.Tensor, PCNStepResult]:
         """Active-inference vocal imitation (mouth open) against an external sensory target.
 
         Emits `z_out = predict(x_intent) + motor_offset` through the frozen plant, hears
-        `z_heard`, and updates `motor_offset` locally to reduce `||z_heard - z_target||^2`.
+        `z_heard`, and updates `motor_offset` locally via `J_plant.T` (or identity) to
+        reduce `||z_heard - z_target||^2` with zero backprop through the codec.
         """
         z_hat = self.predict(x_intent)
-        z_out = torch.clamp(z_hat + motor_offset, -2.5, 2.5)
+        z_out = torch.clamp(z_hat + motor_offset, -3.5, 3.5)
         z_heard = plant_fn(z_out)
 
         T = min(z_out.shape[0], z_heard.shape[0], z_target.shape[0])
@@ -221,9 +274,10 @@ class SensorimotorPCN(nn.Module):
         cyc_mse = float((z_heard[:T] - z_out[:T])[sl].pow(2).mean())
         fe = float(0.5 * self.precision_sensory * imit_mse)
 
-        # Active inference: steer mouth so what the ear hears matches the human target
+        # Active inference via local plant Jacobian transpose (handles sign/coupling!)
+        grad_m = err_target @ self.J_plant if use_jacobian else err_target
         m_next = motor_offset.clone()
-        m_next[:T] = 0.92 * motor_offset[:T] - self.lr_m * err_target
+        m_next[:T] = 0.88 * motor_offset[:T] - self.lr_m * grad_m
 
         return (
             m_next,

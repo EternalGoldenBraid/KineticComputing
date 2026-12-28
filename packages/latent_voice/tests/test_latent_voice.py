@@ -95,3 +95,31 @@ def test_speak_and_hear_harness(tmp_path) -> None:
     assert rep.wav_path is not None and rep.wav_path.exists()
     assert abs(rep.cycle_mse - 0.25) < 1e-5
     assert rep.rms > 0.1
+
+
+def test_pcn_jacobian_calibration_and_temporal_dynamics() -> None:
+    """Calibrating J_plant recovers a signed linear plant and W_trans tracks smooth motion."""
+    pcn = SensorimotorPCN(latent_dim=4, hidden_dim=8, lr_x=0.25, lr_m=0.25, lr_w=0.05, seed=3)
+    # Plant with a sign flip on dim 2 and coupling on dim 0<-1
+    J_true = torch.tensor(
+        [
+            [0.8, 0.2, 0.0, 0.0],
+            [0.0, 0.7, 0.0, 0.0],
+            [0.0, 0.0, -0.6, 0.0],
+            [0.0, 0.0, 0.0, 0.5],
+        ]
+    )
+    gen = torch.Generator().manual_seed(11)
+    z_in = torch.randn(120, 4, generator=gen)
+    z_heard = z_in @ J_true.T + 0.05
+    r2 = pcn.calibrate_plant_jacobian(z_in, z_heard, ridge=1e-4)
+    assert r2 > 0.99
+    assert float(pcn.J_plant[2, 2]) < -0.5
+
+    # Temporal dynamics: perceive smooth trajectory with precision_temporal > 0
+    t = torch.linspace(0, 6.28, 40)
+    z_seq = torch.stack([torch.sin(t), torch.cos(t), torch.sin(2 * t), torch.cos(2 * t)], dim=1)
+    x_s, z_h, hist = pcn.perceive(z_seq, n_steps=35, learn_weights=True, precision_temporal=0.1)
+    assert hist[-1] < hist[0] * 0.25
+    assert float((x_s[1:] - pcn.predict_next_belief(x_s[:-1])).pow(2).mean()) < 0.2
+

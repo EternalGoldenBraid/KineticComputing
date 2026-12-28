@@ -72,3 +72,28 @@ Look at the side-by-side spectrograms above: every syllable pause (`0.6 s`, `1.0
 1. **Beliefs track real human speech cleanly:** `SensorimotorPCN.perceive` locked onto 8D RAVE encodings of real human speech (`MSE 1.699 → 0.006`, `r = +0.999`) with zero backprop.
 2. **Fast phonemes demand exact 1-frame echo calibration:** Real speech exposed a 1-frame (`42.7 ms`) error in `RaveCodec.roundtrip_lag` (`15 → 14` frames, `597 ms`); once fixed, 6/8 latent dims snapped into strong positive round-trip correlation (`+0.47` to `+0.85`).
 3. **Sparse LLM intent + PCN active inference replicates real speech:** Starting from a rough 4-dim LLM trajectory (`r_all = +0.26`), 8 local active-inference steps over the frozen RAVE plant cut imitation MSE by **67%** (`1.71 → 0.56`), hitting **`r_z1 = +0.917`**, **`r_all = +0.819`**, and **`MR-STFT = 3.744`**.
+
+---
+
+## Act V: Multi-Utterance Consolidation (8.0 min BEAT Corpus) & Zero-Shot Held-Out Test 🚀🧠
+
+Act IV was a single 3.41 s clip. To test genuine **generalization** (reusable speech primitives rather than memorization), we upgraded `SensorimotorPCN` with:
+- **Temporal predictive coding dynamics (`W_trans`: `16×16`)** predicting `x_{t+1}` from `tanh(x_t)` via local Hebbian updates.
+- **Learned 8×8 local RAVE plant Jacobian (`J_plant`)** calibrated via ridge regression on `(z_out, z_heard)` pairs (zero backprop through RAVE) so active inference projects errors through `J_plant.T`.
+
+We trained purely locally across **20 real BEAT files (8.0 min = 140 utterances = 11,200 RAVE frames)** for 4 epochs (`11.9 s` total on CPU!) and evaluated **zero-shot with frozen `W_g`** on **3 completely unseen held-out files** (`1_wayne_0_44..46`):
+
+![Act V multi-utterance PCN consolidation, 8x8 learned RAVE plant Jacobian J_plant, and zero-shot held-out imitation](/sonify/llm-kokoro/act5_consolidation.png)
+
+- **Zero-shot held-out perception (frozen `W_g`):** MSE dropped **`1.2988 → 0.0018`** (**-99.9%**), **`r_all = +1.000`**!
+- **Temporal belief dynamics (`W_trans`):** Held-out next-frame belief prediction MSE dropped **`0.4570 → 0.0222`** (**-95.1%**)!
+- **Learned 8×8 `J_plant` (`R² = 0.574`):** All 8 diagonals are cleanly positive (`+0.76, +0.96, +0.63, +0.59, +0.57, +0.71, +0.50, +0.35`) with a real cross-coupling `J[0, 6] = +0.18`.
+- **Saved checkpoint:** `packages/latent_voice/checkpoints/pcn_beat_m1.pt` (`4,997` bytes!).
+
+### Zero-Shot Held-Out Audio (Never-Seen `1_wayne_0_46_46.wav`, 48 kHz) 🎧
+
+| Stage | Audio (48 kHz) | Latent MSE | `r_all` (8D) | MR-STFT vs human |
+|---|---|---:|---:|---:|
+| **Unseen human target** (`h5`) | <audio controls preload="metadata" src="/sonify/llm-kokoro/h5_heldout_orig.wav"></audio> | `0.000` | `+1.000` | `0.000` |
+| **Zero-shot belief replay** (`h6`, frozen `W_g`) | <audio controls preload="metadata" src="/sonify/llm-kokoro/h6_heldout_zeroshot_belief.wav"></audio> | **`0.0011`** | **`+1.000`** | `3.967` |
+| **Zero-shot active imitation w/ `J_plant`** (`h7`) | <audio controls preload="metadata" src="/sonify/llm-kokoro/h7_heldout_imitation_J.wav"></audio> | **`0.696`** (vs `0.731` Identity) | **`+0.813`** | `4.085` |
