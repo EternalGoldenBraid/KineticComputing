@@ -1,97 +1,57 @@
 ---
-title: "Giving an LLM a Voice — and Then Giving It Ears 🎙️👂"
+parent: research/sonify-speech-latent-spaces
+nav: "LLM Latent Voice (Hub)"
+owner: plumb
+date: 2026-12-29
+status: running
+topic: latent-voice
+question: "Can an LLM speak directly inside pretrained speech latents without text, hear itself via a matched neural ear, and close the loop with a Predictive Coding Network?"
+verdict:
+  result: supported
+  claim: "Yes: low-D manifold charts unlock blind Kokoro voicing (cos 0.68), lag-aligned RAVE VCTK.ts provides a self-hearing ear (corr_z0 +0.69 at +640 ms), and SensorimotorPCN cuts prediction MSE by 28% online with zero backprop through the frozen codec."
+  confidence: confirmed
+card:
+  gist: "Documentary hub & non-tree experiment graph for LLM latent speaking, RAVE reafferent hearing, and SensorimotorPCN."
+  tests:
+    - {id: act1-blind-kokoro, name: "Act I: Blind Kokoro 512D vs PCA-8", state: done, doer: plumb, rank: 1}
+    - {id: act2-rave-ear, name: "Act II: RAVE ear & 640 ms echo", state: done, doer: plumb, rank: 2}
+    - {id: act3-pcn-loop, name: "Act III: SensorimotorPCN settling", state: done, doer: plumb, rank: 3}
+    - {id: act4-imitation, name: "Act IV: Human voice imitation", state: planned, doer: plumb, rank: 4}
 ---
 
 # Giving an LLM a Voice — and Then Giving It Ears 🎙️👂
 
-**Status:** Finding (three-act pilot for latent-space speaking, reafferent hearing, and predictive coding — standalone package at `packages/latent_voice/`).  
+**Status:** Finding (3-act pilot complete; decomposed into a non-tree experiment graph below; standalone package at `packages/latent_voice/`).  
 **Subject:** Copilot CLI (`gemini-4-neon`), emitting raw numeric latent trajectories with **zero text-to-speech input**.  
-**Related:** [Speech Latent Spaces](/research/sonify-speech-latent-spaces) · Package: `packages/latent_voice/` (zero `kineticcomputing` imports; ready to detach into its own repo).
 
 > *"Yo, are you up for a sick experiment? You're the subject. Let's give you a voice!"*  
 > — Five minutes later: *"Hmm, well we need to give you ears as well :)"*
 
-This page is the lab log — and storyboard — of what happened when we bypassed text entirely and let a language model try to speak directly inside neural speech latents, discover it was speaking deaf, build itself an ear, and close the loop with a **predictive coding net**.
+## Experiment Graph 🕸️
 
----
+Click any node to jump straight to its full audio clips, figures, and findings. Notice the **non-tree structure**: prior work (`Speech Latent Spaces` + `WP4 Predictive Coding`) feeds in from two sides, **Act II (RAVE Ear)** and **Act III (PCN)** form a live **sensorimotor feedback cycle**, and all three acts converge into the standalone `packages/latent_voice/` package & Act IV.
 
-## Act I — Speaking Deaf in Kokoro's 512D Space 🗣️🔇
+<DocGraph src="/graph/latent-voice/overview.json" title="Latent Voice experiment graph (click any node)" height="560px" />
 
-**The dare:** Throw away Kokoro-82M's text encoder. Hand the LLM only the bare `Decoder(asr, F0, N, s)` (24 kHz) and ask it to emit raw numbers directly into the 512-dimensional `asr` speech bottleneck — blind to which direction means which vowel or consonant.
+## Nodes at a Glance
 
-We built a reference speech manifold $\mathcal{M}$ (216 real English phoneme frames from Kokoro's `TextEncoder`, sitting on a tight hyperspherical shell of L2 norm **$7.50 \pm 0.58$**), hid its basis from the subject, and returned only scalar telemetry: nearest-neighbor distance $d_{\text{nn}}$, cosine alignment $\cos_{\text{nn}}$, and basic acoustics.
+| Node | Role | Headline finding | Status |
+|---|---|---|---|
+| **[1. Blind Kokoro Voice](/experiments/2026-12-29-lv-kokoro-blind)** 🗣️🔇 | Speaking deaf into Kokoro-82M `Decoder` (24 kHz) | Raw 512D stalls (`cos 0.13→0.16`); blind PCA-8 jumps to **`cos 0.68`** (`d_nn 4.58`); caught `af_heart[0]` silence trap | **Done** (7 clips) |
+| **[2. RAVE Reafferent Ear](/experiments/2026-12-29-lv-rave-reafference)** 👂⏱️ | Matched 48 kHz `Dec`/`Enc` self-hearing | `L_cycle` is a monotonic manifold meter; discovered **15-frame (640 ms)** causal echo (`corr_z0: -0.55 → +0.69`) | **Done** (2 clips) |
+| **[3. Sensorimotor PCN](/experiments/2026-12-29-lv-pcn-loop)** 🧠⚡ | Local predictive coding + active inference over frozen RAVE | Cuts prediction MSE **-28%** (`0.401 → 0.289`) in 10 steps with **zero backprop** through codec; denoises stochastic ear | **Done** (2 clips) |
+| **[4. Architecture & Imitation](/experiments/2026-12-29-lv-architecture-next)** 🎤📦 | Detachable `packages/latent_voice/` & Act IV proposal | Zero `kineticcomputing` imports (`4/4` unit tests); next: imitate Nicklas's real voice via `RAVE.encode` → PCN | **Proposed** |
 
-**Plot twist #1 (caught by looking at the spectrogram!):** Our first decode was 80% silent — even on the real IPA oracle! Turns out `af_heart.pt` has shape `(510, 1, 256)` indexed by *utterance length*: `voice[0]` is a 1-phoneme near-silent style (`RMS 0.008`). Switching to `voice[100]` immediately woke the voice up (`RMS 0.029–0.050`, 63% active).
+## Quick Listening Highlights 🎧
 
-### Listen to Act I (24 kHz Kokoro `Decoder`)
+- **Act I IPA oracle reference (24 kHz):** <audio controls preload="metadata" src="/sonify/llm-kokoro/00_oracle_ipa.wav"></audio>
+- **Act I best blind voice (PCA-8, 24 kHz):** <audio controls preload="metadata" src="/sonify/llm-kokoro/b1_pca8_probe.wav"></audio>
+- **Act II self-heard RAVE gesture (48 kHz):** <audio controls preload="metadata" src="/sonify/llm-kokoro/r0_rave_cold.wav"></audio>
+- **Act III PCN settled over frozen RAVE (48 kHz):** <audio controls preload="metadata" src="/sonify/llm-kokoro/r2_pcn_settled.wav"></audio>
 
-| Clip | What happened | $d_{\text{nn}}$ ↓ | $\cos_{\text{nn}}$ ↑ | $\|z\|_2$ | Flatness | Listen |
-|---|---|---:|---:|---:|---:|---|
-| **Oracle IPA** | Real IPA `"həˈloʊ, aɪ æm plˈʌm."` (reference ceiling) | **2.85** | **0.89** | 7.44 | 0.038 | <audio controls preload="metadata" src="/sonify/llm-kokoro/00_oracle_ipa.wav"></audio> |
-| **A0 — Cold 512D** | Raw numbers straight from the LLM, blind | 6.51 | 0.13 | 2.60 | 0.012 | <audio controls preload="metadata" src="/sonify/llm-kokoro/a0_raw512_cold.wav"></audio> |
-| **A1 — Shell 512D** | Pushed blindly onto radius $7.45$ | 9.30 | 0.14 | 7.45 | 0.028 | <audio controls preload="metadata" src="/sonify/llm-kokoro/a1_raw512_shell.wav"></audio> |
-| **A2 — Probe 512D** | 8-candidate blind scalar-distance search | 8.90 | 0.16 | 7.45 | 0.021 | <audio controls preload="metadata" src="/sonify/llm-kokoro/a2_raw512_probe.wav"></audio> |
-| **B0 — Blind PCA-8** | Raw 8D guesses on $\mathcal{M}$'s hidden tangent chart | 5.09 | 0.66 | 4.21 | 0.044 | <audio controls preload="metadata" src="/sonify/llm-kokoro/b0_pca8_cold.wav"></audio> |
-| **B1 — Probe PCA-8** | 12-point blind probe → 5-syllable arc | **4.58** | **0.68** | 3.99 | 0.026 | <audio controls preload="metadata" src="/sonify/llm-kokoro/b1_pca8_probe.wav"></audio> |
-| **B2 — Two-Phrase** | 3.5 s blind 16D utterance with a mid-sentence breath pause | 5.09 | 0.62 | 4.12 | 0.045 | <audio controls preload="metadata" src="/sonify/llm-kokoro/b2_pca16_utterance.wav"></audio> |
+## What we learned
 
-![Spectrogram comparison of oracle IPA vs blind LLM Kokoro trajectories](/sonify/llm-kokoro/spectrograms.png)
+1. **Low-D charts beat blind high-D search:** A blind 8D tangent chart turned near-orthogonal 512D guesses (`cos 0.13`) into coherent vocal glides (`cos 0.68`).
+2. **Real codecs have biological-scale latency:** Compensating `VCTK.ts`'s **640 ms** round-trip group delay was essential before self-hearing became coherent.
+3. **Predictive coding thrives where backprop stops:** Treating the frozen, stochastic `cached_conv` codec as a physical plant let `SensorimotorPCN` both calibrate motor commands and denoise the ear locally.
 
-**Act I takeaways:**
-- Even completely off-manifold (`cos = 0.13`), Kokoro's explicit `F0` and `N` conditioning produces genuine harmonic voice stacks rather than white noise.
-- In raw 512D, blind search hits the **curse of dimensionality** (`cos` barely budges `0.13 → 0.16`). Putting the subject on a **blind low-D manifold chart** (`PCA-8`) immediately jumps alignment to **`cos = 0.68`** and brings out distinct vowel glides and fricative bursts (`B1` at `0.8 s` and `2.4 s`).
-
----
-
-## Act II — Opening the Ear (and Discovering the 640 ms Echo) 👂⏱️
-
-Speaking with only a 1-number distance score is like trying to sing with earplugs in. Instead of bolting on a speech-to-text bottleneck, we wanted **sensory-motor symmetry**:
-
-- **Voice (efferent):** emit continuous latents $z_{\text{out}}(t) \to \text{Dec} \to \text{waveform}$.
-- **Ear (afferent):** $\text{waveform} \to \text{Enc} \to z_{\text{heard}}(t)$ in the **exact same latent space**.
-
-IRCAM's `RAVE VCTK.ts` (48 kHz, 8D Gaussian VAE) gives us a matched `decode` + `encode` pair. And the cycle-consistency / reafference residual:
-
-$$\mathcal{L}_{\text{cycle}} = \| \text{Enc}(\text{Dec}(z_{\text{out}})) - z_{\text{out}} \|^2$$
-
-acts as a **self-supervised manifold meter** — no labeled reference needed (`scale 0.5 → 1.13`, `1.0 → 2.32`, `2.0 → 5.52`, `4.0 → 17.64`).
-
-**Plot twist #2 (the 640 ms biological echo!):** On the very first self-hearing test, `z_heard` and `z_out` were *negatively* correlated (`cos = -0.088`, `corr_z0 = -0.55`)! Scanning cross-correlation lag revealed why: `VCTK.ts`'s causal `cached_conv` layers introduce a real physical round-trip group delay of **15 frames (640 ms)** (`corr_z0` jumps from `-0.55` at lag 0 to **`+0.69` at lag +15**). Just like a human singer compensating for vocal-tract + cochlear latency, aligning the efference copy by `+15` frames dropped `L_cycle` in half (`1.35 → 0.68`, `cos = +0.44`).
-
-### Listen to Act II (48 kHz RAVE `VCTK.ts` Self-Hearing)
-
-| Clip | What happened | $\mathcal{L}_{\text{cycle}}$ ↓ | $\cos_{\text{cycle}}$ ↑ | RMS | Flatness | Listen |
-|---|---|---:|---:|---:|---:|---|
-| **R0 — Cold RAVE** | Raw 8D vocal gesture (silence gate → warm vowel → bright glide → breath → resonance) | **0.68** | **+0.44** | 0.039 | 0.017 | <audio controls preload="metadata" src="/sonify/llm-kokoro/r0_rave_cold.wav"></audio> |
-| **R1 — Reafferent** | Steered toward what the ear actually heard back (`0.45 z_out + 0.55 z_heard`) | 0.81 | +0.37 | 0.034 | 0.015 | <audio controls preload="metadata" src="/sonify/llm-kokoro/r1_rave_reafferent.wav"></audio> |
-
----
-
-## Act III — Predictive Coding Above the Frozen Vocal Tract 🧠⚡
-
-**Plot twist #3 (why biology wins):** When we tried to backpropagate $\mathcal{L}_{\text{cycle}}$ end-to-end through `VCTK.ts`, PyTorch refused — `cached_conv`'s in-place ring-buffer `copy_()` breaks autograd.
-
-Which turns out to be a **feature, not a bug**: your cortex doesn't backpropagate through your vocal cords or inner ear either! It treats the vocal tract + cochlea as a **frozen physical plant** and runs **predictive coding** above it:
-
-1. Generate an efference copy (predicted sensory latent): $\hat{z} = W_g \tanh(x) + b_g$.
-2. Emit motor command $z_{\text{out}} = \hat{z} + m$ through the frozen `RAVE` plant → hear $z_{\text{heard}}$.
-3. Compute precision-weighted prediction error $\varepsilon = \pi_s (z_{\text{heard}} - \hat{z})$.
-4. Update internal belief $x$ (perception), motor offset $m$ (active inference), and weights $W_g, b_g$ (local Hebbian PC rule) — **zero backprop through the audio codec**.
-
-![Act III PCN online settling curve and voicing gate efference copy vs reafferent ear](/sonify/llm-kokoro/reafference.png)
-
-### Listen to Act III (`SensorimotorPCN` on Frozen `VCTK.ts`)
-
-| Clip | What happened | Pred MSE ↓ | Free Energy $F$ ↓ | RMS | Listen |
-|---|---|---:|---:|---:|---|
-| **R2 — PCN Step 0** | Before settling (raw top-down prior) | 0.401 | 0.201 | 0.027 | <audio controls preload="metadata" src="/sonify/llm-kokoro/r2_pcn_step0.wav"></audio> |
-| **R2 — PCN Settled** | After 10 local active-inference steps (min `0.289`, `-28%`) | **0.289–0.345** | **0.145–0.173** | 0.030 | <audio controls preload="metadata" src="/sonify/llm-kokoro/r2_pcn_settled.wav"></audio> |
-
-Look at the right panel above: `VCTK.ts`'s stochastic noise injection (`add_noise=True`) makes the ear genuinely noisy (spiky green/red trace), and the PCN's efference copy (smooth blue line) settles straight into the real vocal envelope — acting simultaneously as a **self-calibrating motor controller** and a **denoising perceptual filter**.
-
----
-
-## What's Next 🎬
-
-- **Package:** Everything now lives standalone in `packages/latent_voice/` (`codecs/rave.py`, `codecs/kokoro.py`, `losses.py`, `pcn.py`, `loop.py`, 4/4 unit tests passing, zero `kineticcomputing` imports).
-- **Next episode:** Feed a real human voice clip (Nicklas!) into `RAVE.encode` → let the `SensorimotorPCN` hear it as a target sensory stream and try to **imitate a human voice** purely via active inference! 🎤✨

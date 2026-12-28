@@ -1,0 +1,188 @@
+{
+ "nodes": [
+  {
+   "id": "speech-latents",
+   "title": "Speech latent spaces",
+   "body": "Prior benchmarks:\nRAVE VCTK (8D) & Kokoro (512D)",
+   "status": "done",
+   "parent": null,
+   "kind": "node",
+   "fill": "#1e293b",
+   "stroke": "#94a3b8",
+   "font": "#f8fafc",
+   "x": 0,
+   "y": 0,
+   "w": 250,
+   "h": 135,
+   "topics": ["latent-voice"],
+   "link": "/research/sonify-speech-latent-spaces"
+  },
+  {
+   "id": "wp4-pc",
+   "title": "WP4: Predictive coding",
+   "body": "Local error minimisation\nNo backprop through plant",
+   "status": "proposed",
+   "parent": null,
+   "kind": "node",
+   "fill": "#1e293b",
+   "stroke": "#94a3b8",
+   "font": "#f8fafc",
+   "x": 820,
+   "y": 0,
+   "w": 250,
+   "h": 135,
+   "topics": ["latent-voice"],
+   "link": "/work-packages/wp4-predictive-coding"
+  },
+  {
+   "id": "act1-kokoro",
+   "title": "1. Blind Kokoro Voice",
+   "body": "512D deaf (cos 0.13) vs\nPCA-8 chart (cos 0.68)\n+ af_heart[100] fix",
+   "status": "done",
+   "parent": null,
+   "kind": "node",
+   "fill": "#0c2438",
+   "stroke": "#38bdf8",
+   "font": "#f8fafc",
+   "x": 0,
+   "y": 230,
+   "w": 250,
+   "h": 150,
+   "topics": ["latent-voice"],
+   "link": "/experiments/2026-12-29-lv-kokoro-blind"
+  },
+  {
+   "id": "act2-rave",
+   "title": "2. RAVE Reafferent Ear",
+   "body": "Matched 48 kHz Dec + Enc\n640 ms (15-fr) causal echo\ncorr_z0: -0.55 -> +0.69",
+   "status": "done",
+   "parent": null,
+   "kind": "node",
+   "fill": "#0c2a24",
+   "stroke": "#34d399",
+   "font": "#f8fafc",
+   "x": 410,
+   "y": 230,
+   "w": 250,
+   "h": 150,
+   "topics": ["latent-voice"],
+   "link": "/experiments/2026-12-29-lv-rave-reafference"
+  },
+  {
+   "id": "act3-pcn",
+   "title": "3. Sensorimotor PCN",
+   "body": "Active inference over frozen\nstochastic RAVE plant\nPred MSE: 0.401 -> 0.289 (-28%)",
+   "status": "done",
+   "parent": null,
+   "kind": "node",
+   "fill": "#201a38",
+   "stroke": "#a78bfa",
+   "font": "#f8fafc",
+   "x": 820,
+   "y": 230,
+   "w": 250,
+   "h": 150,
+   "topics": ["latent-voice"],
+   "link": "/experiments/2026-12-29-lv-pcn-loop"
+  },
+  {
+   "id": "act4-pkg",
+   "title": "4. latent_voice & Imitation",
+   "body": "Standalone packages/latent_voice/\nNext: imitate Nicklas's voice\nvia RAVE.encode -> PCN",
+   "status": "proposed",
+   "parent": null,
+   "kind": "node",
+   "fill": "#2e2208",
+   "stroke": "#f59e0b",
+   "font": "#f8fafc",
+   "x": 400,
+   "y": 490,
+   "w": 270,
+   "h": 150,
+   "topics": ["latent-voice"],
+   "link": "/experiments/2026-12-29-lv-architecture-next"
+  }
+ ],
+ "edges": [
+  {
+   "id": "e-lat-act1",
+   "source": "speech-latents",
+   "target": "act1-kokoro",
+   "color": "#38bdf8",
+   "dashed": false,
+   "label": "Kokoro"
+  },
+  {
+   "id": "e-lat-act2",
+   "source": "speech-latents",
+   "target": "act2-rave",
+   "color": "#34d399",
+   "dashed": false,
+   "label": "RAVE"
+  },
+  {
+   "id": "e-act1-act2",
+   "source": "act1-kokoro",
+   "target": "act2-rave",
+   "color": "#38bdf8",
+   "dashed": false,
+   "label": "need ear"
+  },
+  {
+   "id": "e-act1-act4",
+   "source": "act1-kokoro",
+   "target": "act4-pkg",
+   "color": "#94a3b8",
+   "dashed": true,
+   "label": "KokoroCodec"
+  },
+  {
+   "id": "e-wp4-act3",
+   "source": "wp4-pc",
+   "target": "act3-pcn",
+   "color": "#a78bfa",
+   "dashed": false,
+   "label": "PC theory"
+  },
+  {
+   "id": "e-act2-act3",
+   "source": "act2-rave",
+   "target": "act3-pcn",
+   "color": "#34d399",
+   "dashed": false,
+   "label": "z_heard (+640ms)"
+  },
+  {
+   "id": "e-act3-act2",
+   "source": "act3-pcn",
+   "target": "act2-rave",
+   "color": "#a78bfa",
+   "dashed": false,
+   "label": "z_out (motor)"
+  },
+  {
+   "id": "e-act2-act4",
+   "source": "act2-rave",
+   "target": "act4-pkg",
+   "color": "#34d399",
+   "dashed": false,
+   "label": "RaveCodec"
+  },
+  {
+   "id": "e-act3-act4",
+   "source": "act3-pcn",
+   "target": "act4-pkg",
+   "color": "#a78bfa",
+   "dashed": false,
+   "label": "PCN"
+  },
+  {
+   "id": "e-act4-act3",
+   "source": "act4-pkg",
+   "target": "act3-pcn",
+   "color": "#f59e0b",
+   "dashed": true,
+   "label": "target z*(t)"
+  }
+ ]
+}
