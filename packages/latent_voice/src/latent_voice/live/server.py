@@ -19,13 +19,19 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .audio import AudioConfig, DuplexAudioStream
+from .cortex import AutoReplyCortex
 from .runtime import LiveLatentEngine, load_pcn_checkpoint
 
 _UI_HTML_PATH = Path(__file__).with_name("ui.html")
 
 
-def create_app(engine: LiveLatentEngine, manage_lifecycle: bool = True) -> Starlette:
-    """Create the Starlette ASGI app bound to `engine`."""
+def create_app(
+    engine: LiveLatentEngine,
+    manage_lifecycle: bool = True,
+    cortex: AutoReplyCortex | None = None,
+) -> Starlette:
+    """Create the Starlette ASGI app bound to `engine` and optional `AutoReplyCortex`."""
+    cortex = cortex or AutoReplyCortex(engine, mode="off")
     clients: set[asyncio.Queue[dict[str, Any]]] = set()
     loop_holder: dict[str, asyncio.AbstractEventLoop | None] = {"loop": None}
 
@@ -52,11 +58,13 @@ def create_app(engine: LiveLatentEngine, manage_lifecycle: bool = True) -> Starl
     async def lifespan(_app: Starlette):
         loop_holder["loop"] = asyncio.get_running_loop()
         engine.subscribe(_on_event)
+        engine.subscribe(cortex.on_event)
         if manage_lifecycle:
             engine.start()
         try:
             yield
         finally:
+            engine.unsubscribe(cortex.on_event)
             engine.unsubscribe(_on_event)
             if manage_lifecycle:
                 engine.stop()
@@ -65,7 +73,21 @@ def create_app(engine: LiveLatentEngine, manage_lifecycle: bool = True) -> Starl
         return HTMLResponse(_UI_HTML_PATH.read_text(encoding="utf-8"))
 
     async def api_state(_request: Request) -> JSONResponse:
-        return JSONResponse(engine.get_state())
+        st = engine.get_state()
+        st["cortex"] = cortex.get_status()
+        return JSONResponse(st)
+
+    async def api_cortex(request: Request) -> JSONResponse:
+        body = await request.json() if await request.body() else {}
+        try:
+            status = cortex.configure(
+                mode=body.get("mode"),
+                llm_url=body.get("llm_url"),
+                llm_model=body.get("llm_model"),
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"cortex": status})
 
     async def api_utterances(request: Request) -> JSONResponse:
         limit = int(request.query_params.get("limit", "20"))
@@ -131,10 +153,12 @@ def create_app(engine: LiveLatentEngine, manage_lifecycle: bool = True) -> Starl
         await ws.accept()
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
         clients.add(q)
+        st = engine.get_state()
+        st["cortex"] = cortex.get_status()
         await ws.send_json(
             {
                 "kind": "init",
-                "state": engine.get_state(),
+                "state": st,
                 "utterances": engine.recent_utterances(limit=12),
             }
         )
@@ -175,6 +199,16 @@ def create_app(engine: LiveLatentEngine, manage_lifecycle: bool = True) -> Starl
                         )
                     except ValueError as exc:
                         await ws.send_json({"kind": "error", "message": str(exc)})
+                elif ctype == "cortex":
+                    try:
+                        status = cortex.configure(
+                            mode=cmd.get("mode"),
+                            llm_url=cmd.get("llm_url"),
+                            llm_model=cmd.get("llm_model"),
+                        )
+                        await ws.send_json({"kind": "cortex", "cortex": status})
+                    except ValueError as exc:
+                        await ws.send_json({"kind": "error", "message": str(exc)})
         except WebSocketDisconnect:
             pass
         finally:
@@ -185,6 +219,7 @@ def create_app(engine: LiveLatentEngine, manage_lifecycle: bool = True) -> Starl
         routes=[
             Route("/", index, methods=["GET"]),
             Route("/api/state", api_state, methods=["GET"]),
+            Route("/api/cortex", api_cortex, methods=["POST"]),
             Route("/api/utterances", api_utterances, methods=["GET"]),
             Route("/api/ptt", api_ptt, methods=["POST"]),
             Route("/api/vad", api_vad, methods=["POST"]),
@@ -218,6 +253,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--vad", action="store_true", help="Enable VAD on startup")
     parser.add_argument("--vad-db", type=float, default=-36.0)
+    parser.add_argument(
+        "--auto-reply",
+        choices=("off", "reflex", "imitate", "llm"),
+        default="reflex",
+        help="Direct zero-harness cortex auto-reply mode (default: reflex)",
+    )
+    parser.add_argument("--llm-url", default=None, help="OpenAI-compatible / Ollama chat completions URL")
+    parser.add_argument("--llm-model", default=None, help="Model name for --auto-reply=llm")
     parser.add_argument("--dummy-audio", action="store_true", help="Run without PortAudio")
     parser.add_argument("--input-device", default=None)
     parser.add_argument("--output-device", default=None)
@@ -250,8 +293,14 @@ def main(argv: list[str] | None = None) -> None:
         vad_enabled=args.vad,
         vad_threshold_db=args.vad_db,
     )
-    app = create_app(engine, manage_lifecycle=True)
-    print(f"latent-voice-live running at http://{args.host}:{args.port}")
+    cortex = AutoReplyCortex(
+        engine=engine,
+        mode=args.auto_reply,
+        llm_url=args.llm_url,
+        llm_model=args.llm_model,
+    )
+    app = create_app(engine, manage_lifecycle=True, cortex=cortex)
+    print(f"latent-voice-live running at http://{args.host}:{args.port} (auto-reply={args.auto_reply})")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

@@ -150,6 +150,15 @@
     </label>
     <button id="imitateBtn" class="primary">Imitate Last (I)</button>
     <button id="testSpeakBtn">Test Speak</button>
+    <label class="inline">
+      Auto-Reply
+      <select id="cortexSel" style="background:#1d2534;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;">
+        <option value="off">OFF (manual)</option>
+        <option value="reflex">Reflex PCN (&lt;25ms)</option>
+        <option value="imitate">Imitate Mirror</option>
+        <option value="llm">Direct LLM API</option>
+      </select>
+    </label>
     <span id="metaMetric" class="metric">48 kHz · 23.4 Hz · FE 0.000</span>
   </div>
 
@@ -212,6 +221,11 @@
     const turnLog = document.getElementById('turnLog');
     const turnCount = document.getElementById('turnCount');
     const errEl = document.getElementById('err');
+    const cortexSel = document.getElementById('cortexSel');
+    cortexSel.addEventListener('change', () => {
+      errEl.textContent = '';
+      send({ type: 'cortex', mode: cortexSel.value });
+    });
 
     const waveCtx = document.getElementById('waveCanvas').getContext('2d');
     const specCtx = document.getElementById('specCanvas').getContext('2d');
@@ -365,6 +379,7 @@
           vadChk.checked = !!msg.state.vad_enabled;
           vadSlider.value = msg.state.vad_threshold_db;
           vadVal.textContent = `${msg.state.vad_threshold_db} dB`;
+          if (msg.state.cortex && msg.state.cortex.mode) cortexSel.value = msg.state.cortex.mode;
           turnLog.innerHTML = '';
           (msg.utterances || []).forEach(addTurn);
         } else if (msg.kind === 'frame') {

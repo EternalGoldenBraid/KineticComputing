@@ -99,3 +99,39 @@ def test_mcp_server_and_daemon_client_end_to_end() -> None:
     finally:
         server.should_exit = True
         thread.join(timeout=3.0)
+
+
+def test_auto_reply_cortex_reflex_and_llm_parser() -> None:
+    """Reflex cortex responds automatically on human utterance; LLM parser handles fenced JSON."""
+    from latent_voice.live.cortex import AutoReplyCortex, parse_llm_knots
+
+    dur, knots = parse_llm_knots(
+        '```json\n{"duration_s": 1.2, "x_knots": [{"t": 0.0, "x": [0.5, -0.5]}, {"t": 1.2, "x": [0.0, 0.2]}]}\n```',
+        hidden_dim=16,
+    )
+    assert abs(dur - 1.2) < 1e-6
+    assert len(knots) == 2 and len(knots[0]["x"]) == 16
+
+    pcn = SensorimotorPCN(latent_dim=8, hidden_dim=16, seed=1)
+    audio = DuplexAudioStream(AudioConfig(sr=48000, hop=2048, dummy=True))
+    engine = LiveLatentEngine(codec=_StubCodec(), pcn=pcn, audio=audio, perceive_steps=2)
+    cortex = AutoReplyCortex(engine, mode="reflex")
+    engine.subscribe(cortex.on_event)
+
+    # Simulate a human PTT utterance -> reflex cortex should auto-speak an agent turn!
+    engine.set_ptt(True)
+    for _ in range(4):
+        engine.process_mic_block(np.full(2048, 0.1, dtype=np.float32))
+    engine.set_ptt(False)
+
+    for _ in range(60):
+        utts = engine.recent_utterances(limit=5)
+        if any(u["kind"] == "agent" for u in utts):
+            break
+        time.sleep(0.05)
+
+    utts = engine.recent_utterances(limit=5)
+    assert any(u["kind"] == "human" for u in utts)
+    assert any(u["kind"] == "agent" for u in utts)
+    assert cortex.get_status()["last_latency_ms"] is not None
+
