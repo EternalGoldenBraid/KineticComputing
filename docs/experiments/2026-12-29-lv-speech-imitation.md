@@ -92,6 +92,9 @@ We trained purely locally across **20 real BEAT files (8.0 min = 140 utterances 
 
 ### Zero-Shot Held-Out Audio (Never-Seen `1_wayne_0_46_46.wav`, 48 kHz) 🎧
 
+- **Zero-shot belief replay (`h6`, open-loop):** With `W_g` **frozen** (no weight updates on this unseen clip), `PCN.perceive` settles `x*(t)` to track `h5` and plays back `RAVE.decode(W_g·tanh(x*))` directly — testing whether the belief manifold generalizes to new speech.
+- **Zero-shot active imitation (`h7`, closed-loop):** Starting from a coarse 4-dim belief `x` (16 sparse knots), the agent *speaks* through `RAVE.decode`, *hears itself* via `RAVE.encode`, and updates `x` + motor offset `m` through `J_plant` until its own heard voice matches the human target (`z_heard ≈ z*`).
+
 | Stage | Audio (48 kHz) | Latent MSE | `r_all` (8D) | MR-STFT vs human |
 |---|---|---:|---:|---:|
 | **Unseen human target** (`h5`) | <audio controls preload="metadata" src="/sonify/llm-kokoro/h5_heldout_orig.wav"></audio> | `0.000` | `+1.000` | `0.000` |
