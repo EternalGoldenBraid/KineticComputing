@@ -33,16 +33,18 @@
   <text x="929" y="53" fill="#cbd5e1" font-size="12" font-weight="600" text-anchor="middle">Zero backprop through audio</text>
 
   <!-- Top-row nodes (y = 112..192) -->
-  <!-- Prior -->
-  <rect x="46" y="124" width="98" height="56" rx="10" fill="#1e293b" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 3"/>
-  <text x="95" y="148" fill="#e2e8f0" font-size="13" font-weight="700" text-anchor="middle">Prior</text>
-  <text x="95" y="166" fill="#94a3b8" font-size="12" text-anchor="middle">x_prior</text>
+  <!-- LLM Agent (Prior x_prior out, settled x back in) -->
+  <rect x="38" y="106" width="122" height="92" rx="10" fill="#1e293b" stroke="#f472b6" stroke-width="2"/>
+  <text x="99" y="131" fill="#fbcfe8" font-size="13.5" font-weight="700" text-anchor="middle">LLM Agent</text>
+  <text x="99" y="150" fill="#f9a8d4" font-size="11" text-anchor="middle">Speak: emits x_prior</text>
+  <text x="99" y="167" fill="#93c5fd" font-size="11" text-anchor="middle">Hear: reads settled x</text>
+  <text x="99" y="185" fill="#94a3b8" font-size="10" text-anchor="middle">(high-level intention)</text>
 
   <!-- Belief x -->
-  <rect x="184" y="110" width="186" height="84" rx="10" fill="#0c2438" stroke="#38bdf8" stroke-width="2"/>
-  <text x="277" y="135" fill="#e0f2fe" font-size="14" font-weight="700" text-anchor="middle">Internal Belief  x</text>
-  <text x="277" y="156" fill="#7dd3fc" font-size="11.5" text-anchor="middle">"What vocal gesture</text>
-  <text x="277" y="172" fill="#7dd3fc" font-size="11.5" text-anchor="middle">do I think I'm making?"</text>
+  <rect x="206" y="110" width="174" height="84" rx="10" fill="#0c2438" stroke="#38bdf8" stroke-width="2"/>
+  <text x="293" y="135" fill="#e0f2fe" font-size="14" font-weight="700" text-anchor="middle">Internal Belief  x</text>
+  <text x="293" y="156" fill="#7dd3fc" font-size="11.5" text-anchor="middle">"What vocal gesture</text>
+  <text x="293" y="172" fill="#7dd3fc" font-size="11.5" text-anchor="middle">do I think I'm making?"</text>
 
   <!-- Forward Model W_g, b_g -->
   <rect x="424" y="110" width="216" height="84" rx="10" fill="#221740" stroke="#a78bfa" stroke-width="2"/>
@@ -56,15 +58,18 @@
   <text x="784" y="162" fill="#93c5fd" font-size="11.5" text-anchor="middle">Predicted sensory latent</text>
   <text x="784" y="177" fill="#93c5fd" font-size="11" text-anchor="middle">(smooth, denoised)</text>
 
-  <!-- Top-row forward arrows -->
-  <line x1="144" y1="152" x2="178" y2="152" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr-slate)"/>
-  <line x1="370" y1="152" x2="418" y2="152" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sky)"/>
+  <!-- Top-row forward arrows (bidirectional LLM <-> Belief x) -->
+  <line x1="160" y1="138" x2="200" y2="138" stroke="#f472b6" stroke-width="2" marker-end="url(#arr-rose)"/>
+  <text x="180" y="131" fill="#f9a8d4" font-size="9.5" font-weight="700" text-anchor="middle">x_prior</text>
+  <line x1="206" y1="166" x2="166" y2="166" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sky)"/>
+  <text x="186" y="180" fill="#7dd3fc" font-size="9.5" font-weight="700" text-anchor="middle">x</text>
+  <line x1="380" y1="152" x2="418" y2="152" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sky)"/>
   <line x1="640" y1="152" x2="688" y2="152" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr-violet)"/>
 
   <!-- Comparator (bottom-right of cortex) -->
   <circle cx="972" cy="292" r="28" fill="#311021" stroke="#fb7185" stroke-width="2.2"/>
   <text x="972" y="299" fill="#ffe4e6" font-size="24" font-weight="700" text-anchor="middle">−</text>
-  <text x="972" y="256" fill="#fda4af" font-size="11" font-weight="600" text-anchor="middle">Compare</text>
+  <text x="932" y="258" fill="#fda4af" font-size="11" font-weight="600" text-anchor="middle">Compare</text>
 
   <!-- z_hat -> Comparator -->
   <path d="M 874 152 L 972 152 L 972 258" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr-sky)"/>
@@ -103,8 +108,7 @@
   <text x="639" y="224" fill="#d8b4fe" font-size="11" font-weight="700" text-anchor="middle">2. Hebbian (+η_w): refine W_g</text>
 
   <!-- Update 1: epsilon -> Belief x (Perception, clean top lane) -->
-  <path d="M 800 252 L 800 218 M 784 116" fill="none" stroke="none"/>
-  <path d="M 906 252 L 906 84 L 277 84 L 277 104" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sky)"/>
+  <path d="M 906 252 L 906 84 L 293 84 L 293 104" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sky)"/>
   <rect x="448" y="72" width="234" height="22" rx="5" fill="#141329"/>
   <text x="565" y="87" fill="#7dd3fc" font-size="11.5" font-weight="700" text-anchor="middle">1. Perception (+η_x): update belief x</text>
 
@@ -126,7 +130,7 @@
   <!-- 48 kHz Audio Waveform -->
   <rect x="304" y="458" width="182" height="78" rx="10" fill="#111827" stroke="#475569" stroke-width="1.5"/>
   <text x="395" y="478" fill="#e2e8f0" font-size="12" font-weight="700" text-anchor="middle">48 kHz Audio Wave</text>
-  <path d="M 322 508 Q 332 486 342 508 T 362 508 T 382 490 T 402 522 T 422 494 T 442 516 T 468 508" fill="none" stroke="#34d399" stroke-width="2.2"/>
+  <path d="M 322 508 C 330 492, 338 492, 346 508 C 354 524, 362 524, 370 508 C 378 490, 386 490, 394 508 C 402 526, 410 526, 418 508 C 426 494, 434 494, 442 508 C 450 520, 458 520, 468 508" fill="none" stroke="#34d399" stroke-width="2.2"/>
 
   <!-- Ear: RAVE.encode -->
   <rect x="532" y="458" width="206" height="78" rx="10" fill="#0c2d2a" stroke="#34d399" stroke-width="1.8"/>
