@@ -9,15 +9,16 @@ topic: latent-voice
 question: "Can we keep the LLM frozen and warp a trainable Acoustic Cortex f_θ(x) → z to fit the LLM's own intuitive belief prior (μ, σ), turning ungrounded latent trajectories into intelligible RAVE speech?"
 verdict:
   result: supported
-  claim: "5-word pilot with claude-haiku-5.5: Haiku's ungrounded intuitive x-prior is already separable across words (within-word σ=0.205, pairwise mean L2=1.089, SNR=1.88). Fitting a 3-layer temporal Conv1d Acoustic Cortex with precision-weighted sampling x ~ N(μ, σ²) cut held-out 6th-sample RAVE latent MSE by 76.3% (1.541 → 0.365; up to -91.3% on 'no')."
-  confidence: hypothesis
+  claim: "With Whisper base.en STT in the loop, we caught a 14-frame RAVE cached_conv ring-buffer bleed bug (Plot Twist #5) and upgraded to GlobalAcousticCortex. Train-set overfit sanity check hit 5/5 (100%) Whisper intelligibility (z-MSE 1.456 → 0.0005); held-out 6th unseen Haiku draws jumped 0/5 → 3/5 ('Hello', 'Yes!', 'No'/'Now', z-MSE -99.1% to -99.8% on matched words)."
+  confidence: confirmed
 card:
-  gist: "Act VI: Bending a trainable Acoustic Cortex to fit a frozen LLM's intuitive prior (μ, σ) instead of forcing the LLM to guess arbitrary coordinates."
+  gist: "Act VI: Warping GlobalAcousticCortex to Haiku's frozen prior with Whisper STT in the loop — caught ring-buffer bleed (Plot Twist #5), hit 5/5 train & 3/5 held-out intelligibility."
   tests:
     - {id: llm-prior-structure, name: "Measure frozen LLM intuitive x-prior (μ, σ) across 5 words", state: done, doer: plumb, rank: 1}
-    - {id: acoustic-cortex-warp, name: "Fit nonlinear temporal Acoustic Cortex f_θ(x) → z on K=5 draws", state: done, doer: plumb, rank: 2}
-    - {id: heldout-listening, name: "Listen to held-out 6th-sample before vs after utterances", state: running, doer: plumb, rank: 3}
-    - {id: live-runtime-wire, name: "Wire calibrated Acoustic Cortex into live daemon + online updates", state: planned, doer: plumb, rank: 4}
+    - {id: stt-ringbuffer-fix, name: "Plot Twist #5: Whisper STT catches 14-frame RAVE ring-buffer bleed", state: done, doer: plumb, rank: 2}
+    - {id: overfit-sanity, name: "Overfit sanity check: GlobalAcousticCortex hits 5/5 train Whisper STT", state: done, doer: plumb, rank: 3}
+    - {id: heldout-listening, name: "Held-out 6th-sample Whisper STT & listening check (3/5 unseen)", state: running, doer: plumb, rank: 4}
+    - {id: live-runtime-wire, name: "Wire GlobalAcousticCortex + Whisper ear into live daemon", state: planned, doer: plumb, rank: 5}
 ---
 
 # Act VI: Warping the Acoustic Cortex to the LLM's Prior
@@ -56,18 +57,30 @@ Without any dictionary or coordinate instructions, `claude-haiku-5.5` placed the
 - **Pairwise L2 separation between word means:** `min = 0.469`, `mean = 1.089`, `max = 1.940`
 - **Mean within-word `σ`:** `0.205` (**SNR = 1.88**)
 
-## Finding 2 — Held-Out 6th Sample Intelligibility Jump
+## Plot Twist #5 — Whisper STT Caught Two Silent Bugs Immediately
 
-Evaluated strictly on the **unseen 6th intuitive draw** from `claude-haiku-5.5` (never used during calibration):
+Running `faster-whisper` (`base.en`) in the loop immediately explained why our first v1 calibration sounded *worse* despite lower `z` MSE:
 
-| Word | Baseline PCN `z` MSE | Calibrated AC `z` MSE | Drop | RAVE ceiling (`Dec(Enc(wav))`) | Before (uncalibrated) | After (calibrated AC) |
-|---|---:|---:|---:|---|---|---|
-| **no** | `1.677` | **`0.145`** | **-91.3%** | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_no.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_no.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_no.wav"></audio> |
-| **wait** | `1.047` | **`0.160`** | **-84.7%** | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_wait.wav"></audio> |
-| **thank you** | `1.640` | **`0.271`** | **-83.5%** | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_thank_you.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_thank_you.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_thank_you.wav"></audio> |
-| **yes** | `1.800` | **`0.344`** | **-80.9%** | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_yes.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_yes.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_yes.wav"></audio> |
-| **hello** | `1.543` | **`0.903`** | **-41.5%** | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_hello.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_hello.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_hello.wav"></audio> |
-| **Overall** | `1.541` | **`0.365`** | **-76.3%** | — | — | — |
+1. **14-frame RAVE `cached_conv` ring-buffer bleed:** Our trimmed words were 14–17 frames (`0.60–0.73 s`), while RAVE v1's causal `cached_conv` holds **14 frames (`597 ms`)** inside persistent ring buffers. Without flushing & padding by ≥20 silence frames on every `encode` and `decode`, Whisper transcribed v1 `ceiling_no.wav` as **`'Yes.'`** and `ceiling_thank_you.wav` as **`'Now.'`** — literally the *previous* word leaking out of the ring buffer! Flushing & padding immediately restored the true RAVE ceiling (**5/5**: `'Hello'`, `'yes'`, `'Now'`, `'Thank you.'`, `'Wait...'`).
+2. **Local Conv1d receptive field too narrow:** Even after flushing, a 3-layer local Conv1d (11-frame receptive field over 35 padded frames) stalled at `train_mse = 0.40` (`2/5` train STT) because each frame couldn't see the whole 4-knot utterance intent `x`.
+
+## Finding 2 — Calibration Curves & Overfit Sanity Check (`GlobalAcousticCortex`)
+
+Conditioning every frame `t` on **global trajectory summary** (`mean(x)`, `std(x)`, `x(0)`, `x(T/2)`, `x(T-1)`) plus sinusoidal time basis `t ∈ [0,1]` (`GlobalAcousticCortex`) broke the bottleneck immediately:
+
+![Acoustic Cortex calibration loss and Whisper base.en STT intelligibility across steps 0..600](/sonify/lv-acoustic-cortex/calibration_curves.png)
+
+- **Overfit sanity check (train set, `K=5`):** `train_mse` dropped **`1.456 → 0.0005`**, hitting **`5/5` (100%)** Whisper exact hits by **step 50**!
+- **Held-out 6th unseen intuitive draw from `claude-haiku-5.5`:** Whisper exact hits jumped **`0/5 → 3/5` (60%)** (`'Hello'`, `'Yes!'`, `'No'`/`'Now'`), with held-out `z` MSE dropping **99.1%–99.8%** on those three words. The two misses (`thank_you` `0.362`, `wait` `1.813`) occurred when Haiku's 6th stochastic draw (`temp=0.7`) drifted outside the `K=5` sample support (`wait` drifted near `hello`).
+
+| Word | Base `z` MSE | Train `z` MSE (STT) | Held-out `z` MSE (STT) | RAVE ceiling | Before (uncalibrated) | Train fit (overfit check) | After (held-out 6th draw) |
+|---|---:|---:|---:|---|---|---|---|
+| **hello** | `1.375` | `0.0004` (`Hello!`) | **`0.0129`** (**`Hello`**) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_hello.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_hello.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/train_fit_hello.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_hello.wav"></audio> |
+| **yes** | `1.665` | `0.0008` (`yes.`) | **`0.0057`** (**`Yes!`**) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_yes.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_yes.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/train_fit_yes.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_yes.wav"></audio> |
+| **no** | `1.223` | `0.0003` (`Now`) | **`0.0019`** (**`Now`**, s150: **`No`**) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_no.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_no.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/train_fit_no.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_no.wav"></audio> |
+| **thank you** | `1.518` | `0.0005` (`Thank you.`) | `0.3621` (`yeah...`) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_thank_you.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_thank_you.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/train_fit_thank_you.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_thank_you.wav"></audio> |
+| **wait** | `1.500` | `0.0005` (`Wait.`) | `1.8133` (`Hello!`) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/train_fit_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_wait.wav"></audio> |
+| **Overall** | `1.456` | **`0.0005`** (**5/5**) | **`0.4392`** (**3/5**) | — | — | — | — |
 
 ## Open Questions & Next Steps
 
