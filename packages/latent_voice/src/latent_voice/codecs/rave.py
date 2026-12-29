@@ -25,6 +25,36 @@ class RaveCodec:
         self.hop = 2048
         self.latent_dim = 8
         self.roundtrip_lag = 14  # exact causal cached_conv group delay (~597 ms)
+        self._z_rest: np.ndarray | None = None
+
+    @torch.no_grad()
+    def flush(self, pad_frames: int = 20) -> np.ndarray:
+        """Flush causal cached_conv ring buffers with silence and return resting latent `(1, 8)`."""
+        z_sil = self.encode(np.zeros(pad_frames * self.hop, dtype=np.float32))
+        self.decode(np.zeros((pad_frames, self.latent_dim), dtype=np.float32))
+        self._z_rest = z_sil[-1:].copy()
+        return self._z_rest
+
+    @torch.no_grad()
+    def decode_clean(self, z_frames: np.ndarray | torch.Tensor, pad_frames: int = 20) -> np.ndarray:
+        """Flush ring buffers, decode `(T, 8)` with trailing rest pad, and trim silence."""
+        z_np = np.asarray(z_frames, dtype=np.float32)
+        z_rest = self.flush(pad_frames=pad_frames)
+        z_pad = np.concatenate([z_np, np.repeat(z_rest, pad_frames, axis=0)], axis=0)
+        wav = self.decode(z_pad)
+        nz = np.where(np.abs(wav) > 0.012)[0]
+        if len(nz) > 0:
+            pad = int(0.12 * self.sr)
+            wav = wav[max(0, nz[0] - pad) : min(len(wav), nz[-1] + pad)]
+        return np.clip(wav, -1.0, 1.0).astype(np.float32)
+
+    @torch.no_grad()
+    def encode_clean(self, wav: np.ndarray | torch.Tensor, pad_frames: int = 20) -> np.ndarray:
+        """Flush ring buffers and encode `wav` with trailing silence so full word exits."""
+        w = np.asarray(wav, dtype=np.float32).reshape(-1)
+        self.flush(pad_frames=pad_frames)
+        w_pad = np.concatenate([w, np.zeros(pad_frames * self.hop, dtype=np.float32)])
+        return self.encode(w_pad)
 
     @torch.no_grad()
     def decode(self, z_frames: np.ndarray | torch.Tensor) -> np.ndarray:

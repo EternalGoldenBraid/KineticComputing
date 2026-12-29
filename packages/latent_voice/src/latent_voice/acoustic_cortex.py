@@ -1,0 +1,102 @@
+"""Trainable nonlinear Acoustic Cortex warping a frozen LLM's prior x(t) -> RAVE z(t).
+
+Instead of forcing a frozen LLM to guess coordinates in an arbitrary PCN space,
+`GlobalAcousticCortex` conditions every output frame t on:
+  - local belief x(t)
+  - global trajectory summary [mean(x), std(x), x(0), x(T/2), x(T-1)]
+  - sinusoidal normalized time basis over t in [0, 1]
+so a sparse 4-knot LLM intent trajectory maps directly onto intelligible RAVE
+latent trajectories.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+
+DEFAULT_ACOUSTIC_CORTEX_PATH = Path.home() / ".config" / "latent-voice" / "acoustic_cortex.pt"
+
+
+class GlobalAcousticCortex(nn.Module):
+    """Nonlinear temporal Acoustic Cortex f_theta: (B, T, x_dim) -> (B, T, z_dim)."""
+
+    def __init__(self, x_dim: int = 8, z_dim: int = 8, hid: int = 160) -> None:
+        super().__init__()
+        self.x_dim = int(x_dim)
+        self.z_dim = int(z_dim)
+        self.hid = int(hid)
+        self.register_buffer(
+            "freqs",
+            torch.arange(1, 9, dtype=torch.float32) * float(np.pi),
+        )
+        in_dim = self.x_dim + 5 * self.x_dim + 16
+        self.net = nn.Sequential(
+            nn.Conv1d(in_dim, self.hid, kernel_size=3, padding=1),
+            nn.GELU(),
+            nn.Conv1d(self.hid, self.hid, kernel_size=5, padding=2),
+            nn.GELU(),
+            nn.Conv1d(self.hid, self.hid, kernel_size=3, padding=1),
+            nn.GELU(),
+            nn.Conv1d(self.hid, self.z_dim, kernel_size=1),
+        )
+        self.calibrated_words: list[str] = []
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Map `(B, T, x_dim)` belief trajectory to `(B, T, z_dim)` RAVE latents."""
+        B, T, _ = x.shape
+        x_mean = x.mean(dim=1, keepdim=True)
+        x_std = x.std(dim=1, keepdim=True, unbiased=False)
+        x_start = x[:, :1, :]
+        x_mid = x[:, T // 2 : T // 2 + 1, :]
+        x_end = x[:, -1:, :]
+        g = torch.cat([x_mean, x_std, x_start, x_mid, x_end], dim=-1).expand(B, T, -1)
+
+        t_pos = torch.linspace(0.0, 1.0, T, device=x.device).view(1, T, 1)
+        ang = t_pos * self.freqs.view(1, 1, -1)
+        t_emb = torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1).expand(B, T, -1)
+
+        inp = torch.cat([x, g, t_emb], dim=-1).transpose(1, 2)
+        return self.net(inp).transpose(1, 2)
+
+    @torch.no_grad()
+    def predict_z(self, x_traj: np.ndarray | torch.Tensor) -> np.ndarray:
+        """Predict `(T, z_dim)` float32 RAVE latents from `(T, x_dim)` belief trajectory."""
+        self.eval()
+        xt = torch.as_tensor(x_traj, dtype=torch.float32)
+        if xt.ndim == 2:
+            xt = xt.unsqueeze(0)
+        z = self.forward(xt)[0]
+        return z.cpu().numpy().astype(np.float32)
+
+    def save(self, path: str | Path, *, metadata: dict[str, Any] | None = None) -> Path:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {
+            "x_dim": self.x_dim,
+            "z_dim": self.z_dim,
+            "hid": self.hid,
+            "calibrated_words": list(self.calibrated_words),
+            "state_dict": self.state_dict(),
+        }
+        if metadata:
+            payload["metadata"] = metadata
+        torch.save(payload, str(p))
+        return p
+
+    @classmethod
+    def load(cls, path: str | Path) -> "GlobalAcousticCortex":
+        ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+        model = cls(
+            x_dim=int(ckpt.get("x_dim", 8)),
+            z_dim=int(ckpt.get("z_dim", 8)),
+            hid=int(ckpt.get("hid", 160)),
+        )
+        model.load_state_dict(ckpt["state_dict"])
+        model.calibrated_words = list(ckpt.get("calibrated_words") or [])
+        model.eval()
+        return model

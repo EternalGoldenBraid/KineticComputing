@@ -172,9 +172,13 @@ class LiveLatentEngine:
         vad_threshold_db: float = -36.0,
         vad_hangover_frames: int = 12,
         perceive_steps: int = 20,
+        acoustic_cortex: Any | None = None,
+        acoustic_cortex_path: str | Path | None = None,
     ) -> None:
         self.codec = codec
         self.pcn = pcn
+        self.acoustic_cortex = acoustic_cortex
+        self.acoustic_cortex_path = str(acoustic_cortex_path) if acoustic_cortex_path else None
         self.audio = audio
         self.sr = int(codec.sr)
         self.hop = int(codec.hop)
@@ -463,38 +467,65 @@ class LiveLatentEngine:
         learn_weights: bool = False,
     ) -> UtteranceRecord:
         """Synthesize latent belief knots via PCN + RAVE, play live, and self-hear."""
-        x_np = interpolate_knots(x_knots, duration_s, self.hz, self.hidden_dim)
+        target_dim = (
+            int(self.acoustic_cortex.x_dim)
+            if self.acoustic_cortex is not None
+            else self.hidden_dim
+        )
+        norm_knots: list[dict[str, Any]] = []
+        for k in x_knots:
+            vec_raw = k["v"] if "v" in k else k["x"]
+            vec = np.asarray(vec_raw, dtype=np.float32).reshape(-1)
+            if vec.size > target_dim:
+                vec = vec[:target_dim]
+            elif vec.size < target_dim:
+                vec = np.pad(vec, (0, target_dim - vec.size))
+            norm_knots.append({"t": k["t"], "x": vec.tolist()})
+        x_np = interpolate_knots(norm_knots, duration_s, self.hz, target_dim)
         x_t = torch.as_tensor(x_np, dtype=torch.float32)
         x_prior = x_t.clone()
         motor = torch.zeros(x_t.shape[0], self.latent_dim, dtype=torch.float32)
 
         with self._codec_lock:
-            for s in range(int(settle_steps)):
-                x_t, motor, _ = self.pcn.settle_step(
-                    step=s,
-                    x=x_t,
-                    x_prior=x_prior,
-                    motor_offset=motor,
-                    plant_fn=self.codec.plant,
-                    learn_weights=learn_weights,
+            if self.acoustic_cortex is not None:
+                ac_dim = int(self.acoustic_cortex.x_dim)
+                x_ac = x_np[:, :ac_dim] if x_np.shape[1] >= ac_dim else np.pad(
+                    x_np, ((0, 0), (0, ac_dim - x_np.shape[1]))
                 )
-            z_hat_t = self.pcn.predict(x_t)
-            z_out_t = torch.clamp(z_hat_t + motor, -3.5, 3.5)
-            z_out_np = z_out_t.detach().cpu().numpy().astype(np.float32)
-            z_hat_np = z_hat_t.detach().cpu().numpy().astype(np.float32)
+                z_hat_np = self.acoustic_cortex.predict_z(x_ac)
+                z_out_np = np.clip(z_hat_np, -3.5, 3.5).astype(np.float32)
+            else:
+                for s in range(int(settle_steps)):
+                    x_t, motor, _ = self.pcn.settle_step(
+                        step=s,
+                        x=x_t,
+                        x_prior=x_prior,
+                        motor_offset=motor,
+                        plant_fn=self.codec.plant,
+                        learn_weights=learn_weights,
+                    )
+                z_hat_t = self.pcn.predict(x_t)
+                z_out_t = torch.clamp(z_hat_t + motor, -3.5, 3.5)
+                z_out_np = z_out_t.detach().cpu().numpy().astype(np.float32)
+                z_hat_np = z_hat_t.detach().cpu().numpy().astype(np.float32)
 
             T_orig = len(z_out_np)
-            lag = int(getattr(self.codec, "roundtrip_lag", 0))
-            if lag > 0:
-                z_pad = np.concatenate(
-                    [z_out_np, np.repeat(z_out_np[-1:], lag, axis=0)], axis=0
-                )
+            if hasattr(self.codec, "decode_clean") and hasattr(self.codec, "encode_clean"):
+                wav = self.codec.decode_clean(z_out_np)
+                z_heard_full = self.codec.encode_clean(wav)
+                z_heard_np = np.asarray(z_heard_full[:T_orig], dtype=np.float32)
             else:
-                z_pad = z_out_np
-            wav_full = self.codec.decode(z_pad)
-            z_heard_full = self.codec.encode(wav_full)
-            z_heard_np = np.asarray(z_heard_full[lag : lag + T_orig], dtype=np.float32)
-            wav = wav_full[: T_orig * self.hop]
+                lag = int(getattr(self.codec, "roundtrip_lag", 0))
+                if lag > 0:
+                    z_pad = np.concatenate(
+                        [z_out_np, np.repeat(z_out_np[-1:], lag, axis=0)], axis=0
+                    )
+                else:
+                    z_pad = z_out_np
+                wav_full = self.codec.decode(z_pad)
+                z_heard_full = self.codec.encode(wav_full)
+                z_heard_np = np.asarray(z_heard_full[lag : lag + T_orig], dtype=np.float32)
+                wav = wav_full[: T_orig * self.hop]
 
         T = min(T_orig, len(z_heard_np))
         pred_mse = float(np.mean((z_heard_np[:T] - z_hat_np[:T]) ** 2))
@@ -631,6 +662,14 @@ class LiveLatentEngine:
             "codec": {
                 "latent_dim": self.latent_dim,
                 "roundtrip_lag": int(getattr(self.codec, "roundtrip_lag", 0)),
+            },
+            "acoustic_cortex": {
+                "loaded": self.acoustic_cortex is not None,
+                "x_dim": int(self.acoustic_cortex.x_dim) if self.acoustic_cortex is not None else None,
+                "words": list(getattr(self.acoustic_cortex, "calibrated_words", []))
+                if self.acoustic_cortex is not None
+                else [],
+                "path": self.acoustic_cortex_path,
             },
             "pcn": {
                 "hidden_dim": self.hidden_dim,

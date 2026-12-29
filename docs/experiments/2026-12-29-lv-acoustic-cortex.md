@@ -17,8 +17,8 @@ card:
     - {id: llm-prior-structure, name: "Measure frozen LLM intuitive x-prior (μ, σ) across 5 words", state: done, doer: plumb, rank: 1}
     - {id: stt-ringbuffer-fix, name: "Plot Twist #5: Whisper STT catches 14-frame RAVE ring-buffer bleed", state: done, doer: plumb, rank: 2}
     - {id: overfit-sanity, name: "Overfit sanity check: GlobalAcousticCortex hits 5/5 train Whisper STT", state: done, doer: plumb, rank: 3}
-    - {id: heldout-listening, name: "Held-out 6th-sample Whisper STT & listening check (3/5 unseen)", state: running, doer: plumb, rank: 4}
-    - {id: live-runtime-wire, name: "Wire GlobalAcousticCortex + Whisper ear into live daemon", state: planned, doer: plumb, rank: 5}
+    - {id: heldout-listening, name: "Held-out 6th-sample Whisper STT & listening check (3/5 unseen)", state: done, doer: plumb, rank: 4}
+    - {id: live-runtime-wire, name: "Wire GlobalAcousticCortex + RAVE ring-buffer flush into live daemon", state: done, doer: plumb, rank: 5}
 ---
 
 # Act VI: Warping the Acoustic Cortex to the LLM's Prior

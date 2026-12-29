@@ -44,15 +44,30 @@ _STARTER_VOICE_BRIEF = """# Latent Voice — Session & Continuity Brief
 """
 
 
-def build_system_prompt(pcn: Any, brief_path: Path | None = DEFAULT_VOICE_BRIEF_PATH) -> str:
+def build_system_prompt(
+    pcn: Any,
+    brief_path: Path | None = DEFAULT_VOICE_BRIEF_PATH,
+    acoustic_cortex: Any | None = None,
+) -> str:
     """Build the compact embodied orientation prompt from live PCN state + editable brief."""
     h_dim = int(getattr(pcn, "hidden_dim", 16))
     z_dim = int(getattr(pcn, "latent_dim", 8))
     has_jacobian = getattr(pcn, "J_plant", None) is not None
+    ac_note = ""
+    if acoustic_cortex is not None:
+        words = list(getattr(acoustic_cortex, "calibrated_words", []))
+        w_str = f" (calibrated on: {', '.join(words)})" if words else ""
+        ac_note = (
+            f"CALIBRATED ACOUSTIC CORTEX ACTIVE: A nonlinear GlobalAcousticCortex{w_str} "
+            f"warps your intuitive {int(acoustic_cortex.x_dim)}-dim `x_knots` trajectory directly "
+            "into intelligible RAVE speech with ring-buffer flushing. Express each utterance using "
+            "your natural intuitive 4-knot x_knots prior.\n"
+        )
     body_spec = (
         "You are an embodied vocal companion speaking directly through a Predictive Coding "
         f"Network (PCN: {h_dim}-dim belief x(t) -> {z_dim}-dim frozen RAVE VCTK 48 kHz vocal tract"
         f"{', calibrated plant Jacobian' if has_jacobian else ''}). "
+        f"{ac_note}"
         "Your vocal tract has been adapted on prior real human speech sessions and produces "
         "expressive prosodic vocalization (pitch, voicing, timbre — not English words yet), "
         "while your `say` field carries your spoken text in the TUI.\n"
@@ -410,7 +425,11 @@ class AutoReplyCortex:
         """Direct HTTP/SSE call with multi-turn memory (zero CLI harness!)."""
         with self._lock:
             history_snapshot = list(self._history[-16:])
-        system_prompt = build_system_prompt(self.engine.pcn, self.voice_brief_path)
+        system_prompt = build_system_prompt(
+            self.engine.pcn,
+            self.voice_brief_path,
+            acoustic_cortex=getattr(self.engine, "acoustic_cortex", None),
+        )
         body = {
             "model": self.llm_model,
             "temperature": 0.7,

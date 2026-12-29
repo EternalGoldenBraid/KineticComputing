@@ -302,6 +302,12 @@ def main(argv: list[str] | None = None) -> None:
         default=Path("packages/latent_voice/checkpoints/pcn_beat_m1.pt"),
         help="Path to SensorimotorPCN checkpoint",
     )
+    parser.add_argument(
+        "--acoustic-cortex",
+        type=Path,
+        default=None,
+        help="Path to calibrated GlobalAcousticCortex checkpoint (auto-loads ~/.config/latent-voice/acoustic_cortex.pt if present)",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--threads", type=int, default=4)
@@ -332,11 +338,16 @@ def main(argv: list[str] | None = None) -> None:
             print(f"[{d['index']:2d}] {d['name']} (in={d['in']}, out={d['out']}, sr={d['sr']:.0f})")
         return
 
+    from latent_voice.acoustic_cortex import DEFAULT_ACOUSTIC_CORTEX_PATH, GlobalAcousticCortex
     from latent_voice.codecs.rave import RaveCodec
     import uvicorn
 
     codec = RaveCodec(args.model, num_threads=args.threads)
     pcn = load_pcn_checkpoint(args.pcn)
+    ac_path = args.acoustic_cortex if args.acoustic_cortex is not None else DEFAULT_ACOUSTIC_CORTEX_PATH
+    acoustic_cortex = None
+    if ac_path and Path(ac_path).exists():
+        acoustic_cortex = GlobalAcousticCortex.load(ac_path)
     audio = DuplexAudioStream(
         AudioConfig(
             sr=codec.sr,
@@ -352,6 +363,8 @@ def main(argv: list[str] | None = None) -> None:
         audio=audio,
         vad_enabled=args.vad,
         vad_threshold_db=args.vad_db,
+        acoustic_cortex=acoustic_cortex,
+        acoustic_cortex_path=ac_path if acoustic_cortex is not None else None,
     )
     cortex = AutoReplyCortex(
         engine=engine,

@@ -302,6 +302,46 @@ def test_build_system_prompt_loads_editable_brief(tmp_path) -> None:
     assert "# comment" not in prompt
 
 
+def test_global_acoustic_cortex_save_load_and_engine_wiring(tmp_path) -> None:
+    """GlobalAcousticCortex round-trips on disk and wires cleanly into LiveLatentEngine."""
+    from latent_voice.acoustic_cortex import GlobalAcousticCortex
+    from latent_voice.live.audio import AudioConfig, DuplexAudioStream
+    from latent_voice.live.cortex import build_system_prompt
+    from latent_voice.live.runtime import LiveLatentEngine
+    from latent_voice.pcn import SensorimotorPCN
+
+    ac = GlobalAcousticCortex(x_dim=8, z_dim=8, hid=32)
+    ac.calibrated_words = ["hello", "yes"]
+    ckpt = tmp_path / "ac.pt"
+    ac.save(ckpt)
+    loaded = GlobalAcousticCortex.load(ckpt)
+    assert loaded.calibrated_words == ["hello", "yes"]
+
+    x = np.random.default_rng(0).standard_normal((24, 8)).astype(np.float32)
+    np.testing.assert_allclose(ac.predict_z(x), loaded.predict_z(x), atol=1e-5)
+
+    audio = DuplexAudioStream(AudioConfig(sr=48000, hop=2048, dummy=True))
+    engine = LiveLatentEngine(
+        codec=_StubCodec(),
+        pcn=SensorimotorPCN(latent_dim=8, hidden_dim=16),
+        audio=audio,
+        acoustic_cortex=loaded,
+        acoustic_cortex_path=ckpt,
+    )
+    state = engine.get_state()
+    assert state["acoustic_cortex"]["loaded"] is True
+    assert state["acoustic_cortex"]["words"] == ["hello", "yes"]
+
+    rec = engine.speak_knots(
+        [{"t": 0.0, "x": [0.1] * 8}, {"t": 0.5, "x": [0.8] * 8}, {"t": 1.0, "x": [0.1] * 8}],
+        duration_s=1.0,
+    )
+    assert rec.rms_db > -120.0
+    prompt = build_system_prompt(engine.pcn, brief_path=None, acoustic_cortex=loaded)
+    assert "CALIBRATED ACOUSTIC CORTEX ACTIVE" in prompt
+    assert "hello, yes" in prompt
+
+
 def test_tui_restores_saved_config_without_wipe(tmp_path) -> None:
     """Saved host/URLs persist cleanly and /login modal preserves them on mount."""
     import asyncio
