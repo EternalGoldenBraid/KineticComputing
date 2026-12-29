@@ -1,9 +1,8 @@
-"""Interactive Textual TUI (`latent-voice-tui`) for auth, model browsing, and live audio control.
+"""Interactive chat-first Textual TUI (`latent-voice-tui`) for `latent-voice-live`.
 
-Connects to a running `latent-voice-live` daemon (default `http://127.0.0.1:8765`),
-lets you authenticate via `gh auth login` (for GitHub.com or GHE), browse available
-models from GitHub Models / GHE / Ollama / any OpenAI-compatible `/models` endpoint,
-and switch Auto-Reply (`off` / `reflex` / `imitate` / `llm`) or VAD live.
+Designed like `copilot-cli`: full-screen conversation transcript, compact status bar,
+single prompt input at the bottom, and slash commands (`/models`, `/login`, `/mode`,
+`/vad`, `/imitate`, `/help`) with modal overlays only when you ask for them.
 """
 
 from __future__ import annotations
@@ -22,9 +21,10 @@ from typing import Any
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Input, Label, ListItem, ListView, RichLog, Select, Static
 
-from .cortex import _api_headers
+from .cortex import DEFAULT_VOICE_BRIEF_PATH, _api_headers
 from .mcp_server import DEFAULT_DAEMON_URL, DaemonClient
 
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
@@ -57,7 +57,6 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "token_cmd": "",
     },
 }
-
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "latent-voice" / "tui.json"
 
@@ -132,58 +131,237 @@ def fetch_models(models_url: str, token_cmd: str = "") -> list[str]:
             f"HTTP {status} ({ctype or 'unknown'}) returned non-JSON from {models_url}: {snippet!r}"
         ) from exc
 
-    # 1. Ollama `/api/tags`: {"models": [{"name": "qwen3.5:latest"}, ...]}
     if isinstance(data, dict) and "models" in data and isinstance(data["models"], list):
         return sorted({str(m.get("name") or m.get("id")) for m in data["models"] if m.get("name") or m.get("id")})
-    # 2. OpenAI / Copilot `/models`: {"data": [{"id": "..."}, ...]}
     if isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
         return sorted({str(m.get("id")) for m in data["data"] if m.get("id")})
-    # 3. Raw list: [{"id": "...", ...}, ...]
     if isinstance(data, list):
         return sorted({str(m.get("id") or m.get("name")) for m in data if isinstance(m, dict) and (m.get("id") or m.get("name"))})
     return []
 
 
+class ModelPickerModal(ModalScreen[str | None]):
+    """Centered `/models` modal with live search filter."""
+
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+
+    CSS = """
+    ModelPickerModal { align: center middle; background: rgba(0, 0, 0, 0.65); }
+    #modelDialog {
+        width: 66;
+        height: 22;
+        border: round #38bdf8;
+        background: #141923;
+        padding: 1 2;
+    }
+    #modelTitle { color: #93c5fd; text-style: bold; margin-bottom: 1; }
+    #modelStatus { color: #94a3b8; height: 1; margin-bottom: 1; }
+    #modalFilter { height: 1; border: none; background: #0a0d12; padding: 0 1; margin-bottom: 1; }
+    #modalModelList { height: 1fr; border: solid #232b3a; background: #0a0d12; }
+    """
+
+    def __init__(self, models_url: str, token_cmd: str, cached_models: list[str] | None = None) -> None:
+        super().__init__()
+        self.models_url = models_url
+        self.token_cmd = token_cmd
+        self._all_models: list[str] = list(cached_models or [])
+        self._shown_models: list[str] = list(self._all_models)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modelDialog"):
+            yield Label("Select Model  (Enter to pick · Esc to cancel)", id="modelTitle")
+            yield Static("Loading models…", id="modelStatus")
+            yield Input(placeholder="Filter models (e.g. gemini, claude, gpt)…", id="modalFilter")
+            yield ListView(id="modalModelList")
+
+    def on_mount(self) -> None:
+        self.query_one("#modalFilter", Input).focus()
+        if self._all_models:
+            self._render_list("")
+            self.query_one("#modelStatus", Static).update(f"{len(self._all_models)} models (refreshing…)")
+        threading.Thread(target=self._fetch_worker, daemon=True).start()
+
+    def _fetch_worker(self) -> None:
+        if not self.models_url or "<host>" in self.models_url:
+            self.app.call_from_thread(
+                self.query_one("#modelStatus", Static).update,
+                "[yellow]No models URL configured — run /login first.[/]",
+            )
+            return
+        try:
+            models = fetch_models(self.models_url, self.token_cmd)
+        except Exception as exc:
+            self.app.call_from_thread(
+                self.query_one("#modelStatus", Static).update,
+                f"[red]Fetch failed:[/] {exc}",
+            )
+            return
+        self.app.call_from_thread(self._apply_models, models)
+
+    def _apply_models(self, models: list[str]) -> None:
+        self._all_models = models
+        query = self.query_one("#modalFilter", Input).value.strip().lower()
+        self._render_list(query)
+        self.query_one("#modelStatus", Static).update(f"[green]{len(models)} models available[/]")
+
+    def _render_list(self, query: str) -> None:
+        self._shown_models = [m for m in self._all_models if query in m.lower()] if query else list(self._all_models)
+        lv = self.query_one("#modalModelList", ListView)
+        lv.clear()
+        for m in self._shown_models:
+            lv.append(ListItem(Label(m)))
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "modalFilter":
+            self._render_list(event.value.strip().lower())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "modalFilter" and self._shown_models:
+            self.dismiss(self._shown_models[0])
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        idx = event.list_view.index
+        if idx is not None and 0 <= idx < len(self._shown_models):
+            self.dismiss(self._shown_models[idx])
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class LoginModal(ModalScreen[dict[str, str] | None]):
+    """Centered `/login` modal for provider/host setup and `gh auth login`."""
+
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+
+    CSS = """
+    LoginModal { align: center middle; background: rgba(0, 0, 0, 0.65); }
+    #loginDialog {
+        width: 72;
+        height: 17;
+        border: round #38bdf8;
+        background: #141923;
+        padding: 1 2;
+    }
+    #loginTitle { color: #93c5fd; text-style: bold; margin-bottom: 1; }
+    .fieldRow { height: 1; margin-bottom: 1; align-vertical: middle; }
+    .fieldLabel { width: 11; color: #94a3b8; }
+    .compactInput { width: 1fr; height: 1; border: none; background: #0a0d12; padding: 0 1; }
+    .btnRow { height: 1; margin-top: 1; align-vertical: middle; }
+    Button { margin-right: 1; padding: 0 2; }
+    """
+
+    def __init__(self, cfg: dict[str, str]) -> None:
+        super().__init__()
+        self._cfg = dict(cfg)
+        self._ui_ready = False
+
+    def compose(self) -> ComposeResult:
+        prov = self._cfg.get("provider") if self._cfg.get("provider") in PROVIDER_PRESETS else "ghe"
+        with Vertical(id="loginDialog"):
+            yield Label("Provider & Auth  (Esc to cancel)", id="loginTitle")
+            yield Select([(v["label"], k) for k, v in PROVIDER_PRESETS.items()], value=prov, id="modalProv")
+            with Horizontal(classes="fieldRow"):
+                yield Label("Host", classes="fieldLabel")
+                yield Input(value=self._cfg.get("host", ""), placeholder="your-org.ghe.com", id="modalHost", classes="compactInput")
+            with Horizontal(classes="fieldRow"):
+                yield Label("Chat URL", classes="fieldLabel")
+                yield Input(value=self._cfg.get("chat_url", ""), id="modalChatUrl", classes="compactInput")
+            with Horizontal(classes="fieldRow"):
+                yield Label("Models URL", classes="fieldLabel")
+                yield Input(value=self._cfg.get("models_url", ""), id="modalModelsUrl", classes="compactInput")
+            with Horizontal(classes="fieldRow"):
+                yield Label("Token cmd", classes="fieldLabel")
+                yield Input(value=self._cfg.get("token_cmd", ""), id="modalTokenCmd", classes="compactInput")
+            with Horizontal(classes="btnRow"):
+                yield Button("Save & Apply", id="saveBtn", variant="success", compact=True)
+                yield Button("Browser gh Login", id="ghBtn", variant="primary", compact=True)
+                yield Button("Cancel", id="cancelBtn", compact=True)
+
+    def on_mount(self) -> None:
+        self.call_after_refresh(self._mark_ready)
+
+    def _mark_ready(self) -> None:
+        self._ui_ready = True
+        self.query_one("#modalHost", Input).focus()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if not self._ui_ready or event.select.id != "modalProv":
+            return
+        p = PROVIDER_PRESETS.get(str(event.value))
+        if p:
+            self.query_one("#modalHost", Input).value = p["host"]
+            self.query_one("#modalChatUrl", Input).value = p["chat_url"]
+            self.query_one("#modalModelsUrl", Input).value = p["models_url"]
+            self.query_one("#modalTokenCmd", Input).value = p["token_cmd"]
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if not self._ui_ready or event.input.id != "modalHost":
+            return
+        host = event.value.strip()
+        prov = str(self.query_one("#modalProv", Select).value)
+        if host and prov == "ghe":
+            self.query_one("#modalChatUrl", Input).value = f"https://copilot-api.{host}/chat/completions"
+            self.query_one("#modalModelsUrl", Input).value = f"https://copilot-api.{host}/models"
+            self.query_one("#modalTokenCmd", Input).value = f"gh auth token -h {host}"
+        elif host and prov == "github":
+            self.query_one("#modalTokenCmd", Input).value = f"gh auth token -h {host}"
+
+    def _collect(self, run_gh_login: bool = False) -> dict[str, str]:
+        return {
+            "provider": str(self.query_one("#modalProv", Select).value),
+            "host": self.query_one("#modalHost", Input).value.strip(),
+            "chat_url": self.query_one("#modalChatUrl", Input).value.strip(),
+            "models_url": self.query_one("#modalModelsUrl", Input).value.strip(),
+            "token_cmd": self.query_one("#modalTokenCmd", Input).value.strip(),
+            "run_gh_login": "1" if run_gh_login else "",
+        }
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "saveBtn":
+            self.dismiss(self._collect(run_gh_login=False))
+        elif event.button.id == "ghBtn":
+            self.dismiss(self._collect(run_gh_login=True))
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class LatentVoiceTUI(App[None]):
-    """Terminal UI for auth, model browsing, and live sensorimotor voice control."""
+    """Chat-first terminal UI for live voice & text interaction with `latent-voice-live`."""
 
     CSS = """
     Screen { background: #0c0f14; color: #e6ecf5; }
-    #topRow { height: 14; margin: 0 1; }
-    .panel {
-        border: round #2b364a;
+    #statusBar {
+        height: 2;
         background: #141923;
-        padding: 0 1;
-        margin: 0 1 0 0;
+        color: #38bdf8;
+        padding: 0 2;
+        border-bottom: solid #232b3a;
     }
-    .panelTitle { color: #93c5fd; text-style: bold; margin: 0; }
-    #authPanel { width: 1fr; }
-    #modelPanel { width: 1fr; margin-right: 0; }
-    #bottomPanel { height: 1fr; margin: 0 1 0 1; border: round #2b364a; background: #141923; padding: 0 1; }
-    .fieldRow { height: 1; margin-bottom: 0; align-vertical: middle; }
-    .fieldLabel { width: 11; color: #94a3b8; }
-    .compactInput { width: 1fr; height: 1; border: none; background: #0a0d12; padding: 0 1; }
-    .compactInput:focus { background: #1e293b; }
-    .btnRow { height: 1; margin-top: 1; align-vertical: middle; }
-    .modeRow { height: 3; margin-bottom: 0; align-vertical: middle; }
-    #providerSel { margin-bottom: 0; }
-    #modeSel { width: 1fr; margin-right: 1; }
-    Button { margin-right: 1; padding: 0 2; }
-    #statusBar { color: #38bdf8; margin: 0; }
-    #modelList { height: 1fr; border: solid #232b3a; background: #0a0d12; margin-top: 1; }
-    #turnLog { height: 1fr; border: solid #232b3a; background: #0a0d12; margin-top: 1; }
-    #chatRow { height: 1; margin-top: 1; align-vertical: middle; }
-    #chatInput { width: 1fr; height: 1; border: none; background: #0a0d12; padding: 0 1; margin-right: 1; }
-    #chatInput:focus { background: #1e293b; }
+    #turnLog {
+        height: 1fr;
+        background: #0c0f14;
+        padding: 1 2;
+    }
+    #promptRow {
+        height: 3;
+        background: #141923;
+        border-top: solid #2b364a;
+        padding: 0 1;
+        align-vertical: middle;
+    }
+    #promptPrefix { width: 3; color: #38bdf8; text-style: bold; }
+    #chatInput { width: 1fr; height: 1; border: none; background: #141923; padding: 0 1; }
+    #chatInput:focus { background: #1a2232; }
     """
 
     BINDINGS = [
-        Binding("r", "refresh_models", "Fetch Models"),
-        Binding("l", "gh_login", "gh Login"),
-        Binding("a", "apply_cortex", "Apply"),
-        Binding("v", "toggle_vad", "Toggle VAD"),
-        Binding("i", "imitate_last", "Imitate"),
-        Binding("q", "quit", "Quit"),
+        Binding("ctrl+m", "open_models", "Models (/models)"),
+        Binding("ctrl+l", "open_login", "Login (/login)"),
+        Binding("ctrl+v", "toggle_vad", "VAD (/vad)"),
+        Binding("ctrl+q", "quit", "Quit"),
     ]
 
     def __init__(
@@ -194,159 +372,88 @@ class LatentVoiceTUI(App[None]):
         super().__init__()
         self.daemon_url = daemon_url
         self.config_path = config_path
-        self._saved_cfg = load_tui_config(config_path)
-        if not self._saved_cfg.get("host") and config_path is not None:
+        self.cfg = self._init_config(config_path)
+        self.client = DaemonClient(base_url=daemon_url, timeout_s=5.0)
+        self._vad_enabled = False
+        self._last_utt_id = 0
+        self._last_chat_id = 0
+        self._cached_models: list[str] = []
+
+    @staticmethod
+    def _init_config(config_path: Path | None) -> dict[str, str]:
+        cfg = load_tui_config(config_path)
+        if not cfg.get("host") and config_path is not None:
             auto_host = detect_logged_in_ghe_host()
             if auto_host:
-                self._saved_cfg = {
+                cfg = {
                     "provider": "ghe",
                     "host": auto_host,
                     "chat_url": f"https://copilot-api.{auto_host}/chat/completions",
                     "models_url": f"https://copilot-api.{auto_host}/models",
                     "token_cmd": f"gh auth token -h {auto_host}",
-                    "mode": self._saved_cfg.get("mode") or "llm",
-                    "llm_model": self._saved_cfg.get("llm_model", ""),
+                    "mode": cfg.get("mode") or "llm",
+                    "llm_model": cfg.get("llm_model", ""),
                 }
-        self._initial_provider = (
-            self._saved_cfg.get("provider")
-            if self._saved_cfg.get("provider") in PROVIDER_PRESETS
-            else "ghe"
-        )
-        preset = PROVIDER_PRESETS[self._initial_provider]
-        self._initial_host = self._saved_cfg.get("host", preset["host"])
-        self._initial_chat_url = self._saved_cfg.get("chat_url", preset["chat_url"])
-        self._initial_models_url = self._saved_cfg.get("models_url", preset["models_url"])
-        self._initial_token_cmd = self._saved_cfg.get("token_cmd", preset["token_cmd"])
-        self._initial_mode = (
-            self._saved_cfg.get("mode")
-            if self._saved_cfg.get("mode") in ("off", "reflex", "imitate", "llm")
-            else "reflex"
-        )
-        self._ui_ready = False
-        self.client = DaemonClient(base_url=daemon_url, timeout_s=5.0)
-        self._vad_enabled = False
-        self._last_utt_id = 0
-        self._last_chat_id = 0
-        self._selected_model: str = self._saved_cfg.get("llm_model", "")
-        self._all_models: list[str] = []
-        self._shown_models: list[str] = []
+        prov = cfg.get("provider") if cfg.get("provider") in PROVIDER_PRESETS else "ghe"
+        preset = PROVIDER_PRESETS[prov]
+        return {
+            "provider": prov,
+            "host": cfg.get("host", preset["host"]),
+            "chat_url": cfg.get("chat_url", preset["chat_url"]),
+            "models_url": cfg.get("models_url", preset["models_url"]),
+            "token_cmd": cfg.get("token_cmd", preset["token_cmd"]),
+            "mode": cfg.get("mode") if cfg.get("mode") in ("off", "reflex", "imitate", "llm") else "llm",
+            "llm_model": cfg.get("llm_model", ""),
+        }
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with Horizontal(id="topRow"):
-            with Vertical(id="authPanel", classes="panel"):
-                yield Label("1. Provider & Auth (zero CLI harness)", classes="panelTitle")
-                yield Select(
-                    [(v["label"], k) for k, v in PROVIDER_PRESETS.items()],
-                    value=self._initial_provider,
-                    id="providerSel",
-                )
-                with Horizontal(classes="fieldRow"):
-                    yield Label("Host", classes="fieldLabel")
-                    yield Input(
-                        value=self._initial_host,
-                        placeholder="your-org.ghe.com",
-                        id="hostInput",
-                        classes="compactInput",
-                    )
-                with Horizontal(classes="fieldRow"):
-                    yield Label("Chat URL", classes="fieldLabel")
-                    yield Input(
-                        value=self._initial_chat_url,
-                        placeholder="https://.../chat/completions",
-                        id="chatUrlInput",
-                        classes="compactInput",
-                    )
-                with Horizontal(classes="fieldRow"):
-                    yield Label("Models URL", classes="fieldLabel")
-                    yield Input(
-                        value=self._initial_models_url,
-                        placeholder="https://.../models",
-                        id="modelsUrlInput",
-                        classes="compactInput",
-                    )
-                with Horizontal(classes="fieldRow"):
-                    yield Label("Token cmd", classes="fieldLabel")
-                    yield Input(
-                        value=self._initial_token_cmd,
-                        placeholder="gh auth token -h <host>",
-                        id="tokenCmdInput",
-                        classes="compactInput",
-                    )
-                with Horizontal(classes="btnRow"):
-                    yield Button("gh Login (L)", id="loginBtn", variant="primary", compact=True)
-                    yield Button("Fetch Models (R)", id="refreshBtn", variant="success", compact=True)
-
-            with Vertical(id="modelPanel", classes="panel"):
-                yield Label("2. Models & Auto-Reply Mode", classes="panelTitle")
-                with Horizontal(classes="modeRow"):
-                    yield Select(
-                        [
-                            ("OFF (manual)", "off"),
-                            ("Reflex PCN (<25ms)", "reflex"),
-                            ("Imitate Mirror", "imitate"),
-                            ("Direct LLM API", "llm"),
-                        ],
-                        value=self._initial_mode,
-                        id="modeSel",
-                    )
-                    yield Button("Apply (A)", id="applyBtn", variant="warning", compact=True)
-                with Horizontal(classes="fieldRow"):
-                    yield Label("Filter", classes="fieldLabel")
-                    yield Input(placeholder="type to filter models (e.g. claude, gpt, gemini)…", id="modelFilter", classes="compactInput")
-                yield ListView(id="modelList")
-
-        with Vertical(id="bottomPanel"):
-            yield Static("Connecting to latent-voice-live…", id="statusBar")
-            with Horizontal(classes="btnRow"):
-                yield Button("Toggle VAD (V)", id="vadBtn", compact=True)
-                yield Button("Imitate Last (I)", id="imitBtn", variant="primary", compact=True)
-            yield RichLog(id="turnLog", highlight=True, markup=True, wrap=True)
-            with Horizontal(id="chatRow"):
-                yield Input(
-                    placeholder="Type to chat (Enter to send) — or Toggle VAD to speak…",
-                    id="chatInput",
-                )
-                yield Button("Send", id="sendBtn", variant="primary", compact=True)
+        yield Static("Connecting to latent-voice-live…", id="statusBar")
+        yield RichLog(id="turnLog", highlight=True, markup=True, wrap=True)
+        with Horizontal(id="promptRow"):
+            yield Label("›", id="promptPrefix")
+            yield Input(
+                placeholder="Type a message, or /models, /login, /mode, /vad, /imitate, /help",
+                id="chatInput",
+            )
         yield Footer()
 
     def on_mount(self) -> None:
-        self.title = "Latent Voice TUI"
+        self.title = "Latent Voice"
         self.sub_title = self.daemon_url
+        self.query_one("#chatInput", Input).focus()
         self.set_interval(0.75, self._poll_daemon)
         self._poll_daemon()
-        self.call_after_refresh(self._finish_startup)
-
-    def _finish_startup(self) -> None:
-        self._ui_ready = True
-        if self._initial_chat_url and "<host>" not in self._initial_chat_url:
-            self._apply_cortex(
-                mode=self._initial_mode,
-                llm_model=self._selected_model or None,
-                save=False,
-            )
-            self.action_refresh_models()
-
-    def _persist_settings(self, *, mode: str | None = None, llm_model: str | None = None) -> None:
-        if not self._ui_ready or self.config_path is None:
-            return
-        if llm_model:
-            self._selected_model = llm_model
-        save_tui_config(
-            {
-                "provider": str(self.query_one("#providerSel", Select).value),
-                "host": self.query_one("#hostInput", Input).value.strip(),
-                "chat_url": self.query_one("#chatUrlInput", Input).value.strip(),
-                "models_url": self.query_one("#modelsUrlInput", Input).value.strip(),
-                "token_cmd": self.query_one("#tokenCmdInput", Input).value.strip(),
-                "mode": mode or str(self.query_one("#modeSel", Select).value),
-                "llm_model": self._selected_model,
-            },
-            self.config_path,
-        )
+        self._log("[bold cyan]Latent Voice[/] [dim]— direct zero-harness vocal companion[/]")
+        self._log("[dim]Commands: /models  /login  /mode [off|reflex|imitate|llm]  /vad  /imitate  /brief  /help[/]")
+        if self.cfg.get("chat_url") and "<host>" not in self.cfg["chat_url"]:
+            self._apply_cortex(save=False)
 
     def _log(self, msg: str) -> None:
         self.query_one("#turnLog", RichLog).write(msg)
+
+    def _save_cfg(self) -> None:
+        save_tui_config(self.cfg, self.config_path)
+
+    def _apply_cortex(self, *, save: bool = True) -> None:
+        payload: dict[str, Any] = {
+            "mode": self.cfg.get("mode") or "llm",
+            "llm_url": self.cfg.get("chat_url", ""),
+            "token_cmd": self.cfg.get("token_cmd", ""),
+        }
+        if self.cfg.get("llm_model"):
+            payload["llm_model"] = self.cfg["llm_model"]
+        if save:
+            self._save_cfg()
+        try:
+            res = self.client._request("POST", "/api/cortex", payload)
+            cx = res.get("cortex", {})
+            self._log(
+                f"[dim]Connected: mode={cx.get('mode')} · model={cx.get('llm_model')} · "
+                f"auth={'✓' if cx.get('auth_configured') else '✗'}[/]"
+            )
+        except Exception as exc:
+            self._log(f"[red]Daemon config error:[/] {exc}")
 
     def _poll_daemon(self) -> None:
         try:
@@ -359,12 +466,14 @@ class LatentVoiceTUI(App[None]):
         cx = st.get("cortex") or {}
         lat = cx.get("last_latency_ms")
         lat_s = f"{lat:.0f}ms" if lat is not None else "—"
-        err = f" | [red]{cx['last_error']}[/]" if cx.get("last_error") else ""
+        err = f" · [red]{cx['last_error']}[/]" if cx.get("last_error") else ""
+        host_tag = self.cfg.get("host") or "local"
         self.query_one("#statusBar", Static).update(
-            f"[bold cyan]{st.get('mode')}[/] · VAD={'ON' if self._vad_enabled else 'OFF'} · "
-            f"Cortex=[bold yellow]{cx.get('mode', '?')}[/] · Model=[green]{cx.get('llm_model', '—')}[/] · "
-            f"Auth={'✓' if cx.get('auth_configured') else '✗'} · Last={lat_s}{err}"
+            f"[bold cyan]{st.get('mode')}[/] · VAD={'[green]ON[/]' if self._vad_enabled else 'OFF'} · "
+            f"[bold yellow]{cx.get('mode', '?')}[/] · [green]{cx.get('llm_model', '—')}[/] · "
+            f"{host_tag} ({'✓' if cx.get('auth_configured') else '✗'}) · {lat_s}{err}"
         )
+
         last = st.get("last_utterance")
         if last and int(last.get("id", 0)) > self._last_utt_id:
             self._last_utt_id = int(last["id"])
@@ -396,127 +505,107 @@ class LatentVoiceTUI(App[None]):
                 meta_s = f" [dim]({' · '.join(meta)})[/]" if meta else ""
                 self._log(f"[bold magenta]Her[/]{meta_s}: {text}")
 
-    def on_select_changed(self, event: Select.Changed) -> None:
-        if not self._ui_ready:
-            return
-        if event.select.id == "providerSel" and event.value in PROVIDER_PRESETS:
-            p = PROVIDER_PRESETS[str(event.value)]
-            self.query_one("#hostInput", Input).value = p["host"]
-            self.query_one("#chatUrlInput", Input).value = p["chat_url"]
-            self.query_one("#modelsUrlInput", Input).value = p["models_url"]
-            self.query_one("#tokenCmdInput", Input).value = p["token_cmd"]
-        elif event.select.id == "modeSel" and isinstance(event.value, str):
-            self._apply_cortex(mode=event.value)
-
-    def on_input_changed(self, event: Input.Changed) -> None:
-        if not self._ui_ready:
-            return
-        if event.input.id == "hostInput":
-            host = event.value.strip()
-            provider = self.query_one("#providerSel", Select).value
-            if host and provider == "ghe":
-                self.query_one("#chatUrlInput", Input).value = f"https://copilot-api.{host}/chat/completions"
-                self.query_one("#modelsUrlInput", Input).value = f"https://copilot-api.{host}/models"
-                self.query_one("#tokenCmdInput", Input).value = f"gh auth token -h {host}"
-            elif host and provider == "github":
-                self.query_one("#tokenCmdInput", Input).value = f"gh auth token -h {host}"
-        elif event.input.id == "modelFilter":
-            self._render_model_list(event.value.strip().lower())
-
-    def _render_model_list(self, query: str = "") -> None:
-        self._shown_models = [m for m in self._all_models if query in m.lower()] if query else list(self._all_models)
-        lv = self.query_one("#modelList", ListView)
-        lv.clear()
-        for m in self._shown_models:
-            lv.append(ListItem(Label(m)))
-
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "chatInput":
-            self._send_chat()
+        if event.input.id != "chatInput":
+            return
+        raw = event.value.strip()
+        event.input.value = ""
+        if not raw:
+            return
+        if raw.startswith("/"):
+            self._handle_slash(raw)
+        else:
+            self._send_chat(raw)
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        bid = event.button.id
-        if bid == "loginBtn":
-            self.action_gh_login()
-        elif bid == "refreshBtn":
-            self.action_refresh_models()
-        elif bid == "applyBtn":
-            self.action_apply_cortex()
-        elif bid == "vadBtn":
+    def _handle_slash(self, raw: str) -> None:
+        parts = raw.split(maxsplit=1)
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd in ("/models", "/model"):
+            if arg:
+                self.cfg["llm_model"] = arg
+                self.cfg["mode"] = "llm"
+                self._apply_cortex(save=True)
+            else:
+                self.action_open_models()
+        elif cmd == "/login":
+            if arg:
+                self._run_gh_login(arg)
+            else:
+                self.action_open_login()
+        elif cmd == "/mode":
+            if arg in ("off", "reflex", "imitate", "llm"):
+                self.cfg["mode"] = arg
+                self._apply_cortex(save=True)
+            else:
+                self._log("[yellow]Usage:[/] /mode [off|reflex|imitate|llm]")
+        elif cmd == "/vad":
             self.action_toggle_vad()
-        elif bid == "imitBtn":
+        elif cmd == "/imitate":
             self.action_imitate_last()
-        elif bid == "sendBtn":
-            self._send_chat()
+        elif cmd == "/brief":
+            self._log(f"[cyan]Voice brief:[/] {DEFAULT_VOICE_BRIEF_PATH} [dim](reloaded live on every turn)[/]")
+        elif cmd in ("/quit", "/exit"):
+            self.exit()
+        elif cmd == "/help":
+            self._log(
+                "[bold]Slash commands:[/]\n"
+                "  /models [id]      Open model picker (or set model directly)\n"
+                "  /login [host]     Configure provider/host or run gh browser login\n"
+                "  /mode <mode>      Switch cortex: off | reflex | imitate | llm\n"
+                "  /vad              Toggle microphone voice-activity detection\n"
+                "  /imitate          Active-inference imitation of your last utterance\n"
+                "  /brief            Show path to live-reloaded voice_brief.md\n"
+                "  /quit             Exit TUI"
+            )
+        else:
+            self._log(f"[yellow]Unknown command {cmd!r}.[/] Try /help")
 
-    def _send_chat(self) -> None:
-        inp = self.query_one("#chatInput", Input)
-        text = inp.value.strip()
-        if not text:
-            return
-        inp.value = ""
-        self._log("[dim]… thinking & vocalizing …[/]")
+    def action_open_models(self) -> None:
+        def _on_pick(model_id: str | None) -> None:
+            if model_id:
+                self.cfg["llm_model"] = model_id
+                self.cfg["mode"] = "llm"
+                self._apply_cortex(save=True)
+            self.query_one("#chatInput", Input).focus()
 
-        def _worker() -> None:
-            try:
-                client = DaemonClient(base_url=self.daemon_url, timeout_s=30.0)
-                client._request("POST", "/api/chat", {"text": text})
-                self.call_from_thread(self._poll_daemon)
-            except Exception as exc:
-                self.call_from_thread(self._log, f"[red]Chat error:[/] {exc}")
+        modal = ModelPickerModal(
+            models_url=self.cfg.get("models_url", ""),
+            token_cmd=self.cfg.get("token_cmd", ""),
+            cached_models=self._cached_models,
+        )
+        self.push_screen(modal, _on_pick)
 
-        threading.Thread(target=_worker, name="lv-tui-chat", daemon=True).start()
+    def action_open_login(self) -> None:
+        def _on_done(result: dict[str, str] | None) -> None:
+            if result:
+                run_gh = bool(result.pop("run_gh_login", ""))
+                self.cfg.update(result)
+                self._save_cfg()
+                if run_gh:
+                    self._run_gh_login(self.cfg.get("host") or "github.com")
+                else:
+                    self._apply_cortex(save=True)
+            self.query_one("#chatInput", Input).focus()
 
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        idx = event.list_view.index
-        if idx is not None and 0 <= idx < len(self._shown_models):
-            model_id = self._shown_models[idx]
-            self._apply_cortex(mode="llm", llm_model=model_id)
-            self.query_one("#modeSel", Select).value = "llm"
+        self.push_screen(LoginModal(self.cfg), _on_done)
 
-    def action_apply_cortex(self) -> None:
-        self._apply_cortex()
-
-    def _apply_cortex(self, mode: str | None = None, llm_model: str | None = None, *, save: bool = True) -> None:
-        eff_mode = mode or str(self.query_one("#modeSel", Select).value)
-        eff_model = llm_model or self._selected_model or None
-        payload: dict[str, Any] = {
-            "mode": eff_mode,
-            "llm_url": self.query_one("#chatUrlInput", Input).value.strip(),
-            "token_cmd": self.query_one("#tokenCmdInput", Input).value.strip(),
-        }
-        if eff_model:
-            payload["llm_model"] = eff_model
-        if save:
-            self._persist_settings(mode=eff_mode, llm_model=eff_model)
-        try:
-            res = self.client._request("POST", "/api/cortex", payload)
-            cx = res.get("cortex", {})
-            self._log(f"[green]Cortex updated:[/] mode={cx.get('mode')} model={cx.get('llm_model')} auth={'✓' if cx.get('auth_configured') else '✗'}")
-        except Exception as exc:
-            self._log(f"[red]Cortex error:[/] {exc}")
-
-    def action_refresh_models(self) -> None:
-        models_url = self.query_one("#modelsUrlInput", Input).value.strip()
-        token_cmd = self.query_one("#tokenCmdInput", Input).value.strip()
-        if "<host>" in models_url:
-            self._log("[yellow]Enter your GHE host in the Host field first (e.g. your-org.ghe.com).[/]")
-            return
-        self._log(f"[cyan]Fetching models from[/] {models_url} …")
-        try:
-            models = fetch_models(models_url, token_cmd)
-        except Exception as exc:
-            self._log(f"[red]Model fetch failed:[/] {exc}")
-            return
-        self._all_models = models
-        self._render_model_list(self.query_one("#modelFilter", Input).value.strip().lower())
-        self._log(f"[green]Loaded {len(models)} models.[/] Click or press Enter on any model to activate Direct LLM mode.")
-
-    def action_gh_login(self) -> None:
-        host = self.query_one("#hostInput", Input).value.strip() or "github.com"
+    def _run_gh_login(self, host: str) -> None:
         with self.suspend():
             subprocess.run(["gh", "auth", "login", "-h", host, "-w"], check=False)
-        self._log(f"[green]Returned from gh auth login ({host}).[/] Press R to fetch models.")
+        if host != "github.com":
+            self.cfg.update(
+                {
+                    "provider": "ghe",
+                    "host": host,
+                    "chat_url": f"https://copilot-api.{host}/chat/completions",
+                    "models_url": f"https://copilot-api.{host}/models",
+                    "token_cmd": f"gh auth token -h {host}",
+                }
+            )
+        self._apply_cortex(save=True)
+        self._log(f"[green]Logged in ({host}).[/] Run /models to choose a model.")
 
     def action_toggle_vad(self) -> None:
         try:
@@ -533,9 +622,22 @@ class LatentVoiceTUI(App[None]):
         except Exception as exc:
             self._log(f"[red]Imitate error:[/] {exc}")
 
+    def _send_chat(self, text: str) -> None:
+        self._log("[dim]… thinking & vocalizing …[/]")
+
+        def _worker() -> None:
+            try:
+                client = DaemonClient(base_url=self.daemon_url, timeout_s=30.0)
+                client._request("POST", "/api/chat", {"text": text})
+                self.call_from_thread(self._poll_daemon)
+            except Exception as exc:
+                self.call_from_thread(self._log, f"[red]Chat error:[/] {exc}")
+
+        threading.Thread(target=_worker, name="lv-tui-chat", daemon=True).start()
+
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Interactive TUI for latent-voice-live")
+    parser = argparse.ArgumentParser(description="Interactive chat-first TUI for latent-voice-live")
     parser.add_argument(
         "--url",
         default=os.environ.get("LATENT_VOICE_URL", DEFAULT_DAEMON_URL),

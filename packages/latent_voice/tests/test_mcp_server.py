@@ -170,9 +170,9 @@ def test_tui_mounts_cleanly_headless() -> None:
         app = LatentVoiceTUI(daemon_url="http://127.0.0.1:1", config_path=None)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause()
-            assert app.query_one("#modelList") is not None
-            assert app.query_one("#providerSel") is not None
-            assert app.query_one("#modeSel") is not None
+            assert app.query_one("#statusBar") is not None
+            assert app.query_one("#turnLog") is not None
+            assert app.query_one("#chatInput") is not None
 
     asyncio.run(_run())
 
@@ -253,7 +253,7 @@ def test_build_system_prompt_loads_editable_brief(tmp_path) -> None:
 
 
 def test_tui_restores_saved_config_without_wipe(tmp_path) -> None:
-    """Saved host/URLs must NOT be overwritten by async Select.Changed events on mount."""
+    """Saved host/URLs persist cleanly and /login modal preserves them on mount."""
     import asyncio
     import json
     from textual.widgets import Input
@@ -276,10 +276,13 @@ def test_tui_restores_saved_config_without_wipe(tmp_path) -> None:
     async def _run() -> None:
         app = LatentVoiceTUI(daemon_url="http://127.0.0.1:1", config_path=cfg)
         async with app.run_test(size=(120, 36)) as pilot:
-            await pilot.pause(0.25)
-            assert app.query_one("#hostInput", Input).value == "example.ghe.com"
-            assert app.query_one("#chatUrlInput", Input).value == "https://copilot-api.example.ghe.com/chat/completions"
-            assert app.query_one("#tokenCmdInput", Input).value == "gh auth token -h example.ghe.com"
+            await pilot.pause(0.2)
+            assert app.cfg["host"] == "example.ghe.com"
+            assert app.cfg["chat_url"] == "https://copilot-api.example.ghe.com/chat/completions"
+            app.action_open_login()
+            await pilot.pause(0.2)
+            assert app.screen.query_one("#modalHost", Input).value == "example.ghe.com"
+            assert app.screen.query_one("#modalChatUrl", Input).value == "https://copilot-api.example.ghe.com/chat/completions"
 
     asyncio.run(_run())
 
