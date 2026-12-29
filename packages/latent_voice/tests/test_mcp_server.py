@@ -224,6 +224,7 @@ def test_cortex_chat_endpoint_speaks_and_records_history() -> None:
             llm_url=f"http://127.0.0.1:{port}/chat/completions",
             llm_model="mock-model",
             stream=False,
+            voice_brief_path=None,
         )
         app = create_app(engine, cortex=cortex, manage_lifecycle=False)
         with TestClient(app) as client:
@@ -235,6 +236,21 @@ def test_cortex_chat_endpoint_speaks_and_records_history() -> None:
             assert len(engine.recent_utterances(limit=5)) == 1
     finally:
         srv.shutdown()
+
+
+def test_build_system_prompt_loads_editable_brief(tmp_path) -> None:
+    """build_system_prompt injects live PCN spec + strips comment lines from brief file."""
+    from latent_voice.live.cortex import build_system_prompt
+    from latent_voice.pcn import SensorimotorPCN
+
+    brief = tmp_path / "voice_brief.md"
+    brief.write_text("# comment\n- Remember Nicklas prefers gentle rising pitch.\n", encoding="utf-8")
+    prompt = build_system_prompt(SensorimotorPCN(latent_dim=8, hidden_dim=16), brief_path=brief)
+    assert "16-dim belief x(t)" in prompt
+    assert "8-dim frozen RAVE" in prompt
+    assert "gentle rising pitch" in prompt
+    assert "# comment" not in prompt
+
 
 
 

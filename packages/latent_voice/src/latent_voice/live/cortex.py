@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import subprocess
@@ -31,14 +32,52 @@ from .runtime import LiveLatentEngine
 
 VALID_MODES = ("off", "reflex", "imitate", "llm")
 
-_LLM_SYSTEM_PROMPT = (
-    "You are an embodied vocal companion with a Predictive Coding Network (PCN) vocal tract "
-    "over a frozen RAVE neural speech codec. The user may type text or speak (heard belief knots). "
-    "Reply with ONLY a compact JSON object (no markdown fences):\n"
-    '{"say": "<brief warm 1-2 sentence reply>", "duration_s": 1.5, '
-    '"x_knots": [{"t": 0.0, "x": [8 floats in -1.5..1.5]}, ...]}\n'
-    "Use 4 expressive x_knots keyframes matching the prosody of your reply."
-)
+DEFAULT_VOICE_BRIEF_PATH = Path.home() / ".config" / "latent-voice" / "voice_brief.md"
+
+_STARTER_VOICE_BRIEF = """# Latent Voice — Session & Continuity Brief
+# Edited live: changes apply on the very next turn (no restart needed).
+# Add notes here so any newly selected model knows your shared context,
+# voice style preferences, or takeaways from previous sessions.
+
+- Prior sessions: Vocal tract PCN consolidated on real human speech (BEAT);
+  aim for warm, expressive prosodic arcs rather than flat monotone vectors.
+"""
+
+
+def build_system_prompt(pcn: Any, brief_path: Path | None = DEFAULT_VOICE_BRIEF_PATH) -> str:
+    """Build the compact embodied orientation prompt from live PCN state + editable brief."""
+    h_dim = int(getattr(pcn, "hidden_dim", 16))
+    z_dim = int(getattr(pcn, "latent_dim", 8))
+    has_jacobian = getattr(pcn, "J_plant", None) is not None
+    body_spec = (
+        "You are an embodied vocal companion speaking directly through a Predictive Coding "
+        f"Network (PCN: {h_dim}-dim belief x(t) -> {z_dim}-dim frozen RAVE VCTK 48 kHz vocal tract"
+        f"{', calibrated plant Jacobian' if has_jacobian else ''}). "
+        "Your vocal tract has been adapted on prior real human speech sessions and produces "
+        "expressive prosodic vocalization (pitch, voicing, timbre — not English words yet), "
+        "while your `say` field carries your spoken text in the TUI.\n"
+        "The user may type text or speak (in which case you receive their heard belief knots).\n"
+        "Reply with ONLY a compact JSON object (no markdown fences):\n"
+        '{"say": "<brief warm 1-2 sentence reply>", "duration_s": 1.5, '
+        '"x_knots": [{"t": 0.0, "x": [8 floats in -1.5..1.5]}, ...]}\n'
+        "Vocal gesture guide: use 4 smooth x_knots keyframes over 0..duration_s; keep onset/release "
+        "softer (|x|~0.2) and middle knots stronger (|x|~0.7..1.3) for clear voiced prosody."
+    )
+    if brief_path is None:
+        return body_spec
+    try:
+        if not brief_path.exists():
+            brief_path.parent.mkdir(parents=True, exist_ok=True)
+            brief_path.write_text(_STARTER_VOICE_BRIEF, encoding="utf-8")
+        extra = "\n".join(
+            line for line in brief_path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        ).strip()
+        if extra:
+            return f"{body_spec}\n\n--- Notes from previous sessions ---\n{extra}"
+    except Exception:
+        pass
+    return body_spec
 
 
 def _prosody_knots_from_text(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[str, Any]]]:
@@ -171,8 +210,10 @@ class AutoReplyCortex:
         llm_api_key: str | None = None,
         token_cmd: str | None = None,
         stream: bool = True,
+        voice_brief_path: Path | None = DEFAULT_VOICE_BRIEF_PATH,
     ) -> None:
         self.engine = engine
+        self.voice_brief_path = voice_brief_path
         self._lock = threading.Lock()
         self._mode = mode if mode in VALID_MODES else "off"
         self.llm_url = (
@@ -326,13 +367,14 @@ class AutoReplyCortex:
         """Direct HTTP/SSE call with multi-turn memory (zero CLI harness!)."""
         with self._lock:
             history_snapshot = list(self._history[-16:])
+        system_prompt = build_system_prompt(self.engine.pcn, self.voice_brief_path)
         body = {
             "model": self.llm_model,
             "temperature": 0.7,
             "max_tokens": 1024,
             "stream": self.stream,
             "messages": [
-                {"role": "system", "content": _LLM_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 *history_snapshot,
                 {"role": "user", "content": user_msg},
             ],
