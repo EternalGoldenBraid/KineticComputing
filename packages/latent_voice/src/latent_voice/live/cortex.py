@@ -56,6 +56,13 @@ def build_system_prompt(pcn: Any, brief_path: Path | None = DEFAULT_VOICE_BRIEF_
         "Your vocal tract has been adapted on prior real human speech sessions and produces "
         "expressive prosodic vocalization (pitch, voicing, timbre — not English words yet), "
         "while your `say` field carries your spoken text in the TUI.\n"
+        "CLOSED-LOOP SELF-HEARING: You DO hear your own voice! After every utterance you speak, "
+        "your decoded audio is re-encoded through RAVE's ear and fed back to you as a "
+        "`[self_heard]` message containing `rms_db`, `audibility` (silent/quiet/clear), "
+        "`surprise_mse` (prediction error between what your PCN predicted and what RAVE heard), "
+        "and `z_heard_knots`. Use this auditory feedback: if `audibility` is silent/quiet, raise "
+        "middle `x_knots` amplitude (|x|~0.9..1.4); if `surprise_mse` is high (>0.6), adjust your "
+        "next `x_knots` smoothly to reduce surprise.\n"
         "The user may type text or speak (in which case you receive their heard belief knots).\n"
         "Reply with ONLY a compact JSON object (no markdown fences):\n"
         '{"say": "<brief warm 1-2 sentence reply>", "duration_s": 1.5, '
@@ -310,6 +317,7 @@ class AutoReplyCortex:
         text: str,
         duration_s: float | None = None,
         latency_ms: float | None = None,
+        self_heard: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             entry = {
@@ -319,12 +327,41 @@ class AutoReplyCortex:
                 "text": text,
                 "duration_s": duration_s,
                 "latency_ms": latency_ms,
+                "self_heard": self_heard,
             }
             self._next_chat_id += 1
             self._chat_log.append(entry)
             if len(self._chat_log) > 60:
                 self._chat_log = self._chat_log[-60:]
             return entry
+
+    def _record_self_heard(self, rec: Any, entry: dict[str, Any]) -> dict[str, Any]:
+        """Convert self-heard UtteranceRecord into auditory reafference & feed back to LLM history."""
+        rms_db = round(float(rec.rms_db), 1)
+        surprise = round(float(rec.pred_error_mse), 3)
+        audibility = "silent" if rms_db < -45.0 else ("quiet" if rms_db < -30.0 else "clear")
+        z_heard = [
+            {"t": round(float(k["t"]), 2), "z": [round(float(v), 2) for v in (k.get("v") or [])[:4]]}
+            for k in (rec.z_heard_knots or [])[:4]
+        ]
+        feedback = {
+            "rms_db": rms_db,
+            "audibility": audibility,
+            "surprise_mse": surprise,
+            "surprised": surprise > 0.6,
+            "z_heard_knots": z_heard,
+        }
+        with self._lock:
+            entry["self_heard"] = feedback
+            self._history.append(
+                {
+                    "role": "user",
+                    "content": f"[self_heard] {json.dumps(feedback)}",
+                }
+            )
+            if len(self._history) > 30:
+                self._history = self._history[-30:]
+        return feedback
 
     def on_event(self, payload: dict[str, Any]) -> None:
         """Engine subscriber callback: fires immediately on completed human utterances."""
@@ -464,7 +501,8 @@ class AutoReplyCortex:
                 duration_s=dur_s,
                 latency_ms=latency_ms,
             )
-            self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
+            rec = self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=2, learn_weights=False)
+            self._record_self_heard(rec, entry)
             return entry
         except Exception as exc:
             with self._lock:
@@ -491,14 +529,15 @@ class AutoReplyCortex:
                 )
                 say, dur_s, knots = self._call_llm_reply(self._voice_user_msg(utt))
                 latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                self._append_chat(
+                entry = self._append_chat(
                     role="assistant",
                     kind="latent_plus_text",
                     text=say or "(vocalized)",
                     duration_s=dur_s,
                     latency_ms=latency_ms,
                 )
-                self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
+                rec = self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=2, learn_weights=False)
+                self._record_self_heard(rec, entry)
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             with self._lock:
                 self._last_latency_ms = latency_ms

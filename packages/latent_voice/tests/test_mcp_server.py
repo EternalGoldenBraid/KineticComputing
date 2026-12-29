@@ -232,10 +232,60 @@ def test_cortex_chat_endpoint_speaks_and_records_history() -> None:
             assert r.status_code == 200
             data = r.json()
             assert data["reply"]["text"] == "Hey there, I can hear you."
+            assert "self_heard" in data["reply"] and "surprise_mse" in data["reply"]["self_heard"]
+            assert any("[self_heard]" in m["content"] for m in cortex._history)
             assert len(data["cortex"]["chat_log"]) == 2
             assert len(engine.recent_utterances(limit=5)) == 1
     finally:
         srv.shutdown()
+
+
+def test_mesh_bridge_register_send_and_poll(tmp_path) -> None:
+    """MeshBridge registers in SQLite, lists peers, sends messages, and polls inbox."""
+    import sqlite3
+    from latent_voice.live.mesh import MeshBridge
+
+    db = tmp_path / "agent-mesh.db"
+    with sqlite3.connect(str(db)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE agent_sessions (
+                session_id TEXT PRIMARY KEY,
+                cwd TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                last_heartbeat TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'agent'
+            );
+            CREATE TABLE agent_messages (
+                message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sender_session_id TEXT NOT NULL,
+                recipient_session_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                original_message_id INTEGER,
+                priority TEXT NOT NULL DEFAULT 'normal',
+                created_at TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                read_at TEXT
+            );
+            """
+        )
+
+    received: list[dict] = []
+    a = MeshBridge(name="latent-voice", db_path=db, poll_interval_s=60.0)
+    b = MeshBridge(name="peer-agent", db_path=db, poll_interval_s=60.0, on_message=received.append)
+    assert a.start() and b.start()
+    try:
+        peers = a.list_agents("active")
+        assert len(peers) == 2
+        res = a.send(to="peer-agent", content="ping from voice")
+        assert "message_id" in res and res["recipient_repo"] == "peer-agent"
+        got = b.poll_inbox()
+        assert len(got) == 1 and got[0]["content"] == "ping from voice"
+        assert len(received) == 1
+    finally:
+        a.stop()
+        b.stop()
 
 
 def test_build_system_prompt_loads_editable_brief(tmp_path) -> None:

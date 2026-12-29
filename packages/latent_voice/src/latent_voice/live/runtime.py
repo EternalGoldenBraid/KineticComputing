@@ -212,6 +212,7 @@ class LiveLatentEngine:
 
         self._running = False
         self._worker: threading.Thread | None = None
+        self._last_frame: dict[str, Any] | None = None
         self.audio.set_out_observer(self._on_out_block)
 
     def _on_out_block(self, blk: np.ndarray, playing: bool) -> None:
@@ -376,6 +377,7 @@ class LiveLatentEngine:
                 "free_energy": round(fe, 4),
             }
 
+        self._last_frame = frame
         self._emit(frame)
         if finalize_vad:
             self._finalize_human_utterance()
@@ -625,6 +627,7 @@ class LiveLatentEngine:
                 "playing": self.audio.is_playing,
                 "dummy": self.audio.cfg.dummy,
             },
+            "live_frame": self._last_frame,
             "codec": {
                 "latent_dim": self.latent_dim,
                 "roundtrip_lag": int(getattr(self.codec, "roundtrip_lag", 0)),

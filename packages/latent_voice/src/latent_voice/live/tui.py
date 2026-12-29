@@ -60,6 +60,34 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "latent-voice" / "tui.json"
 
+SLASH_COMMANDS: list[tuple[str, str]] = [
+    ("/models", "Open filterable model picker (or /models <id>)"),
+    ("/login", "Configure provider/host or run gh browser login"),
+    ("/mode", "Switch cortex mode: off | reflex | imitate | llm"),
+    ("/mesh", "List Agent Mesh peers or '/mesh send <peer> <msg>'"),
+    ("/vad", "Toggle microphone voice-activity detection"),
+    ("/imitate", "Active-inference imitation of your last utterance"),
+    ("/brief", "Show path to live-reloaded voice_brief.md"),
+    ("/help", "Show all slash commands"),
+    ("/quit", "Exit Latent Voice TUI"),
+]
+
+_SPARK = "▁▂▃▄▅▆▇█"
+
+
+def _render_sparkline(vals: list[float], *, signed: bool = False, width: int = 28) -> str:
+    """Render a compact Unicode sparkline from 0..1 (or -1..1 when signed=True)."""
+    if not vals:
+        return "▁" * width
+    step = max(1, len(vals) / width)
+    out: list[str] = []
+    for i in range(width):
+        v = float(vals[min(int(i * step), len(vals) - 1)])
+        norm = min(1.0, abs(v) * 2.2) if signed else max(0.0, min(1.0, v))
+        idx = min(len(_SPARK) - 1, max(0, int(norm * (len(_SPARK) - 1))))
+        out.append(_SPARK[idx])
+    return "".join(out)
+
 
 def detect_logged_in_ghe_host() -> str:
     """Return the first logged-in non-github.com host from `gh auth status`, if any."""
@@ -334,9 +362,15 @@ class LatentVoiceTUI(App[None]):
     CSS = """
     Screen { background: #0c0f14; color: #e6ecf5; }
     #statusBar {
-        height: 2;
+        height: 1;
         background: #141923;
         color: #38bdf8;
+        padding: 0 2;
+    }
+    #audioBar {
+        height: 2;
+        background: #101520;
+        color: #64748b;
         padding: 0 2;
         border-bottom: solid #232b3a;
     }
@@ -345,6 +379,16 @@ class LatentVoiceTUI(App[None]):
         background: #0c0f14;
         padding: 1 2;
     }
+    #slashHint {
+        height: auto;
+        max-height: 5;
+        background: #141923;
+        color: #93c5fd;
+        padding: 0 2;
+        border-top: solid #2b364a;
+        display: none;
+    }
+    #slashHint.visible { display: block; }
     #promptRow {
         height: 3;
         background: #141923;
@@ -361,6 +405,7 @@ class LatentVoiceTUI(App[None]):
         Binding("ctrl+m", "open_models", "Models (/models)"),
         Binding("ctrl+l", "open_login", "Login (/login)"),
         Binding("ctrl+v", "toggle_vad", "VAD (/vad)"),
+        Binding("tab", "complete_slash", "Complete", show=False),
         Binding("ctrl+q", "quit", "Quit"),
     ]
 
@@ -409,11 +454,13 @@ class LatentVoiceTUI(App[None]):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield Static("Connecting to latent-voice-live…", id="statusBar")
+        yield Static("WAVE " + "▁" * 24 + "   SPEC " + "▁" * 24 + "   -60.0dB  FE=0.00", id="audioBar")
         yield RichLog(id="turnLog", highlight=True, markup=True, wrap=True)
+        yield Static("", id="slashHint")
         with Horizontal(id="promptRow"):
             yield Label("›", id="promptPrefix")
             yield Input(
-                placeholder="Type a message, or /models, /login, /mode, /vad, /imitate, /help",
+                placeholder="Type a message, or /models, /login, /mode, /vad, /imitate, /help (Tab completes)",
                 id="chatInput",
             )
         yield Footer()
@@ -422,9 +469,9 @@ class LatentVoiceTUI(App[None]):
         self.title = "Latent Voice"
         self.sub_title = self.daemon_url
         self.query_one("#chatInput", Input).focus()
-        self.set_interval(0.75, self._poll_daemon)
+        self.set_interval(0.2, self._poll_daemon)
         self._poll_daemon()
-        self._log("[bold cyan]Latent Voice[/] [dim]— direct zero-harness vocal companion[/]")
+        self._log("[bold cyan]Latent Voice[/] [dim]— direct zero-harness vocal companion (closed-loop self-hearing)[/]")
         self._log("[dim]Commands: /models  /login  /mode [off|reflex|imitate|llm]  /vad  /imitate  /brief  /help[/]")
         if self.cfg.get("chat_url") and "<host>" not in self.cfg["chat_url"]:
             self._apply_cortex(save=False)
@@ -468,11 +515,26 @@ class LatentVoiceTUI(App[None]):
         lat_s = f"{lat:.0f}ms" if lat is not None else "—"
         err = f" · [red]{cx['last_error']}[/]" if cx.get("last_error") else ""
         host_tag = self.cfg.get("host") or "local"
+        mesh = st.get("mesh") or {}
+        mesh_tag = f" · mesh={mesh.get('peer_count', 0)}" if mesh.get("connected") else ""
         self.query_one("#statusBar", Static).update(
             f"[bold cyan]{st.get('mode')}[/] · VAD={'[green]ON[/]' if self._vad_enabled else 'OFF'} · "
             f"[bold yellow]{cx.get('mode', '?')}[/] · [green]{cx.get('llm_model', '—')}[/] · "
-            f"{host_tag} ({'✓' if cx.get('auth_configured') else '✗'}) · {lat_s}{err}"
+            f"{host_tag} ({'✓' if cx.get('auth_configured') else '✗'}){mesh_tag} · {lat_s}{err}"
         )
+
+        lf = st.get("live_frame") or {}
+        if lf:
+            wave_s = _render_sparkline(lf.get("wave") or [], signed=True, width=24)
+            spec_s = _render_sparkline(lf.get("spec") or [], signed=False, width=24)
+            db = float(lf.get("rms_db", -60.0))
+            fe = float(lf.get("free_energy", 0.0))
+            color = "magenta" if lf.get("mode") == "SPEAKING" else ("green" if db > -40.0 else "dim")
+            self.query_one("#audioBar", Static).update(
+                f"[bold {color}]WAVE[/] [{color}]{wave_s}[/]   "
+                f"[bold cyan]SPEC[/] [cyan]{spec_s}[/]   "
+                f"[dim]{db:5.1f}dB · FE={fe:.2f}[/]"
+            )
 
         last = st.get("last_utterance")
         if last and int(last.get("id", 0)) > self._last_utt_id:
@@ -497,17 +559,46 @@ class LatentVoiceTUI(App[None]):
             else:
                 dur = entry.get("duration_s")
                 lat_ms = entry.get("latency_ms")
+                sh = entry.get("self_heard") or {}
                 meta = []
                 if lat_ms is not None:
                     meta.append(f"{lat_ms:.0f}ms")
                 if dur is not None:
-                    meta.append(f"{dur:.1f}s voice")
+                    meta.append(f"{dur:.1f}s")
+                if sh:
+                    meta.append(f"{sh.get('rms_db', -60):.0f}dB")
+                    meta.append(f"surprise={sh.get('surprise_mse', 0):.2f}")
                 meta_s = f" [dim]({' · '.join(meta)})[/]" if meta else ""
                 self._log(f"[bold magenta]Her[/]{meta_s}: {text}")
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "chatInput":
+            return
+        hint = self.query_one("#slashHint", Static)
+        val = event.value
+        if val.startswith("/") and " " not in val:
+            matches = [(c, d) for c, d in SLASH_COMMANDS if c.startswith(val.lower())]
+            if matches:
+                lines = [f"[bold cyan]{c:<10}[/] [dim]{d}[/]" for c, d in matches[:5]]
+                hint.update("\n".join(lines))
+                hint.add_class("visible")
+                return
+        hint.remove_class("visible")
+
+    def action_complete_slash(self) -> None:
+        inp = self.query_one("#chatInput", Input)
+        val = inp.value
+        if val.startswith("/") and " " not in val:
+            matches = [c for c, _ in SLASH_COMMANDS if c.startswith(val.lower())]
+            if matches:
+                inp.value = matches[0] + (" " if matches[0] in ("/mode", "/login") else "")
+                inp.cursor_position = len(inp.value)
+                self.query_one("#slashHint", Static).remove_class("visible")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id != "chatInput":
             return
+        self.query_one("#slashHint", Static).remove_class("visible")
         raw = event.value.strip()
         event.input.value = ""
         if not raw:
@@ -540,6 +631,17 @@ class LatentVoiceTUI(App[None]):
                 self._apply_cortex(save=True)
             else:
                 self._log("[yellow]Usage:[/] /mode [off|reflex|imitate|llm]")
+        elif cmd == "/mesh":
+            if arg.lower().startswith("send "):
+                parts = arg[5:].strip().split(None, 1)
+                if len(parts) < 2:
+                    self._log("[yellow]Usage: /mesh send <peer_or_repo> <message>[/]")
+                    return
+                to, msg = parts
+                self._mesh_send(to, msg)
+            else:
+                self._mesh_list()
+            return
         elif cmd == "/vad":
             self.action_toggle_vad()
         elif cmd == "/imitate":
@@ -551,16 +653,48 @@ class LatentVoiceTUI(App[None]):
         elif cmd == "/help":
             self._log(
                 "[bold]Slash commands:[/]\n"
-                "  /models [id]      Open model picker (or set model directly)\n"
-                "  /login [host]     Configure provider/host or run gh browser login\n"
-                "  /mode <mode>      Switch cortex: off | reflex | imitate | llm\n"
-                "  /vad              Toggle microphone voice-activity detection\n"
-                "  /imitate          Active-inference imitation of your last utterance\n"
-                "  /brief            Show path to live-reloaded voice_brief.md\n"
-                "  /quit             Exit TUI"
+                "  /models [id]          Open model picker (or set model directly)\n"
+                "  /login [host]         Configure provider/host or run gh browser login\n"
+                "  /mode <mode>          Switch cortex: off | reflex | imitate | llm\n"
+                "  /mesh [send <to> ..]  List Agent Mesh peers or send a mesh message\n"
+                "  /vad                  Toggle microphone voice-activity detection\n"
+                "  /imitate              Active-inference imitation of your last utterance\n"
+                "  /brief                Show path to live-reloaded voice_brief.md\n"
+                "  /quit                 Exit TUI"
             )
         else:
             self._log(f"[yellow]Unknown command {cmd!r}.[/] Try /help")
+
+    def _mesh_list(self) -> None:
+        def _run() -> None:
+            try:
+                st = _http_json("GET", f"{self.daemon_url}/api/mesh", timeout=3.0)
+                if not st.get("connected"):
+                    self.call_from_thread(self._log, f"[yellow]Mesh not connected: {st.get('last_error')}[/]")
+                    return
+                peers = st.get("peers") or []
+                lines = [f"[bold cyan]Agent Mesh[/] (self: {st.get('name')} {st.get('session_id', '')[:8]})"]
+                for p in peers:
+                    tag = " [dim](self)[/]" if p.get("is_self") else ""
+                    lines.append(f"  • [bold]{p['repo']}[/] [{p.get('kind', 'agent')}] {p['session_id'][:8]}{tag}")
+                self.call_from_thread(self._log, "\n".join(lines))
+            except Exception as exc:
+                self.call_from_thread(self._log, f"[red]Mesh error: {exc}[/]")
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _mesh_send(self, to: str, content: str) -> None:
+        def _run() -> None:
+            try:
+                res = _http_json("POST", f"{self.daemon_url}/api/mesh", {"to": to, "content": content}, timeout=4.0)
+                self.call_from_thread(
+                    self._log,
+                    f"[green]Mesh sent #{res.get('message_id')} → {res.get('recipient_repo')} ({res.get('recipient_session_id', '')[:8]})[/]",
+                )
+            except Exception as exc:
+                self.call_from_thread(self._log, f"[red]Mesh send failed: {exc}[/]")
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def action_open_models(self) -> None:
         def _on_pick(model_id: str | None) -> None:

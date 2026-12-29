@@ -20,6 +20,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .audio import AudioConfig, DuplexAudioStream
 from .cortex import AutoReplyCortex
+from .mesh import MeshBridge
 from .runtime import LiveLatentEngine, load_pcn_checkpoint
 
 _UI_HTML_PATH = Path(__file__).with_name("ui.html")
@@ -29,11 +30,31 @@ def create_app(
     engine: LiveLatentEngine,
     manage_lifecycle: bool = True,
     cortex: AutoReplyCortex | None = None,
+    mesh: MeshBridge | None = None,
 ) -> Starlette:
-    """Create the Starlette ASGI app bound to `engine` and optional `AutoReplyCortex`."""
+    """Create the Starlette ASGI app bound to `engine`, `AutoReplyCortex`, and optional `MeshBridge`."""
     cortex = cortex or AutoReplyCortex(engine, mode="off")
     clients: set[asyncio.Queue[dict[str, Any]]] = set()
     loop_holder: dict[str, asyncio.AbstractEventLoop | None] = {"loop": None}
+
+    def _on_mesh_message(msg: dict[str, Any]) -> None:
+        sender = f"{msg['sender_repo']} ({msg['sender_session_id'][:8]})"
+        text = f"[mesh from {sender}] {msg['content']}"
+        if cortex.mode == "llm":
+            try:
+                reply = cortex.chat(text)
+                if mesh_bridge.connected and reply.get("text"):
+                    mesh_bridge.send(
+                        to=msg["sender_session_id"],
+                        content=reply["text"],
+                        original_message_id=msg["message_id"],
+                    )
+            except Exception:
+                cortex._append_chat(role="user", kind="mesh", text=text)
+        else:
+            cortex._append_chat(role="user", kind="mesh", text=text)
+
+    mesh_bridge = mesh if mesh is not None else MeshBridge(on_message=_on_mesh_message)
 
     def _on_event(payload: dict[str, Any]) -> None:
         loop = loop_holder["loop"]
@@ -61,12 +82,14 @@ def create_app(
         engine.subscribe(cortex.on_event)
         if manage_lifecycle:
             engine.start()
+            mesh_bridge.start()
         try:
             yield
         finally:
             engine.unsubscribe(cortex.on_event)
             engine.unsubscribe(_on_event)
             if manage_lifecycle:
+                mesh_bridge.stop()
                 engine.stop()
 
     async def index(_request: Request) -> HTMLResponse:
@@ -75,7 +98,22 @@ def create_app(
     async def api_state(_request: Request) -> JSONResponse:
         st = engine.get_state()
         st["cortex"] = cortex.get_status()
+        st["mesh"] = mesh_bridge.get_status()
         return JSONResponse(st)
+
+    async def api_mesh(request: Request) -> JSONResponse:
+        if request.method == "GET":
+            return JSONResponse(mesh_bridge.get_status())
+        body = await request.json() if await request.body() else {}
+        to = str(body.get("to") or "").strip()
+        content = str(body.get("content") or "").strip()
+        priority = str(body.get("priority") or "normal")
+        if not to or not content:
+            return JSONResponse({"error": "to and content are required"}, status_code=400)
+        res = await asyncio.to_thread(mesh_bridge.send, to=to, content=content, priority=priority)
+        if "error" in res:
+            return JSONResponse(res, status_code=400)
+        return JSONResponse(res)
 
     async def api_cortex(request: Request) -> JSONResponse:
         body = await request.json() if await request.body() else {}
@@ -235,6 +273,7 @@ def create_app(
             Route("/api/state", api_state, methods=["GET"]),
             Route("/api/cortex", api_cortex, methods=["POST"]),
             Route("/api/chat", api_chat, methods=["POST"]),
+            Route("/api/mesh", api_mesh, methods=["GET", "POST"]),
             Route("/api/utterances", api_utterances, methods=["GET"]),
             Route("/api/ptt", api_ptt, methods=["POST"]),
             Route("/api/vad", api_vad, methods=["POST"]),
