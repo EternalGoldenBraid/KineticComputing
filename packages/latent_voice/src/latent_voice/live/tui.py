@@ -422,6 +422,7 @@ class LatentVoiceTUI(App[None]):
         self._vad_enabled = False
         self._last_utt_id = 0
         self._last_chat_id = 0
+        self._logged_ear_ids: set[int] = set()
         self._cached_models: list[str] = []
 
     @staticmethod
@@ -548,28 +549,31 @@ class LatentVoiceTUI(App[None]):
 
         for entry in cx.get("chat_log") or []:
             cid = int(entry.get("id", 0))
-            if cid <= self._last_chat_id:
-                continue
-            self._last_chat_id = cid
-            role = entry.get("role")
-            text = str(entry.get("text") or "")
-            if role == "user":
-                tag = "You (voice)" if entry.get("kind") == "voice" else "You"
-                self._log(f"[bold cyan]{tag}:[/] {text}")
-            else:
-                dur = entry.get("duration_s")
-                lat_ms = entry.get("latency_ms")
-                sh = entry.get("self_heard") or {}
-                meta = []
-                if lat_ms is not None:
-                    meta.append(f"{lat_ms:.0f}ms")
-                if dur is not None:
-                    meta.append(f"{dur:.1f}s")
-                if sh:
-                    meta.append(f"{sh.get('rms_db', -60):.0f}dB")
-                    meta.append(f"surprise={sh.get('surprise_mse', 0):.2f}")
-                meta_s = f" [dim]({' · '.join(meta)})[/]" if meta else ""
-                self._log(f"[bold magenta]Her[/]{meta_s}: {text}")
+            sh = entry.get("self_heard") or {}
+            if cid > self._last_chat_id:
+                self._last_chat_id = cid
+                role = entry.get("role")
+                text = str(entry.get("text") or "")
+                if role == "user":
+                    tag = "You (voice)" if entry.get("kind") == "voice" else "You"
+                    self._log(f"[bold cyan]{tag}:[/] {text}")
+                else:
+                    dur = entry.get("duration_s")
+                    lat_ms = entry.get("latency_ms")
+                    meta = []
+                    if lat_ms is not None:
+                        meta.append(f"{lat_ms:.0f}ms")
+                    if dur is not None:
+                        meta.append(f"{dur:.1f}s")
+                    meta_s = f" [dim]({' · '.join(meta)})[/]" if meta else ""
+                    self._log(f"[bold magenta]Her[/]{meta_s}: {text}")
+            if sh and cid not in self._logged_ear_ids:
+                self._logged_ear_ids.add(cid)
+                aud = sh.get("audibility", "?")
+                surp = float(sh.get("surprise_mse", 0.0))
+                db = float(sh.get("rms_db", -60.0))
+                flag = " [yellow]surprised[/]" if sh.get("surprised") else ""
+                self._log(f"  [dim]↳ ear: {db:.1f}dB ({aud}) · surprise={surp:.3f}[/]{flag}")
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "chatInput":
