@@ -4,20 +4,20 @@ nav: "6. Acoustic Cortex Calibration"
 order: 6
 owner: plumb
 date: 2026-12-29
-status: active
+status: review
 topic: latent-voice
 question: "Can we keep the LLM frozen and warp a trainable Acoustic Cortex f_θ(x) → z to fit the LLM's own intuitive belief prior (μ, σ), turning ungrounded latent trajectories into intelligible RAVE speech?"
 verdict:
   result: supported
   claim: "5-word pilot with claude-haiku-5.5: Haiku's ungrounded intuitive x-prior is already separable across words (within-word σ=0.205, pairwise mean L2=1.089, SNR=1.88). Fitting a 3-layer temporal Conv1d Acoustic Cortex with precision-weighted sampling x ~ N(μ, σ²) cut held-out 6th-sample RAVE latent MSE by 76.3% (1.541 → 0.365; up to -91.3% on 'no')."
-  confidence: tentative
+  confidence: hypothesis
 card:
   gist: "Act VI: Bending a trainable Acoustic Cortex to fit a frozen LLM's intuitive prior (μ, σ) instead of forcing the LLM to guess arbitrary coordinates."
   tests:
     - {id: llm-prior-structure, name: "Measure frozen LLM intuitive x-prior (μ, σ) across 5 words", state: done, doer: plumb, rank: 1}
     - {id: acoustic-cortex-warp, name: "Fit nonlinear temporal Acoustic Cortex f_θ(x) → z on K=5 draws", state: done, doer: plumb, rank: 2}
-    - {id: heldout-listening, name: "Listen to held-out 6th-sample before vs after utterances", state: in-progress, doer: plumb, rank: 3}
-    - {id: live-runtime-wire, name: "Wire calibrated Acoustic Cortex into live daemon + online updates", state: todo, doer: plumb, rank: 4}
+    - {id: heldout-listening, name: "Listen to held-out 6th-sample before vs after utterances", state: running, doer: plumb, rank: 3}
+    - {id: live-runtime-wire, name: "Wire calibrated Acoustic Cortex into live daemon + online updates", state: planned, doer: plumb, rank: 4}
 ---
 
 # Act VI: Warping the Acoustic Cortex to the LLM's Prior
