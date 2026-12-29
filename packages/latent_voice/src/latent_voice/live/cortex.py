@@ -97,8 +97,9 @@ def build_system_prompt(
         "Reply with ONLY a compact JSON object (no markdown fences):\n"
         '{"say": "<brief warm 1-2 sentence reply>", "duration_s": 1.5, '
         '"x_knots": [{"t": 0.0, "x": [8 floats in -1.5..1.5]}, ...]}\n'
-        "Vocal gesture guide: use 4 smooth x_knots keyframes over 0..duration_s; keep onset/release "
-        "softer (|x|~0.2) and middle knots stronger (|x|~0.7..1.3) for clear voiced prosody."
+        "Vocal gesture guide: use ~5-6 smooth x_knots keyframes per second (e.g. 6-10 knots over "
+        "1.5s) with brief near-zero knots between phrases; keep onset/release softer (|x|~0.2) "
+        "and voiced syllables stronger (|x|~0.7..1.3) for clear prosody."
     )
     if brief_path is None:
         return body_spec

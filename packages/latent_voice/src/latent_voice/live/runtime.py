@@ -528,7 +528,12 @@ class LiveLatentEngine:
                 wav = wav_full[: T_orig * self.hop]
 
         T = min(T_orig, len(z_heard_np))
-        pred_mse = float(np.mean((z_heard_np[:T] - z_hat_np[:T]) ** 2))
+        if self.acoustic_cortex is not None and getattr(self.acoustic_cortex, "has_trained_ear", False):
+            x_heard_np = self.acoustic_cortex.predict_x(z_heard_np[:T])
+            x_ref = x_np[:T, : x_heard_np.shape[1]]
+            pred_mse = float(np.mean((x_heard_np[:T] - x_ref) ** 2))
+        else:
+            pred_mse = float(np.mean((z_heard_np[:T] - z_hat_np[:T]) ** 2))
         cyc_mse = float(np.mean((z_heard_np[:T] - z_out_np[:T]) ** 2))
         fe = float(0.5 * self.pcn.precision_sensory * pred_mse)
         rms = float(np.sqrt(np.mean(wav * wav))) if wav.size else 0.0
@@ -666,6 +671,12 @@ class LiveLatentEngine:
             "acoustic_cortex": {
                 "loaded": self.acoustic_cortex is not None,
                 "x_dim": int(self.acoustic_cortex.x_dim) if self.acoustic_cortex is not None else None,
+                "model_name": str(getattr(self.acoustic_cortex, "model_name", ""))
+                if self.acoustic_cortex is not None
+                else "",
+                "has_trained_ear": bool(getattr(self.acoustic_cortex, "has_trained_ear", False))
+                if self.acoustic_cortex is not None
+                else False,
                 "words": list(getattr(self.acoustic_cortex, "calibrated_words", []))
                 if self.acoustic_cortex is not None
                 else [],

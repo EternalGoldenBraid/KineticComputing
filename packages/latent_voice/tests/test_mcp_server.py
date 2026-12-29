@@ -356,16 +356,38 @@ def test_global_acoustic_cortex_save_load_and_engine_wiring(tmp_path) -> None:
     }
     assert parse_mesh_send('{"say":"hi"}') is None
 
-    from latent_voice.acoustic_cortex import PathletAcousticCortex, load_acoustic_cortex
+    from latent_voice.acoustic_cortex import PathletAcousticCortex, load_acoustic_cortex, model_checkpoint_path
+    from latent_voice.calibrate import load_corpus
 
     pac = PathletAcousticCortex(x_dim=8, z_dim=8, hid=32)
     pac.calibrated_words = ["hello", "wait"]
+    pac.model_name = "claude-haiku-5.5"
+    pac.has_trained_ear = True
     pckpt = tmp_path / "pac.pt"
     pac.save(pckpt)
     loaded_p = load_acoustic_cortex(pckpt)
     assert isinstance(loaded_p, PathletAcousticCortex)
     assert loaded_p.calibrated_words == ["hello", "wait"]
+    assert loaded_p.has_trained_ear is True
+    assert loaded_p.model_name == "claude-haiku-5.5"
     np.testing.assert_allclose(pac.predict_z(x), loaded_p.predict_z(x), atol=1e-5)
+    assert loaded_p.predict_x(pac.predict_z(x)).shape == x.shape
+    assert model_checkpoint_path("claude-haiku-5.5").name == "acoustic_cortex_claude-haiku-5.5.pt"
+    assert len(load_corpus(None)) >= 50
+
+    eng_ear = LiveLatentEngine(
+        codec=_StubCodec(),
+        pcn=SensorimotorPCN(latent_dim=8, hidden_dim=16),
+        audio=audio,
+        acoustic_cortex=loaded_p,
+        acoustic_cortex_path=pckpt,
+    )
+    assert eng_ear.get_state()["acoustic_cortex"]["has_trained_ear"] is True
+    rec_ear = eng_ear.speak_knots(
+        [{"t": 0.0, "x": [0.1] * 8}, {"t": 0.5, "x": [0.8] * 8}, {"t": 1.0, "x": [0.1] * 8}],
+        duration_s=1.0,
+    )
+    assert rec_ear.pred_error_mse >= 0.0
 
 
 def test_tui_restores_saved_config_without_wipe(tmp_path) -> None:

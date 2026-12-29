@@ -22,6 +22,14 @@ import torch.nn as nn
 DEFAULT_ACOUSTIC_CORTEX_PATH = Path.home() / ".config" / "latent-voice" / "acoustic_cortex.pt"
 
 
+def model_checkpoint_path(model_name: str) -> Path:
+    """Return per-model Acoustic Cortex checkpoint path (`acoustic_cortex_<slug>.pt`)."""
+    slug = "".join(c if c.isalnum() or c in "-_." else "_" for c in model_name.strip().lower()).strip("_")
+    if not slug:
+        return DEFAULT_ACOUSTIC_CORTEX_PATH
+    return DEFAULT_ACOUSTIC_CORTEX_PATH.parent / f"acoustic_cortex_{slug}.pt"
+
+
 class GlobalAcousticCortex(nn.Module):
     """Nonlinear temporal Acoustic Cortex f_theta: (B, T, x_dim) -> (B, T, z_dim)."""
 
@@ -137,12 +145,28 @@ class PathletAcousticCortex(nn.Module):
             _ResDilatedBlock(self.hid, 8),
         )
         self.out_proj = nn.Conv1d(self.hid, self.z_dim, kernel_size=1)
+        # Optional matched ear encoder g_phi: z(t) -> x(t) in the LLM's own manifold
+        self.ear_in = nn.Conv1d(self.z_dim, self.hid, kernel_size=3, padding=1)
+        self.ear_blocks = nn.Sequential(
+            _ResDilatedBlock(self.hid, 1),
+            _ResDilatedBlock(self.hid, 2),
+            _ResDilatedBlock(self.hid, 4),
+        )
+        self.ear_out = nn.Conv1d(self.hid, self.x_dim, kernel_size=1)
+        self.has_trained_ear: bool = False
+        self.model_name: str = ""
         self.calibrated_words: list[str] = []
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = torch.nn.functional.gelu(self.in_proj(x.transpose(1, 2)))
         h = self.blocks(h)
         return self.out_proj(h).transpose(1, 2)
+
+    def encode_ear(self, z: torch.Tensor) -> torch.Tensor:
+        """Inverse ear g_phi: (B, T, z_dim) -> (B, T, x_dim) in the LLM's belief manifold."""
+        h = torch.nn.functional.gelu(self.ear_in(z.transpose(1, 2)))
+        h = self.ear_blocks(h)
+        return self.ear_out(h).transpose(1, 2)
 
     @torch.no_grad()
     def predict_z(self, x_traj: np.ndarray | torch.Tensor) -> np.ndarray:
@@ -153,6 +177,16 @@ class PathletAcousticCortex(nn.Module):
         z = self.forward(xt)[0]
         return z.cpu().numpy().astype(np.float32)
 
+    @torch.no_grad()
+    def predict_x(self, z_traj: np.ndarray | torch.Tensor) -> np.ndarray:
+        """Map heard RAVE latents `(T, z_dim)` back into the LLM's own `(T, x_dim)` manifold."""
+        self.eval()
+        zt = torch.as_tensor(z_traj, dtype=torch.float32)
+        if zt.ndim == 2:
+            zt = zt.unsqueeze(0)
+        x = self.encode_ear(zt)[0]
+        return x.cpu().numpy().astype(np.float32)
+
     def save(self, path: str | Path, *, metadata: dict[str, Any] | None = None) -> Path:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -161,6 +195,8 @@ class PathletAcousticCortex(nn.Module):
             "x_dim": self.x_dim,
             "z_dim": self.z_dim,
             "hid": self.hid,
+            "model_name": self.model_name,
+            "has_trained_ear": bool(self.has_trained_ear),
             "calibrated_words": list(self.calibrated_words),
             "state_dict": self.state_dict(),
         }
@@ -177,8 +213,11 @@ class PathletAcousticCortex(nn.Module):
             z_dim=int(ckpt.get("z_dim", 8)),
             hid=int(ckpt.get("hid", 160)),
         )
-        model.load_state_dict(ckpt["state_dict"])
+        # strict=False keeps backward compatibility with ear-less v1 pathlet checkpoints
+        model.load_state_dict(ckpt["state_dict"], strict=False)
         model.calibrated_words = list(ckpt.get("calibrated_words") or [])
+        model.model_name = str(ckpt.get("model_name") or "")
+        model.has_trained_ear = bool(ckpt.get("has_trained_ear", False))
         model.eval()
         return model
 

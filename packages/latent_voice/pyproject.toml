@@ -26,6 +26,7 @@ live = [
 latent-voice-live = "latent_voice.live.server:main"
 latent-voice-mcp = "latent_voice.live.mcp_server:main"
 latent-voice-tui = "latent_voice.live.tui:main"
+latent-voice-calibrate = "latent_voice.calibrate:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/latent_voice"]
