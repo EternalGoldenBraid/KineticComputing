@@ -167,7 +167,7 @@ def test_tui_mounts_cleanly_headless() -> None:
     from latent_voice.live.tui import LatentVoiceTUI
 
     async def _run() -> None:
-        app = LatentVoiceTUI(daemon_url="http://127.0.0.1:1")
+        app = LatentVoiceTUI(daemon_url="http://127.0.0.1:1", config_path=None)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause()
             assert app.query_one("#modelList") is not None

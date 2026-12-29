@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import shlex
 import subprocess
 import threading
@@ -56,6 +57,31 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "token_cmd": "",
     },
 }
+
+
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "latent-voice" / "tui.json"
+
+
+def load_tui_config(path: Path | None = DEFAULT_CONFIG_PATH) -> dict[str, str]:
+    """Load non-secret TUI preferences (host, URLs, token_cmd, model, mode)."""
+    if path is None or not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {k: str(v) for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_tui_config(cfg: dict[str, str], path: Path | None = DEFAULT_CONFIG_PATH) -> None:
+    """Persist non-secret TUI preferences (never stores tokens or secrets)."""
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
 
 
 def resolve_token(token_cmd: str) -> str:
@@ -142,13 +168,21 @@ class LatentVoiceTUI(App[None]):
         Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, daemon_url: str = DEFAULT_DAEMON_URL) -> None:
+    def __init__(
+        self,
+        daemon_url: str = DEFAULT_DAEMON_URL,
+        config_path: Path | None = DEFAULT_CONFIG_PATH,
+    ) -> None:
         super().__init__()
         self.daemon_url = daemon_url
+        self.config_path = config_path
+        self._saved_cfg = load_tui_config(config_path)
+        self._restoring = True
         self.client = DaemonClient(base_url=daemon_url, timeout_s=5.0)
         self._vad_enabled = False
         self._last_utt_id = 0
         self._last_chat_id = 0
+        self._selected_model: str = self._saved_cfg.get("llm_model", "")
         self._all_models: list[str] = []
         self._shown_models: list[str] = []
 
@@ -229,8 +263,49 @@ class LatentVoiceTUI(App[None]):
     def on_mount(self) -> None:
         self.title = "Latent Voice TUI"
         self.sub_title = self.daemon_url
+        if self._saved_cfg:
+            prov = self._saved_cfg.get("provider")
+            if prov in PROVIDER_PRESETS:
+                self.query_one("#providerSel", Select).value = prov
+            for key, wid in [
+                ("host", "#hostInput"),
+                ("chat_url", "#chatUrlInput"),
+                ("models_url", "#modelsUrlInput"),
+                ("token_cmd", "#tokenCmdInput"),
+            ]:
+                if self._saved_cfg.get(key):
+                    self.query_one(wid, Input).value = self._saved_cfg[key]
+            saved_mode = self._saved_cfg.get("mode")
+            if saved_mode in ("off", "reflex", "imitate", "llm"):
+                self.query_one("#modeSel", Select).value = saved_mode
+        self._restoring = False
         self.set_interval(0.75, self._poll_daemon)
         self._poll_daemon()
+        if self._saved_cfg.get("chat_url") and "<host>" not in self._saved_cfg.get("chat_url", ""):
+            self._apply_cortex(
+                mode=self._saved_cfg.get("mode") or "llm",
+                llm_model=self._selected_model or None,
+                save=False,
+            )
+            self.action_refresh_models()
+
+    def _persist_settings(self, *, mode: str | None = None, llm_model: str | None = None) -> None:
+        if self._restoring or self.config_path is None:
+            return
+        if llm_model:
+            self._selected_model = llm_model
+        save_tui_config(
+            {
+                "provider": str(self.query_one("#providerSel", Select).value),
+                "host": self.query_one("#hostInput", Input).value.strip(),
+                "chat_url": self.query_one("#chatUrlInput", Input).value.strip(),
+                "models_url": self.query_one("#modelsUrlInput", Input).value.strip(),
+                "token_cmd": self.query_one("#tokenCmdInput", Input).value.strip(),
+                "mode": mode or str(self.query_one("#modeSel", Select).value),
+                "llm_model": self._selected_model,
+            },
+            self.config_path,
+        )
 
     def _log(self, msg: str) -> None:
         self.query_one("#turnLog", RichLog).write(msg)
@@ -284,6 +359,8 @@ class LatentVoiceTUI(App[None]):
                 self._log(f"[bold magenta]Her[/]{meta_s}: {text}")
 
     def on_select_changed(self, event: Select.Changed) -> None:
+        if self._restoring:
+            return
         if event.select.id == "providerSel" and event.value in PROVIDER_PRESETS:
             p = PROVIDER_PRESETS[str(event.value)]
             self.query_one("#hostInput", Input).value = p["host"]
@@ -294,6 +371,8 @@ class LatentVoiceTUI(App[None]):
             self._apply_cortex(mode=event.value)
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        if self._restoring:
+            return
         if event.input.id == "hostInput":
             host = event.value.strip()
             provider = self.query_one("#providerSel", Select).value
@@ -360,14 +439,18 @@ class LatentVoiceTUI(App[None]):
     def action_apply_cortex(self) -> None:
         self._apply_cortex()
 
-    def _apply_cortex(self, mode: str | None = None, llm_model: str | None = None) -> None:
+    def _apply_cortex(self, mode: str | None = None, llm_model: str | None = None, *, save: bool = True) -> None:
+        eff_mode = mode or str(self.query_one("#modeSel", Select).value)
+        eff_model = llm_model or self._selected_model or None
         payload: dict[str, Any] = {
-            "mode": mode or str(self.query_one("#modeSel", Select).value),
+            "mode": eff_mode,
             "llm_url": self.query_one("#chatUrlInput", Input).value.strip(),
             "token_cmd": self.query_one("#tokenCmdInput", Input).value.strip(),
         }
-        if llm_model:
-            payload["llm_model"] = llm_model
+        if eff_model:
+            payload["llm_model"] = eff_model
+        if save:
+            self._persist_settings(mode=eff_mode, llm_model=eff_model)
         try:
             res = self.client._request("POST", "/api/cortex", payload)
             cx = res.get("cortex", {})
