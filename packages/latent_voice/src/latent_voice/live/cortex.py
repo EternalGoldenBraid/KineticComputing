@@ -32,40 +32,74 @@ from .runtime import LiveLatentEngine
 VALID_MODES = ("off", "reflex", "imitate", "llm")
 
 _LLM_SYSTEM_PROMPT = (
-    "You are an embodied vocal companion with a 16-dimensional Predictive Coding Network "
-    "(PCN) vocal tract over a frozen RAVE neural speech codec. The user may type text or "
-    "speak (in which case you receive their heard belief knots as JSON). "
-    "Reply ONLY with a JSON object:\n"
-    '{"say": "<brief, warm 1-2 sentence reply>", "duration_s": 1.6, '
-    '"x_knots": [{"t": 0.0, "x": [16 floats in -1.5..1.5]}, ...]}\n'
-    "Include 5 expressive x_knots keyframes that match the prosody/feeling of your reply."
+    "You are an embodied vocal companion with a Predictive Coding Network (PCN) vocal tract "
+    "over a frozen RAVE neural speech codec. The user may type text or speak (heard belief knots). "
+    "Reply with ONLY a compact JSON object (no markdown fences):\n"
+    '{"say": "<brief warm 1-2 sentence reply>", "duration_s": 1.5, '
+    '"x_knots": [{"t": 0.0, "x": [8 floats in -1.5..1.5]}, ...]}\n'
+    "Use 4 expressive x_knots keyframes matching the prosody of your reply."
 )
 
 
+def _prosody_knots_from_text(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[str, Any]]]:
+    """Fallback expressive prosody knots when an LLM replies in plain text without JSON."""
+    n_words = max(1, len(text.split()))
+    duration_s = float(np.clip(0.6 + 0.18 * n_words, 0.8, 3.0))
+    seed = sum(ord(c) * (i + 1) for i, c in enumerate(text[:64])) % (2**31 - 1)
+    rng = np.random.default_rng(seed)
+    n_knots = 5
+    knots: list[dict[str, Any]] = []
+    for i in range(n_knots):
+        t = round(i * duration_s / (n_knots - 1), 3)
+        arc = float(np.sin(np.pi * i / (n_knots - 1)))
+        vec = (rng.normal(0.0, 0.55, size=hidden_dim) * (0.35 + 0.65 * arc)).clip(-1.5, 1.5)
+        knots.append({"t": t, "x": [round(float(v), 3) for v in vec]})
+    return duration_s, knots
+
+
 def parse_llm_reply(text: str, hidden_dim: int = 16) -> tuple[str, float, list[dict[str, Any]]]:
-    """Extract `(say, duration_s, x_knots)` from an LLM response (tolerates markdown fences)."""
+    """Extract `(say, duration_s, x_knots)` from an LLM response (with plain-text fallback)."""
+    m = re.search(r"\{.*\}", text, flags=re.DOTALL)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            say = str(obj.get("say") or obj.get("reply") or obj.get("text") or "").strip()
+            raw_knots = obj.get("x_knots") or obj.get("knots") or []
+            if len(raw_knots) >= 2:
+                duration_s = float(np.clip(float(obj.get("duration_s", 1.4)), 0.4, 4.0))
+                clean: list[dict[str, Any]] = []
+                for i, k in enumerate(raw_knots):
+                    t = float(k.get("t", i * duration_s / max(len(raw_knots) - 1, 1)))
+                    vec = list(k.get("x") or k.get("v") or [])
+                    if len(vec) < hidden_dim:
+                        vec = vec + [0.0] * (hidden_dim - len(vec))
+                    vec = [float(np.clip(float(v), -2.5, 2.5)) for v in vec[:hidden_dim]]
+                    clean.append({"t": t, "x": vec})
+                return say, duration_s, clean
+            if say:
+                dur_s, knots = _prosody_knots_from_text(say, hidden_dim=hidden_dim)
+                return say, dur_s, knots
+        except json.JSONDecodeError:
+            pass
+
+    # Fallback: partial JSON `"say": "..."` or plain conversational text
+    m_say = re.search(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+    plain = m_say.group(1).encode("utf-8").decode("unicode_escape") if m_say else text.strip()
+    if not plain:
+        raise ValueError("LLM returned an empty response")
+    dur_s, knots = _prosody_knots_from_text(plain, hidden_dim=hidden_dim)
+    return plain, dur_s, knots
+
+
+def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[str, Any]]]:
+    """Strict JSON extractor for `(duration_s, x_knots)`."""
     m = re.search(r"\{.*\}", text, flags=re.DOTALL)
     if not m:
         raise ValueError("LLM response did not contain a JSON object")
     obj = json.loads(m.group(0))
-    say = str(obj.get("say") or obj.get("reply") or obj.get("text") or "").strip()
     raw_knots = obj.get("x_knots") or obj.get("knots") or []
     if len(raw_knots) < 2:
         raise ValueError("LLM response contained fewer than 2 knots")
-    duration_s = float(np.clip(float(obj.get("duration_s", 1.4)), 0.4, 4.0))
-    clean: list[dict[str, Any]] = []
-    for i, k in enumerate(raw_knots):
-        t = float(k.get("t", i * duration_s / max(len(raw_knots) - 1, 1)))
-        vec = list(k.get("x") or k.get("v") or [])
-        if len(vec) < hidden_dim:
-            vec = vec + [0.0] * (hidden_dim - len(vec))
-        vec = [float(np.clip(float(v), -2.5, 2.5)) for v in vec[:hidden_dim]]
-        clean.append({"t": t, "x": vec})
-    return say, duration_s, clean
-
-
-def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[str, Any]]]:
-    """Extract `(duration_s, x_knots)` from an LLM response (backward-compatible wrapper)."""
     _, duration_s, clean = parse_llm_reply(text, hidden_dim=hidden_dim)
     return duration_s, clean
 
@@ -295,7 +329,7 @@ class AutoReplyCortex:
         body = {
             "model": self.llm_model,
             "temperature": 0.7,
-            "max_tokens": 320,
+            "max_tokens": 1024,
             "stream": self.stream,
             "messages": [
                 {"role": "system", "content": _LLM_SYSTEM_PROMPT},
