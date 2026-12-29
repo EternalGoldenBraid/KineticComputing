@@ -123,7 +123,13 @@ def parse_llm_reply(text: str, hidden_dim: int = 16) -> tuple[str, float, list[d
 
     # Fallback: partial JSON `"say": "..."` or plain conversational text
     m_say = re.search(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
-    plain = m_say.group(1).encode("utf-8").decode("unicode_escape") if m_say else text.strip()
+    if m_say:
+        try:
+            plain = json.loads(f'"{m_say.group(1)}"')
+        except json.JSONDecodeError:
+            plain = m_say.group(1)
+    else:
+        plain = text.strip()
     if not plain:
         raise ValueError("LLM returned an empty response")
     dur_s, knots = _prosody_knots_from_text(plain, hidden_dim=hidden_dim)
@@ -448,17 +454,18 @@ class AutoReplyCortex:
         t0 = time.perf_counter()
         try:
             say, dur_s, knots = self._call_llm_reply(msg)
-            self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             with self._lock:
                 self._last_latency_ms = latency_ms
-            return self._append_chat(
+            entry = self._append_chat(
                 role="assistant",
                 kind="latent_plus_text",
                 text=say or "(vocalized)",
                 duration_s=dur_s,
                 latency_ms=latency_ms,
             )
+            self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
+            return entry
         except Exception as exc:
             with self._lock:
                 self._last_error = str(exc)
@@ -483,7 +490,6 @@ class AutoReplyCortex:
                     duration_s=float(utt.get("duration_s", 0)),
                 )
                 say, dur_s, knots = self._call_llm_reply(self._voice_user_msg(utt))
-                self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
                 latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                 self._append_chat(
                     role="assistant",
@@ -492,6 +498,7 @@ class AutoReplyCortex:
                     duration_s=dur_s,
                     latency_ms=latency_ms,
                 )
+                self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             with self._lock:
                 self._last_latency_ms = latency_ms
