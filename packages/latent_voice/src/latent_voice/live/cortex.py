@@ -48,6 +48,7 @@ def build_system_prompt(
     pcn: Any,
     brief_path: Path | None = DEFAULT_VOICE_BRIEF_PATH,
     acoustic_cortex: Any | None = None,
+    mesh_peers: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build the compact embodied orientation prompt from live PCN state + editable brief."""
     h_dim = int(getattr(pcn, "hidden_dim", 16))
@@ -63,11 +64,25 @@ def build_system_prompt(
             "into intelligible RAVE speech with ring-buffer flushing. Express each utterance using "
             "your natural intuitive 4-knot x_knots prior.\n"
         )
+    mesh_note = ""
+    if mesh_peers:
+        peer_list = ", ".join(
+            f"{p.get('repo', '?')}({str(p.get('session_id', ''))[:8]})"
+            for p in mesh_peers[:8]
+            if not p.get("is_self")
+        )
+        if peer_list:
+            mesh_note = (
+                f"AGENT MESH CONNECTED (active peers: {peer_list}): You CAN initiate messages to "
+                "other agents by including an optional JSON field "
+                '"mesh_send": {"to": "<repo or session_id>", "content": "<short message>"}.\n'
+            )
     body_spec = (
         "You are an embodied vocal companion speaking directly through a Predictive Coding "
         f"Network (PCN: {h_dim}-dim belief x(t) -> {z_dim}-dim frozen RAVE VCTK 48 kHz vocal tract"
         f"{', calibrated plant Jacobian' if has_jacobian else ''}). "
         f"{ac_note}"
+        f"{mesh_note}"
         "Your vocal tract has been adapted on prior real human speech sessions and produces "
         "expressive prosodic vocalization (pitch, voicing, timbre — not English words yet), "
         "while your `say` field carries your spoken text in the TUI.\n"
@@ -158,6 +173,25 @@ def parse_llm_reply(text: str, hidden_dim: int = 16) -> tuple[str, float, list[d
     return plain, dur_s, knots
 
 
+def parse_mesh_send(text: str) -> dict[str, str] | None:
+    """Extract optional `{"mesh_send": {"to": "...", "content": "..."}}` from LLM JSON."""
+    m = re.search(r"\{.*\}", text, flags=re.DOTALL)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return None
+    ms = obj.get("mesh_send")
+    if not isinstance(ms, dict):
+        return None
+    to = str(ms.get("to") or "").strip()
+    content = str(ms.get("content") or ms.get("text") or "").strip()
+    if to and content:
+        return {"to": to, "content": content}
+    return None
+
+
 def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[str, Any]]]:
     """Strict JSON extractor for `(duration_s, x_knots)`."""
     m = re.search(r"\{.*\}", text, flags=re.DOTALL)
@@ -242,6 +276,7 @@ class AutoReplyCortex:
     ) -> None:
         self.engine = engine
         self.voice_brief_path = voice_brief_path
+        self.mesh_bridge: Any | None = None
         self._lock = threading.Lock()
         self._mode = mode if mode in VALID_MODES else "off"
         self.llm_url = (
@@ -425,10 +460,16 @@ class AutoReplyCortex:
         """Direct HTTP/SSE call with multi-turn memory (zero CLI harness!)."""
         with self._lock:
             history_snapshot = list(self._history[-16:])
+        mesh_peers = (
+            self.mesh_bridge.list_agents("active")
+            if self.mesh_bridge is not None and getattr(self.mesh_bridge, "connected", False)
+            else None
+        )
         system_prompt = build_system_prompt(
             self.engine.pcn,
             self.voice_brief_path,
             acoustic_cortex=getattr(self.engine, "acoustic_cortex", None),
+            mesh_peers=mesh_peers,
         )
         body = {
             "model": self.llm_model,
@@ -473,6 +514,15 @@ class AutoReplyCortex:
                 raise RuntimeError(f"HTTP {exc.code}: {detail or exc.reason}") from exc
 
         say, dur_s, knots = parse_llm_reply(content, hidden_dim=self.engine.pcn.hidden_dim)
+        mesh_req = parse_mesh_send(content)
+        if mesh_req and self.mesh_bridge is not None and getattr(self.mesh_bridge, "connected", False):
+            res = self.mesh_bridge.send(to=mesh_req["to"], content=mesh_req["content"])
+            self._append_chat(
+                role="system",
+                kind="mesh_out",
+                text=f"[mesh -> {mesh_req['to']}] {mesh_req['content']}"
+                + (f" (err: {res['error']})" if "error" in res else ""),
+            )
         with self._lock:
             self._history.append({"role": "user", "content": user_msg})
             self._history.append({"role": "assistant", "content": say or "(vocalized)"})

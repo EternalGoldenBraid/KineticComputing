@@ -82,8 +82,23 @@ Conditioning every frame `t` on **global trajectory summary** (`mean(x)`, `std(x
 | **wait** | `1.500` | `0.0005` (`Wait.`) | `1.8133` (`Hello!`) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/ceiling_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/before_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/train_fit_wait.wav"></audio> | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/after_wait.wav"></audio> |
 | **Overall** | `1.456` | **`0.0005`** (**5/5**) | **`0.4392`** (**3/5**) | — | — | — | — |
 
+## Finding 3 — Compositional Pathlets (`PathletAcousticCortex`, Zero-Shot 3-Word Sentences)
+
+When `GlobalAcousticCortex` ran live in `latent-voice-tui`, Nicklas heard an intelligible `"hello"` — but longer multi-word sentences collapsed toward the nearest single-word attractor because `GlobalAcousticCortex` conditioned on clip-global `[mean, std, start, mid, end]` and a global clock `t ∈ [0, 1]`.
+
+Replacing clip-global conditioning with a **time-translation-invariant dilated Conv1d `PathletAcousticCortex`** (dilations `1, 2, 4, 8`, receptive field `31` frames ≈ `1.32 s`, **zero global clock**), aligning targets for RAVE's ~8-frame encoder causal lag (`5/12 → 8/12` on the raw RAVE ceiling), and training on **12 atomic Haiku pathlets + random 2-word pairs** (holding out 6 unseen 3-word sentences) yielded **word-for-word zero-shot 3-word compositions**:
+
+| Zero-shot 3-word sentence (never seen in training) | Source | `z` MSE | Whisper `base.en` transcription | Listen |
+|---|---|---:|---|---|
+| **`hello please wait`** | Haiku prior mean | `0.076` | **`"Hello. Please. Wait."`** (3/3 exact) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/pathlet_hello_please_wait.wav"></audio> |
+| **`sorry no stop`** | Haiku prior mean | `0.080` | **`"Sorry. No. Stop."`** (3/3 exact) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/pathlet_sorry_no_stop.wav"></audio> |
+| **`okay thank you go`** | Haiku prior mean | `0.057` | **`"Okay. Thank you. Go."`** (4/4 words exact) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/pathlet_okay_thank_you_go.wav"></audio> |
+| `hello okay yes` | 5th unseen Haiku draws | `0.053` | `"Hello. Hotel. Yes."` (2/3) | <audio controls preload="metadata" src="/sonify/lv-acoustic-cortex/pathlet_unseen_hello_okay_yes.wav"></audio> |
+
+**Key takeaway:** Each utterance doesn't need to be compressed into a single global vector — concatenating short local pathlets in `x(t)` through a time-translation-invariant Acoustic Cortex converges directly into one continuous, intelligible multi-word trajectory.
+
 ## Open Questions & Next Steps
 
-1. **Perceptual check:** Compare `RAVE ceiling` vs `After` above — how much of the remaining blur is RAVE VCTK's own 8D ceiling vs Acoustic Cortex error?
-2. **Compositional generalization:** Whole-word warping works cleanly on a fixed repertoire; scaling to arbitrary novel utterances needs syllable/phoneme-level `x(t)` calibration (higher knot rate + local temporal alignment) or an online co-calibration loop over Agent Mesh.
-3. **Live integration:** Swap the calibrated Acoustic Cortex into `LiveLatentEngine` with online precision-weighted updates whenever `[self_heard]` reports high surprise.
+1. **Per-model encoder–decoder pair (`x ↔ z`):** Add the inverse ear `g_φ: z → x` so `[self_heard]` returns in the LLM's own `x` manifold (keyed per model: `acoustic_cortex_<model>.pt`), eliminating the ~1.5 constant surprise offset.
+2. **Sub-word / phoneme pathlets:** Scale from 12 word pathlets to ~40 English phonemes/syllables so arbitrary open-vocabulary sentences compose without word-level training.
+3. **Wider prior support:** Sample `K ≥ 8` draws per unit (or expose the model's own pathlet anchors) so stochastic unseen draws stay inside the calibrated ball.

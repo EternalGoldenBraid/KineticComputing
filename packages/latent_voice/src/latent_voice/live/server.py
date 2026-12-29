@@ -55,6 +55,7 @@ def create_app(
             cortex._append_chat(role="user", kind="mesh", text=text)
 
     mesh_bridge = mesh if mesh is not None else MeshBridge(on_message=_on_mesh_message)
+    cortex.mesh_bridge = mesh_bridge
 
     def _on_event(payload: dict[str, Any]) -> None:
         loop = loop_holder["loop"]
@@ -338,7 +339,7 @@ def main(argv: list[str] | None = None) -> None:
             print(f"[{d['index']:2d}] {d['name']} (in={d['in']}, out={d['out']}, sr={d['sr']:.0f})")
         return
 
-    from latent_voice.acoustic_cortex import DEFAULT_ACOUSTIC_CORTEX_PATH, GlobalAcousticCortex
+    from latent_voice.acoustic_cortex import DEFAULT_ACOUSTIC_CORTEX_PATH, load_acoustic_cortex
     from latent_voice.codecs.rave import RaveCodec
     import uvicorn
 
@@ -347,7 +348,7 @@ def main(argv: list[str] | None = None) -> None:
     ac_path = args.acoustic_cortex if args.acoustic_cortex is not None else DEFAULT_ACOUSTIC_CORTEX_PATH
     acoustic_cortex = None
     if ac_path and Path(ac_path).exists():
-        acoustic_cortex = GlobalAcousticCortex.load(ac_path)
+        acoustic_cortex = load_acoustic_cortex(ac_path)
     audio = DuplexAudioStream(
         AudioConfig(
             sr=codec.sr,

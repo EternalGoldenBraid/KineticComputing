@@ -341,6 +341,32 @@ def test_global_acoustic_cortex_save_load_and_engine_wiring(tmp_path) -> None:
     assert "CALIBRATED ACOUSTIC CORTEX ACTIVE" in prompt
     assert "hello, yes" in prompt
 
+    from latent_voice.live.cortex import parse_mesh_send
+
+    mesh_prompt = build_system_prompt(
+        engine.pcn,
+        brief_path=None,
+        mesh_peers=[{"repo": "KineticComputing", "session_id": "fba4198b-0000", "is_self": False}],
+    )
+    assert "AGENT MESH CONNECTED" in mesh_prompt
+    assert "KineticComputing(fba4198b)" in mesh_prompt
+    assert parse_mesh_send('{"say":"hi","mesh_send":{"to":"KineticComputing","content":"help"}}') == {
+        "to": "KineticComputing",
+        "content": "help",
+    }
+    assert parse_mesh_send('{"say":"hi"}') is None
+
+    from latent_voice.acoustic_cortex import PathletAcousticCortex, load_acoustic_cortex
+
+    pac = PathletAcousticCortex(x_dim=8, z_dim=8, hid=32)
+    pac.calibrated_words = ["hello", "wait"]
+    pckpt = tmp_path / "pac.pt"
+    pac.save(pckpt)
+    loaded_p = load_acoustic_cortex(pckpt)
+    assert isinstance(loaded_p, PathletAcousticCortex)
+    assert loaded_p.calibrated_words == ["hello", "wait"]
+    np.testing.assert_allclose(pac.predict_z(x), loaded_p.predict_z(x), atol=1e-5)
+
 
 def test_tui_restores_saved_config_without_wipe(tmp_path) -> None:
     """Saved host/URLs persist cleanly and /login modal preserves them on mount."""

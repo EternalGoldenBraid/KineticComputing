@@ -77,6 +77,7 @@ class GlobalAcousticCortex(nn.Module):
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         payload: dict[str, Any] = {
+            "arch": "global",
             "x_dim": self.x_dim,
             "z_dim": self.z_dim,
             "hid": self.hid,
@@ -100,3 +101,92 @@ class GlobalAcousticCortex(nn.Module):
         model.calibrated_words = list(ckpt.get("calibrated_words") or [])
         model.eval()
         return model
+
+
+class _ResDilatedBlock(nn.Module):
+    def __init__(self, ch: int, dilation: int) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv1d(ch, ch, kernel_size=3, padding=dilation, dilation=dilation),
+            nn.GELU(),
+            nn.Conv1d(ch, ch, kernel_size=1),
+        )
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        return h + self.net(h)
+
+
+class PathletAcousticCortex(nn.Module):
+    """Time-translation-invariant dilated Conv1d Acoustic Cortex for compositional pathlets.
+
+    No global pooling and no global t in [0, 1] clock: shifting a pathlet in time
+    produces the identical RAVE latent trajectory, enabling zero-shot multi-word
+    compositions by concatenating pathlets with brief zero-vector pauses.
+    """
+
+    def __init__(self, x_dim: int = 8, z_dim: int = 8, hid: int = 160) -> None:
+        super().__init__()
+        self.x_dim = int(x_dim)
+        self.z_dim = int(z_dim)
+        self.hid = int(hid)
+        self.in_proj = nn.Conv1d(self.x_dim, self.hid, kernel_size=3, padding=1)
+        self.blocks = nn.Sequential(
+            _ResDilatedBlock(self.hid, 1),
+            _ResDilatedBlock(self.hid, 2),
+            _ResDilatedBlock(self.hid, 4),
+            _ResDilatedBlock(self.hid, 8),
+        )
+        self.out_proj = nn.Conv1d(self.hid, self.z_dim, kernel_size=1)
+        self.calibrated_words: list[str] = []
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = torch.nn.functional.gelu(self.in_proj(x.transpose(1, 2)))
+        h = self.blocks(h)
+        return self.out_proj(h).transpose(1, 2)
+
+    @torch.no_grad()
+    def predict_z(self, x_traj: np.ndarray | torch.Tensor) -> np.ndarray:
+        self.eval()
+        xt = torch.as_tensor(x_traj, dtype=torch.float32)
+        if xt.ndim == 2:
+            xt = xt.unsqueeze(0)
+        z = self.forward(xt)[0]
+        return z.cpu().numpy().astype(np.float32)
+
+    def save(self, path: str | Path, *, metadata: dict[str, Any] | None = None) -> Path:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {
+            "arch": "pathlet",
+            "x_dim": self.x_dim,
+            "z_dim": self.z_dim,
+            "hid": self.hid,
+            "calibrated_words": list(self.calibrated_words),
+            "state_dict": self.state_dict(),
+        }
+        if metadata:
+            payload["metadata"] = metadata
+        torch.save(payload, str(p))
+        return p
+
+    @classmethod
+    def load(cls, path: str | Path) -> "PathletAcousticCortex":
+        ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+        model = cls(
+            x_dim=int(ckpt.get("x_dim", 8)),
+            z_dim=int(ckpt.get("z_dim", 8)),
+            hid=int(ckpt.get("hid", 160)),
+        )
+        model.load_state_dict(ckpt["state_dict"])
+        model.calibrated_words = list(ckpt.get("calibrated_words") or [])
+        model.eval()
+        return model
+
+
+def load_acoustic_cortex(path: str | Path) -> GlobalAcousticCortex | PathletAcousticCortex:
+    """Load either a `GlobalAcousticCortex` or `PathletAcousticCortex` checkpoint."""
+    ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+    arch = str(ckpt.get("arch") or ("pathlet" if "in_proj.weight" in ckpt.get("state_dict", {}) else "global"))
+    if arch == "pathlet":
+        return PathletAcousticCortex.load(path)
+    return GlobalAcousticCortex.load(path)
