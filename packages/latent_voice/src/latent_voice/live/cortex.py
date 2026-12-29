@@ -32,20 +32,23 @@ from .runtime import LiveLatentEngine
 VALID_MODES = ("off", "reflex", "imitate", "llm")
 
 _LLM_SYSTEM_PROMPT = (
-    "You are a vocal agent speaking directly in a 16-dimensional Predictive Coding Network "
-    "(PCN) belief space x(t) over a frozen RAVE neural speech codec (no text, no words). "
-    "You receive the user's heard belief knots as compact JSON. Reply ONLY with a JSON object "
-    '{"duration_s": 1.4, "x_knots": [{"t": 0.0, "x": [16 floats in -1.5..1.5]}, ...]} '
-    "containing 5 keyframes. Vary x across knots to produce expressive, voiced prosody."
+    "You are an embodied vocal companion with a 16-dimensional Predictive Coding Network "
+    "(PCN) vocal tract over a frozen RAVE neural speech codec. The user may type text or "
+    "speak (in which case you receive their heard belief knots as JSON). "
+    "Reply ONLY with a JSON object:\n"
+    '{"say": "<brief, warm 1-2 sentence reply>", "duration_s": 1.6, '
+    '"x_knots": [{"t": 0.0, "x": [16 floats in -1.5..1.5]}, ...]}\n'
+    "Include 5 expressive x_knots keyframes that match the prosody/feeling of your reply."
 )
 
 
-def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[str, Any]]]:
-    """Extract `(duration_s, x_knots)` from an LLM response (tolerates markdown fences)."""
+def parse_llm_reply(text: str, hidden_dim: int = 16) -> tuple[str, float, list[dict[str, Any]]]:
+    """Extract `(say, duration_s, x_knots)` from an LLM response (tolerates markdown fences)."""
     m = re.search(r"\{.*\}", text, flags=re.DOTALL)
     if not m:
         raise ValueError("LLM response did not contain a JSON object")
     obj = json.loads(m.group(0))
+    say = str(obj.get("say") or obj.get("reply") or obj.get("text") or "").strip()
     raw_knots = obj.get("x_knots") or obj.get("knots") or []
     if len(raw_knots) < 2:
         raise ValueError("LLM response contained fewer than 2 knots")
@@ -58,6 +61,12 @@ def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[s
             vec = vec + [0.0] * (hidden_dim - len(vec))
         vec = [float(np.clip(float(v), -2.5, 2.5)) for v in vec[:hidden_dim]]
         clean.append({"t": t, "x": vec})
+    return say, duration_s, clean
+
+
+def parse_llm_knots(text: str, hidden_dim: int = 16) -> tuple[float, list[dict[str, Any]]]:
+    """Extract `(duration_s, x_knots)` from an LLM response (backward-compatible wrapper)."""
+    _, duration_s, clean = parse_llm_reply(text, hidden_dim=hidden_dim)
     return duration_s, clean
 
 
@@ -151,6 +160,9 @@ class AutoReplyCortex:
         self._busy = False
         self._last_latency_ms: float | None = None
         self._last_error: str | None = None
+        self._history: list[dict[str, str]] = []
+        self._chat_log: list[dict[str, Any]] = []
+        self._next_chat_id = 1
 
     def _resolve_bearer_token(self, force_refresh: bool = False) -> str:
         """Resolve bearer token from static env or runtime `--token-cmd` (never persisted)."""
@@ -206,7 +218,32 @@ class AutoReplyCortex:
                 "auth_configured": bool(self._static_api_key or self.token_cmd),
                 "last_latency_ms": self._last_latency_ms,
                 "last_error": self._last_error,
+                "chat_log": list(self._chat_log[-24:]),
             }
+
+    def _append_chat(
+        self,
+        *,
+        role: str,
+        kind: str,
+        text: str,
+        duration_s: float | None = None,
+        latency_ms: float | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            entry = {
+                "id": self._next_chat_id,
+                "role": role,
+                "kind": kind,
+                "text": text,
+                "duration_s": duration_s,
+                "latency_ms": latency_ms,
+            }
+            self._next_chat_id += 1
+            self._chat_log.append(entry)
+            if len(self._chat_log) > 60:
+                self._chat_log = self._chat_log[-60:]
+            return entry
 
     def on_event(self, payload: dict[str, Any]) -> None:
         """Engine subscriber callback: fires immediately on completed human utterances."""
@@ -251,27 +288,18 @@ class AutoReplyCortex:
                 x = torch.clamp(self.engine.pcn.predict_next_belief(x), -2.0, 2.0)
         return out
 
-    def _call_llm_knots(self, utt: dict[str, Any]) -> tuple[float, list[dict[str, Any]]]:
-        """Direct HTTP/SSE call to OpenAI-compatible / GHE / Ollama endpoint (zero harness!)."""
-        x_knots = (utt.get("x_knots") or [])[:6]
-        compact = [
-            {"t": round(float(k["t"]), 2), "x": [round(float(v), 2) for v in (k.get("v") or k.get("x") or [])]}
-            for k in x_knots
-        ]
-        user_msg = json.dumps(
-            {
-                "heard_duration_s": round(float(utt.get("duration_s", 1.0)), 2),
-                "heard_rms_db": round(float(utt.get("rms_db", -30.0)), 1),
-                "heard_x_knots": compact,
-            }
-        )
+    def _call_llm_reply(self, user_msg: str) -> tuple[str, float, list[dict[str, Any]]]:
+        """Direct HTTP/SSE call with multi-turn memory (zero CLI harness!)."""
+        with self._lock:
+            history_snapshot = list(self._history[-16:])
         body = {
             "model": self.llm_model,
             "temperature": 0.7,
-            "max_tokens": 220,
+            "max_tokens": 320,
             "stream": self.stream,
             "messages": [
                 {"role": "system", "content": _LLM_SYSTEM_PROMPT},
+                *history_snapshot,
                 {"role": "user", "content": user_msg},
             ],
         }
@@ -290,7 +318,7 @@ class AutoReplyCortex:
                 headers=headers,
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=15.0) as resp:
+            with urllib.request.urlopen(req, timeout=20.0) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 if self.stream and "text/event-stream" in ctype:
                     return parse_sse_content(resp)
@@ -303,8 +331,65 @@ class AutoReplyCortex:
             if exc.code == 401 and self.token_cmd:
                 content = _send(force_refresh=True)
             else:
-                raise
-        return parse_llm_knots(content, hidden_dim=self.engine.pcn.hidden_dim)
+                detail = exc.read(200).decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"HTTP {exc.code}: {detail or exc.reason}") from exc
+
+        say, dur_s, knots = parse_llm_reply(content, hidden_dim=self.engine.pcn.hidden_dim)
+        with self._lock:
+            self._history.append({"role": "user", "content": user_msg})
+            self._history.append({"role": "assistant", "content": say or "(vocalized)"})
+            if len(self._history) > 24:
+                self._history = self._history[-24:]
+        return say, dur_s, knots
+
+    def _voice_user_msg(self, utt: dict[str, Any]) -> str:
+        x_knots = (utt.get("x_knots") or [])[:6]
+        compact = [
+            {"t": round(float(k["t"]), 2), "x": [round(float(v), 2) for v in (k.get("v") or k.get("x") or [])]}
+            for k in x_knots
+        ]
+        return json.dumps(
+            {
+                "input_kind": "voice",
+                "heard_duration_s": round(float(utt.get("duration_s", 1.0)), 2),
+                "heard_rms_db": round(float(utt.get("rms_db", -30.0)), 1),
+                "heard_x_knots": compact,
+            }
+        )
+
+    def chat(self, text: str) -> dict[str, Any]:
+        """Accept typed user text, get LLM reply + RAVE x_knots, and speak aloud."""
+        msg = text.strip()
+        if not msg:
+            raise ValueError("Chat message cannot be empty")
+        with self._lock:
+            if self._busy:
+                raise RuntimeError("Cortex is already replying; wait a moment.")
+            self._busy = True
+            self._last_error = None
+
+        self._append_chat(role="user", kind="text", text=msg)
+        t0 = time.perf_counter()
+        try:
+            say, dur_s, knots = self._call_llm_reply(msg)
+            self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            with self._lock:
+                self._last_latency_ms = latency_ms
+            return self._append_chat(
+                role="assistant",
+                kind="latent_plus_text",
+                text=say or "(vocalized)",
+                duration_s=dur_s,
+                latency_ms=latency_ms,
+            )
+        except Exception as exc:
+            with self._lock:
+                self._last_error = str(exc)
+            raise
+        finally:
+            with self._lock:
+                self._busy = False
 
     def _respond_worker(self, mode: str, utt: dict[str, Any]) -> None:
         t0 = time.perf_counter()
@@ -315,8 +400,22 @@ class AutoReplyCortex:
             elif mode == "imitate":
                 self.engine.imitate_last(steps=3, use_jacobian=True)
             elif mode == "llm":
-                dur_s, knots = self._call_llm_knots(utt)
+                self._append_chat(
+                    role="user",
+                    kind="voice",
+                    text=f"[voice {float(utt.get('duration_s', 0)):.2f}s · {float(utt.get('rms_db', -60)):.1f}dB]",
+                    duration_s=float(utt.get("duration_s", 0)),
+                )
+                say, dur_s, knots = self._call_llm_reply(self._voice_user_msg(utt))
                 self.engine.speak_knots(knots, duration_s=dur_s, settle_steps=0, learn_weights=False)
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                self._append_chat(
+                    role="assistant",
+                    kind="latent_plus_text",
+                    text=say or "(vocalized)",
+                    duration_s=dur_s,
+                    latency_ms=latency_ms,
+                )
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             with self._lock:
                 self._last_latency_ms = latency_ms

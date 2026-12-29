@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import subprocess
+import threading
 import urllib.error
 import urllib.request
 from typing import Any
@@ -127,6 +128,9 @@ class LatentVoiceTUI(App[None]):
     #statusBar { color: #38bdf8; margin: 0; }
     #modelList { height: 1fr; border: solid #232b3a; background: #0a0d12; margin-top: 1; }
     #turnLog { height: 1fr; border: solid #232b3a; background: #0a0d12; margin-top: 1; }
+    #chatRow { height: 1; margin-top: 1; align-vertical: middle; }
+    #chatInput { width: 1fr; height: 1; border: none; background: #0a0d12; padding: 0 1; margin-right: 1; }
+    #chatInput:focus { background: #1e293b; }
     """
 
     BINDINGS = [
@@ -144,6 +148,7 @@ class LatentVoiceTUI(App[None]):
         self.client = DaemonClient(base_url=daemon_url, timeout_s=5.0)
         self._vad_enabled = False
         self._last_utt_id = 0
+        self._last_chat_id = 0
         self._all_models: list[str] = []
         self._shown_models: list[str] = []
 
@@ -213,6 +218,12 @@ class LatentVoiceTUI(App[None]):
                 yield Button("Toggle VAD (V)", id="vadBtn", compact=True)
                 yield Button("Imitate Last (I)", id="imitBtn", variant="primary", compact=True)
             yield RichLog(id="turnLog", highlight=True, markup=True, wrap=True)
+            with Horizontal(id="chatRow"):
+                yield Input(
+                    placeholder="Type to chat (Enter to send) — or Toggle VAD to speak…",
+                    id="chatInput",
+                )
+                yield Button("Send", id="sendBtn", variant="primary", compact=True)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -244,11 +255,33 @@ class LatentVoiceTUI(App[None]):
         last = st.get("last_utterance")
         if last and int(last.get("id", 0)) > self._last_utt_id:
             self._last_utt_id = int(last["id"])
-            self._log(
-                f"[bold]#{last['id']} {last['kind'].upper()}[/] "
-                f"{last['duration_s']:.2f}s · rms={last['rms_db']:.1f}dB · "
-                f"pred_mse={last['pred_error_mse']:.3f}"
-            )
+            if cx.get("mode") != "llm":
+                self._log(
+                    f"[dim]#{last['id']} {last['kind'].upper()} "
+                    f"{last['duration_s']:.2f}s · rms={last['rms_db']:.1f}dB · "
+                    f"pred_mse={last['pred_error_mse']:.3f}[/]"
+                )
+
+        for entry in cx.get("chat_log") or []:
+            cid = int(entry.get("id", 0))
+            if cid <= self._last_chat_id:
+                continue
+            self._last_chat_id = cid
+            role = entry.get("role")
+            text = str(entry.get("text") or "")
+            if role == "user":
+                tag = "You (voice)" if entry.get("kind") == "voice" else "You"
+                self._log(f"[bold cyan]{tag}:[/] {text}")
+            else:
+                dur = entry.get("duration_s")
+                lat_ms = entry.get("latency_ms")
+                meta = []
+                if lat_ms is not None:
+                    meta.append(f"{lat_ms:.0f}ms")
+                if dur is not None:
+                    meta.append(f"{dur:.1f}s voice")
+                meta_s = f" [dim]({' · '.join(meta)})[/]" if meta else ""
+                self._log(f"[bold magenta]Her[/]{meta_s}: {text}")
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "providerSel" and event.value in PROVIDER_PRESETS:
@@ -280,6 +313,10 @@ class LatentVoiceTUI(App[None]):
         for m in self._shown_models:
             lv.append(ListItem(Label(m)))
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "chatInput":
+            self._send_chat()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id
         if bid == "loginBtn":
@@ -292,6 +329,26 @@ class LatentVoiceTUI(App[None]):
             self.action_toggle_vad()
         elif bid == "imitBtn":
             self.action_imitate_last()
+        elif bid == "sendBtn":
+            self._send_chat()
+
+    def _send_chat(self) -> None:
+        inp = self.query_one("#chatInput", Input)
+        text = inp.value.strip()
+        if not text:
+            return
+        inp.value = ""
+        self._log("[dim]… thinking & vocalizing …[/]")
+
+        def _worker() -> None:
+            try:
+                client = DaemonClient(base_url=self.daemon_url, timeout_s=30.0)
+                client._request("POST", "/api/chat", {"text": text})
+                self.call_from_thread(self._poll_daemon)
+            except Exception as exc:
+                self.call_from_thread(self._log, f"[red]Chat error:[/] {exc}")
+
+        threading.Thread(target=_worker, name="lv-tui-chat", daemon=True).start()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         idx = event.list_view.index

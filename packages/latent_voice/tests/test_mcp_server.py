@@ -177,4 +177,65 @@ def test_tui_mounts_cleanly_headless() -> None:
     asyncio.run(_run())
 
 
+def test_cortex_chat_endpoint_speaks_and_records_history() -> None:
+    """POST /api/chat calls the LLM, vocalizes x_knots, and appends to chat_log."""
+    import json
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from starlette.testclient import TestClient
+
+    from latent_voice.live.audio import AudioConfig, DuplexAudioStream
+    from latent_voice.live.cortex import AutoReplyCortex
+    from latent_voice.live.runtime import LiveLatentEngine
+    from latent_voice.live.server import create_app
+    from latent_voice.pcn import SensorimotorPCN
+
+    class _MockLLM(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            reply_json = json.dumps({
+                "say": "Hey there, I can hear you.",
+                "duration_s": 0.6,
+                "x_knots": [{"t": 0.0, "x": [0.2] * 16}, {"t": 0.6, "x": [-0.2] * 16}],
+            })
+            body = json.dumps({"choices": [{"message": {"content": reply_json}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), _MockLLM)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        audio = DuplexAudioStream(AudioConfig(sr=48000, hop=2048, dummy=True))
+        engine = LiveLatentEngine(
+            codec=_StubCodec(),
+            pcn=SensorimotorPCN(latent_dim=8, hidden_dim=16),
+            audio=audio,
+            perceive_steps=2,
+        )
+        cortex = AutoReplyCortex(
+            engine=engine,
+            mode="llm",
+            llm_url=f"http://127.0.0.1:{port}/chat/completions",
+            llm_model="mock-model",
+            stream=False,
+        )
+        app = create_app(engine, cortex=cortex, manage_lifecycle=False)
+        with TestClient(app) as client:
+            r = client.post("/api/chat", json={"text": "Hello!"})
+            assert r.status_code == 200
+            data = r.json()
+            assert data["reply"]["text"] == "Hey there, I can hear you."
+            assert len(data["cortex"]["chat_log"]) == 2
+            assert len(engine.recent_utterances(limit=5)) == 1
+    finally:
+        srv.shutdown()
+
+
+
 

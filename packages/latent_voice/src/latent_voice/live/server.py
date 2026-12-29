@@ -140,6 +140,19 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"utterance": rec.to_dict()})
 
+    async def api_chat(request: Request) -> JSONResponse:
+        body = await request.json()
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"error": "text is required"}, status_code=400)
+        try:
+            reply = await asyncio.to_thread(cortex.chat, text)
+        except (ValueError, RuntimeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"reply": reply, "cortex": cortex.get_status()})
+
     async def api_imitate(request: Request) -> JSONResponse:
         body = await request.json() if await request.body() else {}
         steps = int(body.get("steps", 5))
@@ -221,6 +234,7 @@ def create_app(
             Route("/", index, methods=["GET"]),
             Route("/api/state", api_state, methods=["GET"]),
             Route("/api/cortex", api_cortex, methods=["POST"]),
+            Route("/api/chat", api_chat, methods=["POST"]),
             Route("/api/utterances", api_utterances, methods=["GET"]),
             Route("/api/ptt", api_ptt, methods=["POST"]),
             Route("/api/vad", api_vad, methods=["POST"]),
