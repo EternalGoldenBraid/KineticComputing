@@ -252,6 +252,39 @@ def test_build_system_prompt_loads_editable_brief(tmp_path) -> None:
     assert "# comment" not in prompt
 
 
+def test_tui_restores_saved_config_without_wipe(tmp_path) -> None:
+    """Saved host/URLs must NOT be overwritten by async Select.Changed events on mount."""
+    import asyncio
+    import json
+    from textual.widgets import Input
+    from latent_voice.live.tui import LatentVoiceTUI
+
+    cfg = tmp_path / "tui.json"
+    cfg.write_text(
+        json.dumps({
+            "provider": "ghe",
+            "host": "example.ghe.com",
+            "chat_url": "https://copilot-api.example.ghe.com/chat/completions",
+            "models_url": "https://copilot-api.example.ghe.com/models",
+            "token_cmd": "gh auth token -h example.ghe.com",
+            "mode": "llm",
+            "llm_model": "gemini-4-neon",
+        }),
+        encoding="utf-8",
+    )
+
+    async def _run() -> None:
+        app = LatentVoiceTUI(daemon_url="http://127.0.0.1:1", config_path=cfg)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.25)
+            assert app.query_one("#hostInput", Input).value == "example.ghe.com"
+            assert app.query_one("#chatUrlInput", Input).value == "https://copilot-api.example.ghe.com/chat/completions"
+            assert app.query_one("#tokenCmdInput", Input).value == "gh auth token -h example.ghe.com"
+
+    asyncio.run(_run())
+
+
+
 
 
 

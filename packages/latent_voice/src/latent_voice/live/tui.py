@@ -62,6 +62,24 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "latent-voice" / "tui.json"
 
 
+def detect_logged_in_ghe_host() -> str:
+    """Return the first logged-in non-github.com host from `gh auth status`, if any."""
+    try:
+        out = subprocess.check_output(
+            ["gh", "auth", "status"],
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=5.0,
+        )
+    except Exception:
+        return ""
+    for line in out.splitlines():
+        s = line.strip()
+        if s and not s.startswith(("-", "✓", "X", "!", "Logged")) and "." in s and " " not in s and s != "github.com":
+            return s
+    return ""
+
+
 def load_tui_config(path: Path | None = DEFAULT_CONFIG_PATH) -> dict[str, str]:
     """Load non-secret TUI preferences (host, URLs, token_cmd, model, mode)."""
     if path is None or not path.exists():
@@ -177,7 +195,34 @@ class LatentVoiceTUI(App[None]):
         self.daemon_url = daemon_url
         self.config_path = config_path
         self._saved_cfg = load_tui_config(config_path)
-        self._restoring = True
+        if not self._saved_cfg.get("host") and config_path is not None:
+            auto_host = detect_logged_in_ghe_host()
+            if auto_host:
+                self._saved_cfg = {
+                    "provider": "ghe",
+                    "host": auto_host,
+                    "chat_url": f"https://copilot-api.{auto_host}/chat/completions",
+                    "models_url": f"https://copilot-api.{auto_host}/models",
+                    "token_cmd": f"gh auth token -h {auto_host}",
+                    "mode": self._saved_cfg.get("mode") or "llm",
+                    "llm_model": self._saved_cfg.get("llm_model", ""),
+                }
+        self._initial_provider = (
+            self._saved_cfg.get("provider")
+            if self._saved_cfg.get("provider") in PROVIDER_PRESETS
+            else "ghe"
+        )
+        preset = PROVIDER_PRESETS[self._initial_provider]
+        self._initial_host = self._saved_cfg.get("host", preset["host"])
+        self._initial_chat_url = self._saved_cfg.get("chat_url", preset["chat_url"])
+        self._initial_models_url = self._saved_cfg.get("models_url", preset["models_url"])
+        self._initial_token_cmd = self._saved_cfg.get("token_cmd", preset["token_cmd"])
+        self._initial_mode = (
+            self._saved_cfg.get("mode")
+            if self._saved_cfg.get("mode") in ("off", "reflex", "imitate", "llm")
+            else "reflex"
+        )
+        self._ui_ready = False
         self.client = DaemonClient(base_url=daemon_url, timeout_s=5.0)
         self._vad_enabled = False
         self._last_utt_id = 0
@@ -193,16 +238,21 @@ class LatentVoiceTUI(App[None]):
                 yield Label("1. Provider & Auth (zero CLI harness)", classes="panelTitle")
                 yield Select(
                     [(v["label"], k) for k, v in PROVIDER_PRESETS.items()],
-                    value="ghe",
+                    value=self._initial_provider,
                     id="providerSel",
                 )
                 with Horizontal(classes="fieldRow"):
                     yield Label("Host", classes="fieldLabel")
-                    yield Input(placeholder="your-org.ghe.com", id="hostInput", classes="compactInput")
+                    yield Input(
+                        value=self._initial_host,
+                        placeholder="your-org.ghe.com",
+                        id="hostInput",
+                        classes="compactInput",
+                    )
                 with Horizontal(classes="fieldRow"):
                     yield Label("Chat URL", classes="fieldLabel")
                     yield Input(
-                        value=PROVIDER_PRESETS["ghe"]["chat_url"],
+                        value=self._initial_chat_url,
                         placeholder="https://.../chat/completions",
                         id="chatUrlInput",
                         classes="compactInput",
@@ -210,7 +260,7 @@ class LatentVoiceTUI(App[None]):
                 with Horizontal(classes="fieldRow"):
                     yield Label("Models URL", classes="fieldLabel")
                     yield Input(
-                        value=PROVIDER_PRESETS["ghe"]["models_url"],
+                        value=self._initial_models_url,
                         placeholder="https://.../models",
                         id="modelsUrlInput",
                         classes="compactInput",
@@ -218,7 +268,7 @@ class LatentVoiceTUI(App[None]):
                 with Horizontal(classes="fieldRow"):
                     yield Label("Token cmd", classes="fieldLabel")
                     yield Input(
-                        value=PROVIDER_PRESETS["ghe"]["token_cmd"],
+                        value=self._initial_token_cmd,
                         placeholder="gh auth token -h <host>",
                         id="tokenCmdInput",
                         classes="compactInput",
@@ -237,7 +287,7 @@ class LatentVoiceTUI(App[None]):
                             ("Imitate Mirror", "imitate"),
                             ("Direct LLM API", "llm"),
                         ],
-                        value="reflex",
+                        value=self._initial_mode,
                         id="modeSel",
                     )
                     yield Button("Apply (A)", id="applyBtn", variant="warning", compact=True)
@@ -263,34 +313,22 @@ class LatentVoiceTUI(App[None]):
     def on_mount(self) -> None:
         self.title = "Latent Voice TUI"
         self.sub_title = self.daemon_url
-        if self._saved_cfg:
-            prov = self._saved_cfg.get("provider")
-            if prov in PROVIDER_PRESETS:
-                self.query_one("#providerSel", Select).value = prov
-            for key, wid in [
-                ("host", "#hostInput"),
-                ("chat_url", "#chatUrlInput"),
-                ("models_url", "#modelsUrlInput"),
-                ("token_cmd", "#tokenCmdInput"),
-            ]:
-                if self._saved_cfg.get(key):
-                    self.query_one(wid, Input).value = self._saved_cfg[key]
-            saved_mode = self._saved_cfg.get("mode")
-            if saved_mode in ("off", "reflex", "imitate", "llm"):
-                self.query_one("#modeSel", Select).value = saved_mode
-        self._restoring = False
         self.set_interval(0.75, self._poll_daemon)
         self._poll_daemon()
-        if self._saved_cfg.get("chat_url") and "<host>" not in self._saved_cfg.get("chat_url", ""):
+        self.call_after_refresh(self._finish_startup)
+
+    def _finish_startup(self) -> None:
+        self._ui_ready = True
+        if self._initial_chat_url and "<host>" not in self._initial_chat_url:
             self._apply_cortex(
-                mode=self._saved_cfg.get("mode") or "llm",
+                mode=self._initial_mode,
                 llm_model=self._selected_model or None,
                 save=False,
             )
             self.action_refresh_models()
 
     def _persist_settings(self, *, mode: str | None = None, llm_model: str | None = None) -> None:
-        if self._restoring or self.config_path is None:
+        if not self._ui_ready or self.config_path is None:
             return
         if llm_model:
             self._selected_model = llm_model
@@ -359,7 +397,7 @@ class LatentVoiceTUI(App[None]):
                 self._log(f"[bold magenta]Her[/]{meta_s}: {text}")
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if self._restoring:
+        if not self._ui_ready:
             return
         if event.select.id == "providerSel" and event.value in PROVIDER_PRESETS:
             p = PROVIDER_PRESETS[str(event.value)]
@@ -371,7 +409,7 @@ class LatentVoiceTUI(App[None]):
             self._apply_cortex(mode=event.value)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if self._restoring:
+        if not self._ui_ready:
             return
         if event.input.id == "hostInput":
             host = event.value.strip()
